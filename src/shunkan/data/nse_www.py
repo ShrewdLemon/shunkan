@@ -1,16 +1,16 @@
-"""The one polite client for www.nseindia.com.
+"""The one polite client for www.nseindia.in, where www.nseindia.com now redirects.
 
 Akamai fronts this host: a burst gets the IP blocked for days, and a block can
 come back as a 200 HTML "Access Denied". So every request, the homepage
-warm-up included, takes an fcntl lock shared across processes and waits until
+warm-up included, takes a file lock shared across processes and waits until
 MIN_GAP_S after the last one. A blocked answer opens a breaker on disk for
 BREAKER_S, during which calls raise without touching the network. The warm-up
 status is ignored: the homepage can be 403 while the API answers 200 JSON.
+A redirect is followed once, after the same gap; a second one is refused.
 """
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import tempfile
@@ -22,12 +22,13 @@ from pathlib import Path
 
 import httpx
 
+from shunkan._lock import exclusive
 from shunkan.config import CACHE_DIR, ensure_dirs
 from shunkan.data.nse_archive import HEADERS
 from shunkan.data.provider import FetchFailed, Unpublished
 from shunkan.markets import IST
 
-BASE = "https://www.nseindia.com"
+BASE = "https://www.nseindia.in"
 MIN_GAP_S = 10.0
 BREAKER_S = 1800.0
 _API_HEADERS = {"Accept": "application/json", "Referer": BASE + "/"}
@@ -52,10 +53,10 @@ class Client:
             if not self._warm:
                 self._warm_up()
             url = BASE + "/" + path.lstrip("/")
-            r = self._send(url, params, _API_HEADERS)
+            r = self._get(url, params, _API_HEADERS)
             if r.status_code in (401, 403):
                 self._warm_up()
-                r = self._send(url, params, _API_HEADERS)
+                r = self._get(url, params, _API_HEADERS)
                 if r.status_code in (401, 403):
                     self._open_breaker()
                     raise FetchFailed(f"blocked: HTTP {r.status_code} after re-warm ({path})")
@@ -76,8 +77,17 @@ class Client:
             return data
 
     def _warm_up(self) -> None:
-        self._send(BASE + "/")
+        self._get(BASE + "/")
         self._warm = True
+
+    def _get(self, url: str, params=None, headers=None) -> httpx.Response:
+        r = self._send(url, params, headers)
+        if r.has_redirect_location:
+            r = self._send(str(r.url.join(r.headers["location"])), None, headers)
+            if r.has_redirect_location:
+                raise FetchFailed(f"second redirect refused: {httpx.URL(url).path} → "
+                                  f"{r.headers['location']}")
+        return r
 
     def _send(self, url: str, params=None, headers=None) -> httpx.Response:
         last = _read(self.state_dir / "last")
@@ -106,12 +116,8 @@ class Client:
     @contextmanager
     def _locked(self):
         self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.state_dir / "lock", os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with exclusive(self.state_dir / "lock"):
             yield
-        finally:
-            os.close(fd)
 
 
 def _read(path: Path) -> float | None:

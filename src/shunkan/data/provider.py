@@ -14,7 +14,7 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 import numpy as np
@@ -53,6 +53,7 @@ class Quote:
     day_low: float | None = None
     market_cap: float | None = None
     name: str | None = None
+    as_of: date | None = None  # session date, on quotes built from daily bars
 
 
 class DataProvider(Protocol):
@@ -287,6 +288,7 @@ class SyntheticProvider:
                 day_low=float(hist["low"].iloc[-1]),
                 market_cap=price * 1_000_000_000,
                 name=f"{sym} (synthetic)",
+                as_of=hist.index[-1].date(),
             )
         return out
 

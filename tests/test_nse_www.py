@@ -1,14 +1,14 @@
-"""www.nseindia.com: one request at a time, 10 s apart, across processes, with a breaker."""
+"""www.nseindia.in: one request at a time, 10 s apart, across processes, one redirect, a breaker."""
 
 from __future__ import annotations
 
-import fcntl
 import os
 from datetime import datetime
 
 import httpx
 import pytest
 
+from shunkan._lock import exclusive
 from shunkan.config import CACHE_DIR
 from shunkan.data import nse_www
 from shunkan.data.nse_www import BASE, BREAKER_S, MIN_GAP_S, Client
@@ -50,8 +50,8 @@ class Server:
         item = self.api.pop(0)
         if isinstance(item, Exception):
             raise item
-        status, body = item
-        return httpx.Response(status, text=body)
+        status, body, *headers = item
+        return httpx.Response(status, text=body, headers=headers[0] if headers else None)
 
     @property
     def paths(self):
@@ -69,20 +69,12 @@ def make(state_dir, server, clock):
 
 
 def _locked_elsewhere(path):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
-    else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
-    finally:
-        os.close(fd)
+    with exclusive(path, wait=False) as held:
+        return not held
 
 
 def test_constants():
-    assert BASE == "https://www.nseindia.com"
+    assert BASE == "https://www.nseindia.in"
     assert MIN_GAP_S == 10.0 and BREAKER_S == 1800.0
 
 
@@ -90,6 +82,7 @@ def test_default_state_dir_is_under_the_cache():
     assert Client().state_dir == CACHE_DIR / "nse_www"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
 def test_fresh_state_dir_is_owner_only(tmp_path, clock):
     state = tmp_path / "a" / "nse_www"
     make(state, Server((200, "[]")), clock).get_json(API)
@@ -260,6 +253,22 @@ def test_non_200_html_body_is_a_block(tmp_path, clock, status):
     with pytest.raises(FetchFailed, match="breaker open"):
         c.get_json(API)
     assert server.paths == ["/", API]
+
+
+def test_a_301_to_the_in_host_is_followed_once_after_the_gap(tmp_path, clock):
+    moved = "https://www.nseindia.in" + API + "?x=1"
+    server = Server((301, "", {"location": moved}), (200, '{"ok": 1}'))
+    assert make(tmp_path, server, clock).get_json(API) == {"ok": 1}
+    assert [str(r.url) for r in server.seen[1:]] == [BASE + API, moved]
+    assert clock.slept == [MIN_GAP_S, MIN_GAP_S]
+    assert not (tmp_path / "breaker").exists()
+
+
+def test_a_second_redirect_is_refused_without_a_third_request(tmp_path, clock):
+    server = Server((301, "", {"location": BASE + "/a"}), (302, "", {"location": BASE + "/b"}))
+    with pytest.raises(FetchFailed, match="second redirect refused.*/b"):
+        make(tmp_path, server, clock).get_json(API)
+    assert server.paths == ["/", API, "/a"]
 
 
 def test_network_error_is_failed_without_breaker(tmp_path, clock):

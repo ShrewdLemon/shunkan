@@ -164,7 +164,7 @@ class TickBus:
         names = self.feed.names
         rows = [
             {"symbol": names.get(t.token, str(t.token)), "ltp": t.ltp,
-             "change_pct": round(t.change_pct, 6), "volume": t.volume,
+             "change_pct": round(t.change_pct, 6), "prev_close": t.close, "volume": t.volume,
              "oi": t.oi, "high": t.high, "low": t.low}
             for t in ticks
         ]

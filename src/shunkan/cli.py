@@ -87,9 +87,15 @@ def main(argv: list[str] | None = None) -> int:
     p_pay.add_argument("spec", nargs="+",
                        help="Strategy name (iron_condor, short_straddle, …) or legs (+23200CE -23400CE)")
     p_pay.add_argument("--width", type=int, default=2, help="Strikes from ATM for wings")
+    p_pay.add_argument("--on", type=_iso_day, help="Replay this stored F&O bhavcopy session (YYYY-MM-DD)")
+    p_pay.add_argument("--live", action="store_true", help="Also ask the NSE public chain (www.nseindia.in)")
+    p_pay.add_argument("--spot", type=float, help="Hypothetical spot; with --iv, no chain is read")
+    p_pay.add_argument("--iv", type=float, help="Hypothetical flat IV in percent, e.g. 12")
+    p_pay.add_argument("--days", type=int, default=7, help="Days to expiry of the hypothetical chain")
 
     p_iv = sub.add_parser("iv", help="Volatility analytics (IV vs realized, cone)")
     p_iv.add_argument("symbol", nargs="?", default="NIFTY")
+    p_iv.add_argument("--live", action="store_true", help="Also ask the NSE public chain (www.nseindia.in)")
 
     p_mc = sub.add_parser("montecarlo", help="Bootstrap confidence bands for a backtest")
     p_mc.add_argument("symbol")
@@ -109,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     p_chain = sub.add_parser("chain", help="Option chain with OI analytics")
     p_chain.add_argument("symbol", nargs="?", default="NIFTY")
     p_chain.add_argument("--strikes", type=int, default=15, help="Rows around ATM")
+    p_chain.add_argument("--on", type=_iso_day, help="Replay this stored F&O bhavcopy session (YYYY-MM-DD)")
+    p_chain.add_argument("--live", action="store_true", help="Also ask the NSE public chain (www.nseindia.in)")
 
     p_vol = sub.add_parser("vol", help="Volume pattern analysis")
     p_vol.add_argument("symbol")
@@ -130,8 +138,19 @@ def main(argv: list[str] | None = None) -> int:
                         help="Calendar days of the NSE participant archive to fetch "
                              "(the default 90 is about 60 sessions)")
 
+    sub.add_parser("ack-ledger", help="Acknowledge a trial ledger that was restarted")
+
     p_fo = sub.add_parser("fo-store", help="Build the typed F&O bhavcopy store and the IV panel so option history loads in a second")
     p_fo.add_argument("--workers", type=int, default=None, help="Processes for a full build (default: cores - 2, max 6)")
+
+    p_fetch = sub.add_parser("fetch", help="Download NSE F&O bhavcopies, then build the store and the IV panel")
+    p_fetch.add_argument("what", choices=["fo"])
+    p_when = p_fetch.add_mutually_exclusive_group(required=True)
+    p_when.add_argument("--sessions", type=int, help="The most recent N trading sessions")
+    p_when.add_argument("--since", type=_iso_day, help="Every session from YYYY-MM-DD to today")
+    p_when.add_argument("--from", dest="src", metavar="DIR",
+                        help="Zips you downloaded yourself (NSE's file names); no network")
+    p_fetch.add_argument("--workers", type=int, default=None, help="Processes for the build (default: cores - 2, max 6)")
 
     args = parser.parse_args(argv)
 
@@ -175,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_connect(args)
         if args.command == "fo-store":
             return cmd_fo_store(args)
+        if args.command == "fetch":
+            if args.sessions is not None and args.sessions < 1:
+                parser.error("--sessions must be at least 1")
+            return fetch_fo(args.sessions, args.since, args.src, args.workers)
+        if args.command == "ack-ledger":
+            return cmd_ack_ledger()
         if args.command == "demo":
             from shunkan.demo import run
 
@@ -188,10 +213,58 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def cmd_fo_store(args) -> int:
-    from shunkan.data import fo_iv, fo_store
+def _iso_day(text: str):
+    from datetime import date
 
-    res = fo_store.build(workers=args.workers)
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not YYYY-MM-DD") from None
+
+
+def _chain(args):
+    from shunkan.data.chains import get_chain, live_opted_in
+
+    chain = get_chain(args.symbol, on=getattr(args, "on", None), live=args.live)
+    if chain.session and (args.live or live_opted_in()):
+        why = next((t for t in chain.source_trail if t.startswith("NSE")),
+                   "; ".join(chain.source_trail) or chain.source)
+        console.print(f"live chain not used: {why}", style="dim", markup=False)
+    return chain
+
+
+def _label(chain) -> str:
+    return f"{chain.source} · end of day, not live" if chain.session else chain.source
+
+
+def fetch_fo(sessions=None, since=None, src=None, workers=None) -> int:
+    from shunkan.data import fo_fetch
+
+    def out(line):
+        console.print(line, markup=False)
+
+    if src is not None:
+        res = fo_fetch.add_dir(src, out=out)
+        bad = bool(res["refused"])
+    else:
+        res = fo_fetch.run(sessions=sessions, since=since, out=out)
+        bad = bool(res["stopped"])
+    rc = _fo_build(workers)
+    return 1 if bad else rc
+
+
+def cmd_fo_store(args) -> int:
+    return _fo_build(args.workers)
+
+
+def _fo_build(workers) -> int:
+    from shunkan.data import fo_bhav, fo_iv, fo_store
+
+    if not fo_bhav.sessions():
+        console.print(f"no F&O bhavcopies in {fo_bhav.raw_dir()}; run `shunkan fetch fo --sessions 40`, "
+                      "or `shunkan fetch fo --from DIR` for zips you downloaded", markup=False)
+        return 1
+    res = fo_store.build(workers=workers)
     if res.get("busy"):
         console.print("[yellow]another build holds the lock; try again when it finishes[/yellow]")
         return 1
@@ -200,9 +273,12 @@ def cmd_fo_store(args) -> int:
                   f"rebuilt {res['built']} months in {res['seconds']:.1f} s")
     for day, why in sorted(res["failed"].items()):
         console.print(f"  [red]not stored[/red] {day}: {why}")
-    iv = fo_iv.build(workers=args.workers)
+    iv = fo_iv.build(workers=workers)
     if iv.get("busy"):
         console.print("[yellow]another IV build holds the lock; try again when it finishes[/yellow]")
+        return 1
+    if iv.get("skipped"):
+        console.print(f"IV panel not built: {iv['skipped']}", markup=False)
         return 1
     codes = ", ".join(f"{n:,} {c}" for c, n in sorted(iv["codes"].items(), key=lambda x: -x[1]))
     console.print(f"IV panel: {iv['days']:,} sessions in {iv['months']} months, {iv['rows']:,} traded "
@@ -394,7 +470,24 @@ def cmd_backtest(args) -> int:
         symbol=args.symbol, strategy_name="buy_hold",
     )
 
+    from shunkan.backtest.trials import TrialLedger
+    from shunkan.backtest.validate import validate
+    from shunkan.config import APP_DIR
     from shunkan.data.provider import is_offline
+
+    trial = {"kind": "preset", "strategy": strategy.name,
+             "params": {**strategy.defaults, **params}, "period": args.period}
+    if args.commission != BacktestConfig.commission or args.no_short:
+        trial.update(commission=args.commission, allow_short=not args.no_short)
+    trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
+    trials.record(args.symbol, trial, result.metrics().get("sharpe"))
+    try:
+        v = validate(result, search=trials.trials(args.symbol))
+    except ValueError as exc:
+        console.print(f"[red]refused:[/red] cannot validate {args.symbol.upper()}: {exc}. "
+                      "No headline return without the trial count, deflated Sharpe and "
+                      "permutation p-value.")
+        return 1
 
     synth = " · SYNTHETIC PRICES (offline), not market history" if is_offline() else ""
     table = Table(
@@ -408,7 +501,21 @@ def cmd_backtest(args) -> int:
     table.add_row("Buy & hold", f"{bench.total_return:+.2%}")
     alpha = result.total_return - bench.total_return
     table.add_row("Edge vs B&H", _pct(alpha))
+    table.add_row("Trials counted", f"{v.trials.n_trials} ({v.trials.source})")
+    table.add_row("Deflated Sharpe", f"{v.deflation.deflated:.3f}")
+    table.add_row("Permutation p", f"{v.permutation.p_value:.3f}")
     console.print(table)
+    console.print(f"gate: {'passed' if v.passes else 'failed'} (not a return forecast)")
+    console.print(v.verdict())
+    return 0
+
+
+def cmd_ack_ledger() -> int:
+    from shunkan import config
+    from shunkan.backtest.trials import TrialLedger
+
+    note = TrialLedger(config.APP_DIR / "trials.json").acknowledge()
+    console.print(f"acknowledged: {note}" if note else "nothing to acknowledge")
     return 0
 
 
@@ -480,15 +587,20 @@ def cmd_walkforward(args) -> int:
 
 
 def cmd_payoff(args) -> int:
-    from shunkan.data.chains import get_chain
     from shunkan.derivatives import (
         PAYOFF_STRATEGIES,
         analyze_payoff,
         build_strategy,
         parse_custom_legs,
     )
+    from shunkan.derivatives.synthetic import hypothetical_chain
 
-    chain = get_chain(args.symbol)
+    if (args.spot is None) != (args.iv is None):
+        raise ValueError("pass --spot and --iv together, or neither")
+    if args.spot is not None:
+        chain = hypothetical_chain(args.symbol, args.spot, args.iv / 100.0, args.days)
+    else:
+        chain = _chain(args)
     spec = args.spec
     if len(spec) == 1 and spec[0].lower().replace("-", "_") in PAYOFF_STRATEGIES:
         a = build_strategy(chain, spec[0], width=args.width)
@@ -523,18 +635,17 @@ def cmd_payoff(args) -> int:
     for k in ("delta", "gamma", "theta", "vega"):
         table.add_row(f"{k} /{unit}", f"{a.greeks[k]:+,.2f}")
     console.print(table)
-    console.print(f"[dim]Premiums from {chain.source}. Excludes margin, fees, slippage. Not advice.[/dim]")
+    console.print(f"[dim]Premiums from {_label(chain)}. Excludes margin, fees, slippage. Not advice.[/dim]")
     return 0
 
 
 def cmd_iv(args) -> int:
-    from shunkan.data.chains import get_chain
     from shunkan.derivatives import analyze_vol
 
-    chain = get_chain(args.symbol)
+    chain = _chain(args)
     hist = _provider().history(args.symbol, period="1y", interval="1d")
     r = analyze_vol(chain, hist)
-    table = Table(title=f"{r.symbol} volatility · exp {chain.expiry}",
+    table = Table(title=f"{r.symbol} volatility · exp {chain.expiry} · {_label(chain)}",
                   header_style="bold yellow", show_header=False)
     table.add_column("k", style="dim")
     table.add_column("v", justify="right")
@@ -653,17 +764,16 @@ def cmd_pulse() -> int:
 
 
 def cmd_chain(args) -> int:
-    from shunkan.data.chains import get_chain
     from shunkan.derivatives.chain import analyze_chain
 
-    chain = get_chain(args.symbol)
+    chain = _chain(args)
     a = analyze_chain(chain)
     atm = chain.atm_index
     half = max(args.strikes // 2, 3)
     lo, hi = max(atm - half, 0), min(atm + half + 1, len(chain.strikes))
 
     table = Table(
-        title=f"{chain.symbol} option chain · spot {chain.spot:,.2f} · exp {chain.expiry} · {chain.source}",
+        title=f"{chain.symbol} option chain · spot {chain.spot:,.2f} · exp {chain.expiry} · {_label(chain)}",
         header_style="bold yellow",
     )
     for col in ("C-OI", "C-ΔOI", "C-IV", "C-LTP", "STRIKE", "P-LTP", "P-IV", "P-ΔOI", "P-OI"):
@@ -676,9 +786,9 @@ def cmd_chain(args) -> int:
         iv_p = f"{chain.put_iv[i]:.1%}" if not np.isnan(chain.put_iv[i]) else "—"
         table.add_row(
             f"{chain.call_oi[i]:,.0f}", f"{chain.call_oi_change[i]:+,.0f}", iv_c,
-            f"{chain.call_ltp[i]:,.2f}",
+            f"{chain.call_ltp[i]:,.2f}" if not np.isnan(chain.call_ltp[i]) else "—",
             f"[bold yellow]{chain.strikes[i]:g}{mark}[/bold yellow]",
-            f"{chain.put_ltp[i]:,.2f}", iv_p,
+            f"{chain.put_ltp[i]:,.2f}" if not np.isnan(chain.put_ltp[i]) else "—", iv_p,
             f"{chain.put_oi_change[i]:+,.0f}", f"{chain.put_oi[i]:,.0f}",
         )
     console.print(table)

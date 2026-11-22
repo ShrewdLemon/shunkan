@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from shunkan.algo.charges import (
@@ -28,6 +29,7 @@ from shunkan.algo.charges import (
     Rates,
     Segment,
     charge_leg,
+    rates_on,
 )
 from shunkan.algo.fills import Fill, FillConfig, FillEngine, Order, OrderStatus, Side
 from shunkan.algo.metrics import Result, RoundTrip
@@ -97,10 +99,20 @@ class BacktestConfig:
     segment: Segment = Segment.OPTION
     fills: FillConfig = field(default_factory=FillConfig)
     rates: Rates = DEFAULT_RATES
+    dated_rates: bool = False   # charge the session day's rates instead of `rates`
     flatten_at_end: bool = True
     event_clock: bool = True    # governor reads tick time, not the wall clock
     opening_qty: int = 0
     opening_price: float = 0.0
+
+
+def session_rates(config: BacktestConfig) -> Rates:
+    try:
+        day = date.fromisoformat(config.session[:10])
+    except ValueError:
+        raise ValueError(f"session {config.session} does not start with its day (YYYY-MM-DD); "
+                         f"dated rates need it") from None
+    return rates_on(day, strict=True, segment=config.segment)
 
 
 class Context:
@@ -169,6 +181,7 @@ class Engine:
                 f"got {config.opening_price}"
             )
         self.cfg = config
+        self.rates = session_rates(config) if config.dated_rates else config.rates
         self.strategy = strategy
         self.governor = governor
         if governor is not None and config.event_clock:
@@ -225,7 +238,7 @@ class Engine:
         else:
             self.result.taker_fills += 1
         leg = charge_leg(
-            f.price, f.quantity, f.side is Side.BUY, self.cfg.segment, self.cfg.rates
+            f.price, f.quantity, f.side is Side.BUY, self.cfg.segment, self.rates
         )
         self._charges = self._charges + leg
         trip = self.pos.apply(f.price, f.quantity * f.side.sign, f.ts_ns)
@@ -235,11 +248,11 @@ class Engine:
             # per-trade economics include the cost of getting in as well as out.
             entry_leg = charge_leg(
                 trip.entry, trip.quantity, trip.direction > 0,
-                self.cfg.segment, self.cfg.rates,
+                self.cfg.segment, self.rates,
             )
             exit_leg = charge_leg(
                 trip.exit, trip.quantity, trip.direction < 0,
-                self.cfg.segment, self.cfg.rates,
+                self.cfg.segment, self.rates,
             )
             trip.charges = entry_leg.total + exit_leg.total
             self.result.round_trips.append(trip)

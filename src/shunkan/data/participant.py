@@ -179,7 +179,11 @@ def backfill(days: int = 380, root=None, progress=None, client=None) -> dict:
             except Exception:
                 # quarantine, never overwrite - see newsstore.store_file for
                 # the incident that made this the house rule
-                fresh_path = path.with_suffix(f".{int(time.time())}.corrupt.parquet")
+                stamp, n = int(time.time()), 0
+                fresh_path = path.with_suffix(f".{stamp}.corrupt.parquet")
+                while fresh_path.exists():
+                    n += 1
+                    fresh_path = path.with_suffix(f".{stamp}-{n}.corrupt.parquet")
                 path.rename(fresh_path)
         fresh = (fresh.drop_duplicates(subset=["date", "client_type"], keep="last")
                       .sort_values(["date", "client_type"]))

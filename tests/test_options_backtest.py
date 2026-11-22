@@ -188,3 +188,19 @@ def test_exit_days_settle_and_expiry_are_checked():
         simulate(ch, CONDOR, D0, pd.Timestamp("2025-01-16"), [], 24000.0, 0.5)
     with pytest.raises(ValueError):
         simulate(ch, CONDOR, D0, EXP, [], float("nan"), 0.5)
+
+
+def test_a_trade_before_the_first_sourced_cost_schedule_is_refused():
+    e, exp = pd.Timestamp("2020-06-25"), pd.Timestamp("2020-07-02")
+    f = chain_frame([(e, 23600, "PE", 40, 5)]).assign(expiry=exp)
+    with pytest.raises(ValueError, match="2020-06-25.*2020-07-01"):
+        simulate(DailyChain(f, exp), [Leg("PE", 23600, -1)], e, exp, [], 24000.0, 0.0)
+
+
+def test_a_2024_trade_is_charged_at_its_own_dated_rates():
+    e, exp = pd.Timestamp("2024-09-26"), pd.Timestamp("2024-10-03")
+    f = chain_frame([(e, 23600, "PE", 40, 5)]).assign(expiry=exp)
+    r = simulate(DailyChain(f, exp), [Leg("PE", 23600, -1)], e, exp, [], 24000.0, 0.0)
+    old = costs.cost_of([costs.Fill("SELL", 40.0, 65)], on=e.date(), strict=True).total
+    assert costs.schedule_on(e, strict=True).stt_sell_premium == 0.000625
+    assert r.charges == pytest.approx(old / 65)

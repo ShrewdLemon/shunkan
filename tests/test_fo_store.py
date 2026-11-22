@@ -267,7 +267,8 @@ def test_a_month_file_the_manifest_does_not_describe_is_not_served(store, monkey
     pd.testing.assert_frame_equal(fo_bhav.load_range(*span, root=store), exp)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod 000 file")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs POSIX file modes and a non-root user")
 def test_an_unreadable_raw_file_fails_the_build_and_keeps_the_other_months(store, monkeypatch):
     p = fo_bhav.path_for(date(2024, 7, 9), store)
     p.chmod(0)

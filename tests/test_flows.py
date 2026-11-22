@@ -37,18 +37,18 @@ class FakeWWW:
         return self.payload
 
 
-def test_parse_fii_stats_reads_the_real_file():
+def test_parse_fii_stats_reads_the_fixture_file():
     out = flows.parse_fii_stats(XLS, NOV3)
     assert out["date"] == "2026-11-03"
     assert set(out) == {"date", "index_futures", "nifty_futures", "banknifty_futures",
                         "index_options", "stock_futures", "stock_options"}
-    assert out["nifty_futures"] == {"buy_contracts": 34551, "buy_cr": 5326.48,
-                                    "sell_contracts": 5964, "sell_cr": 919.73,
-                                    "net_cr": 4406.75, "oi_contracts": 187486,
-                                    "oi_cr": 28989.87}
-    assert out["index_futures"]["buy_contracts"] == 42218
-    assert out["banknifty_futures"]["oi_cr"] == 9498.51
-    assert out["stock_options"]["sell_cr"] == 33887.24
+    assert out["nifty_futures"] == {"buy_contracts": 77777, "buy_cr": 8888.88,
+                                    "sell_contracts": 9999, "sell_cr": 111.11,
+                                    "net_cr": 8777.77, "oi_contracts": 222222,
+                                    "oi_cr": 33333.33}
+    assert out["index_futures"]["buy_contracts"] == 33333
+    assert out["banknifty_futures"]["oi_cr"] == 9999.99
+    assert out["stock_options"]["sell_cr"] == 33333.33
 
 
 def test_title_naming_another_day_fails():
@@ -122,8 +122,8 @@ def test_wrong_day_file_is_not_cached(tmp_path):
 def test_parse_fiidii_fixture():
     out = flows.parse_fiidii(FIIDII)
     assert out["date"] == "2026-11-03"
-    assert out["fii"] == {"buy_cr": 20970.51, "sell_cr": 19720.11, "net_cr": 1250.40}
-    assert out["dii"]["net_cr"] == -3678.85
+    assert out["fii"] == {"buy_cr": 5000.0, "sell_cr": 4000.0, "net_cr": 1000.0}
+    assert out["dii"]["net_cr"] == -2000.0
     assert out["basis"] == "NSE provisional, NSE+BSE+MSEI"
 
 

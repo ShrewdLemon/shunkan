@@ -762,7 +762,8 @@ Shunkan resolves the rest. US tickers (AAPL, ^GSPC) still work.
 
 [bold]Live tape & alerts[/]
   tape                      Streaming ticks (Kite WebSocket when connected,
-                            demo random-walk feed otherwise)
+                            no ticks without a broker; synthetic
+                            only with SHUNKAN_OFFLINE=1)
   alert NIFTY > 23500       Price alert (checked every 60s, fires once,
                             in-app + macOS notification)
   alert RELIANCE rsi < 30   RSI(14) alert · also: vol_surge (vs 20-day avg)

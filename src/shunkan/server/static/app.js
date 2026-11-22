@@ -322,12 +322,12 @@ const state = {
   view: "pulse", symbol: "NIFTY", chartPeriod: "6mo",
   chartType: "candles", chartInterval: "1d", chartIndicators: [],
   timers: new Map(), tickStore: new Map(),
-  // `feedClaim` is what the server said the feed IS (kite | demo | null).
+  // `feedClaim` is what the server said the feed IS (kite | demo | none | null).
   // `lastTickAt` is what we have actually SEEN. The badge is derived from both,
   // because the server stamps live=true when the ticker constructs, not when a
   // tick arrives: a dead token used to show a pulsing green LIVE all session
   // next to a tick counter stuck on zero.
-  feedClaim: null, tickCount: 0, lastTickAt: null,
+  feedClaim: null, feedReason: "", eod: null, tickCount: 0, lastTickAt: null,
   // Declared, not implied. It is read in three places but was only ever
   // assigned by ws.onopen/onclose, so before the first socket event it was
   // undefined and worked purely because undefined is falsy.
@@ -472,7 +472,7 @@ function syncHash() {
    on reconnect: the server forgot us, so equality with viewSub proves
    nothing about what the new connection carries. */
 function syncViewSub(force = false) {
-  const want = SYMBOL_VIEWS.has(state.view) && state.symbol
+  const want = state.feedClaim !== "none" && SYMBOL_VIEWS.has(state.view) && state.symbol
     && !state.autoSubs.has(state.symbol) ? state.symbol : null;
   if (!force && want === state.viewSub) return;
   if (ws && ws.readyState === 1) {
@@ -1470,7 +1470,7 @@ async function runShnScript() {
           <span>SHARPE ${bt.metrics.sharpe.toFixed(2)}</span>
           <span class="down">MAXDD ${fmt.pct(bt.metrics.max_drawdown)}</span>
           <span>TRADES ${fmt.i(bt.metrics.num_trades)}</span>
-          <span class="faint">RUN ${fmt.i((d.trials || {}).n || 1)} ON ${esc(d.symbol)}</span>
+          <span class="faint">RUN ${fmt.i((d.trials || {}).n || 1)} ON ${esc(d.symbol)}${ledgerRestart(d.trials) ? " · " + ledgerRestart(d.trials).toUpperCase() : ""}</span>
           ${iM(bt.prov, "SCRIPT BACKTEST")}` : `<span class="faint">no strategy verbs — overlays only</span>`}
       </div>`;
   } catch (e) {
@@ -1874,8 +1874,9 @@ function createDrawingLayer(wrap, chart, series) {
    invented flow are suppressed, not merely labelled. */
 const isModelledChain = (source) => /^(synthetic|model)/i.test(source || "");
 
-function renderChain(view) {
+function renderChain(view, params = {}) {
   const sym = state.symbol;
+  const on = params.on || "";  // a stored bhavcopy session to replay
   let expiry = "";      // "" = let the server pick the front month
   let expiryKey = "";   // rebuild the <select> only when the ladder changes
   let strikeKey = "";   // re-centre the ATM row only when the strikes change
@@ -1935,7 +1936,7 @@ function renderChain(view) {
         ${panel({ title: "BOOK RISK — NET", id: "dk-risk", flush: true,
           meta: `<span id="dk-risk-meta">—</span>`, body: `
           <div class="risk-grid" id="dk-risk-grid">${loading("book")}</div>` })}
-        ${panel({ title: "TAPE — LIVE FEED", id: "dk-tape", flush: true,
+        ${panel({ title: "TAPE", id: "dk-tape", flush: true,
           meta: `<span class="faint">UPTICK / DOWNTICK · NEWEST FIRST</span>`, body: `
           <div class="tape-mini" id="dk-tape-rows">${loading("ticks")}</div>` })}
       </div>
@@ -1945,22 +1946,34 @@ function renderChain(view) {
   $("#chain-go").onclick = () => show("chain", { symbol: symIn.value });
   symIn.onkeydown = (e) => { if (e.key === "Enter") $("#chain-go").click(); };
 
-  // Symbol band: price/chg/day-range from the quote API, live ticks override.
+  // Symbol band: a live tick while the feed is LIVE, otherwise the last
+  // settled daily close with its date and source, otherwise a dash and why.
   const paintBand = async () => {
-    try {
-      const alias = TICK_TO_PULSE[sym] || `${sym}.NS`;
-      const q = (await getJSON(`/api/quotes?symbols=${encodeURIComponent(alias)}`))[alias];
-      if (!q || !document.body.contains(view)) return;
-      const live = state.tickStore.get(sym);
-      const px = live ? live.ltp : q.price;
-      const chg = live ? live.change_pct : q.change_pct;
-      $("#sb-px").textContent = fmt.n(px);
-      const el = $("#sb-chg");
-      el.textContent = `${chg >= 0 ? "+" : ""}${fmt.n(px * chg / 100)} ${fmt.pct(chg / 100)}`;
-      el.className = `sb-chg ${cls(chg)}`;
-      $("#sb-ohlc").textContent = q.day_low
-        ? `O ${fmt.n(q.open ?? q.day_low)} H ${fmt.n(q.day_high)} L ${fmt.n(q.day_low)}` : "";
-    } catch { /* band waits for the next pass */ }
+    const tick = feedState() === "LIVE" ? state.tickStore.get(sym) : null;
+    const live = tick && tick.prev_close ? tick : null;
+    let d = null, why = "";
+    if (!live) {
+      try {
+        d = await getJSON(`/api/eod/${encodeURIComponent(TICK_TO_PULSE[sym] || `${sym}.NS`)}`);
+      } catch (e) { why = e.message; }
+      if (!document.body.contains(view)) return;
+    }
+    const el = $("#sb-chg");
+    if (!live && !d) {
+      $("#sb-px").textContent = "—";
+      el.textContent = "—";
+      el.className = "sb-chg";
+      $("#sb-ohlc").textContent = `no end-of-day close: ${why}`;
+      return;
+    }
+    const px = live ? live.ltp : d.close;
+    const { chg, text } = dayMove(px, live ? live.prev_close : d.prev_close);
+    $("#sb-px").textContent = fmt.n(px);
+    el.textContent = text;
+    el.className = `sb-chg ${cls(chg)}`;
+    $("#sb-ohlc").textContent = live
+      ? `LIVE TICK ${fmt.ist(live._at).slice(0, 8)}`
+      : `CLOSE ${d.date} · O ${fmt.n(d.open)} H ${fmt.n(d.high)} L ${fmt.n(d.low)} · ${d.source}`;
   };
   paintBand();
   addTimer("chain:band", paintBand, 15000);
@@ -2004,7 +2017,8 @@ function renderChain(view) {
     const host = $("#dk-tape-rows");
     if (!host) return;
     if (!state.tape.length) {
-      host.innerHTML = `<div class="empty" style="padding:6px 10px">no ticks yet on this connection</div>`;
+      host.innerHTML = `<div class="empty" style="padding:6px 10px">${esc(state.feedClaim === "none"
+        ? noTicks() : "no ticks yet on this connection")}</div>`;
       return;
     }
     host.innerHTML = state.tape.slice(0, 16).map((t) => `
@@ -2081,7 +2095,8 @@ function renderChain(view) {
     const dteOf = (d) => Math.round((Date.parse(d) - Date.parse(istToday)) / 86400000);
 
     const src = $("#chain-src");
-    src.textContent = modelled ? `MODELLED · ${c.source.toUpperCase()}` : c.source.toUpperCase();
+    src.textContent = modelled ? `MODELLED · ${c.source.toUpperCase()}`
+      : c.basis === "eod" ? `${c.source.toUpperCase()} · NOT LIVE` : c.source.toUpperCase();
     src.className = modelled ? "badge amb" : "badge bull";
     src.title = (c.source_trail || []).join("\n") || c.source;
     const dte = dteOf(c.expiry);
@@ -2243,7 +2258,8 @@ function renderChain(view) {
       // colviewReady() never rejects, so it cannot turn a live chain into
       // the refusal below.
       await colviewReady();
-      const c = await getJSON(`/api/chain/${sym}${expiry ? `?expiry=${expiry}` : ""}`);
+      const q = [expiry && `expiry=${expiry}`, on && `on=${on}`].filter(Boolean).join("&");
+      const c = await getJSON(`/api/chain/${sym}${q ? `?${q}` : ""}`);
       if (!document.body.contains(view)) return;  // view switched mid-flight
       paint(c);
       last = c;
@@ -2254,7 +2270,7 @@ function renderChain(view) {
       const trail = (e.detail && e.detail.source_trail) || [];
       $("#chain-rows").innerHTML = `<tr><td colspan="${TABLE_COLS.chain.cols.length}">
         <div class="refusal">
-          <div class="refusal-head">NO LIVE OPTION CHAIN</div>
+          <div class="refusal-head">NO OPTION CHAIN</div>
           <p>Shunkan will not show a modelled book in place of one it could not
              source — every number below the chain would inherit the label.</p>
           ${trail.length ? `<ul class="refusal-trail">${
@@ -2357,7 +2373,7 @@ async function loadPayoff(sym, strat, legs) {
         { what: `Breakevens ${p.breakevens.map((b) => fmt.i(b)).join(" / ")}`,
           why: `spot ${fmt.i(p.spot)} must stay ${p.net_premium_lot >= 0 ? "inside" : "outside"} this band by ${p.expiry}` },
       ])}
-      <div class="faint" style="padding:6px 12px;font-size:10px">${p.source} · POP is model-based, not market-implied · excludes margin, fees, slippage · not advice</div>`;
+      <div class="faint" style="padding:6px 12px;font-size:10px">${p.source}${p.basis === "eod" ? " · NOT LIVE" : ""} · POP is model-based, not market-implied · excludes margin, fees, slippage · not advice</div>`;
     $("#pay-panel .panel-meta").innerHTML = stamp(`LOT ${p.lot_size ?? "—"} · EXP ${p.expiry}`) +
       ` <span class="controls" style="display:inline-flex;margin-left:8px">
         <input class="in" id="pay-sym" value="${sym}" size="7">
@@ -2399,7 +2415,8 @@ async function renderIV(view) {
     const rankCell = rank.available
       ? `<div class="v amber">${(rank.rank * 100).toFixed(0)}%</div>`
       : `<div class="v sm faint">${rank.days_captured ?? 0}d/${rank.days_required ?? 20}d</div>`;
-    $("#iv-panel .panel-meta").innerHTML = stamp(`EXP ${r.expiry}`) + " " + ageStamp(r.as_of);
+    $("#iv-panel .panel-meta").innerHTML = stamp(`EXP ${r.expiry}${
+      r.basis === "eod" ? ` · ${r.source.toUpperCase()} · NOT LIVE` : ""}`) + " " + ageStamp(r.as_of);
     $("#iv-panel .panel-body").innerHTML = `
       <div class="kv-strip">
         <div class="kv"><div class="k">ATM IV</div><div class="v">${(r.atm_iv * 100).toFixed(1)}%</div></div>
@@ -2670,10 +2687,16 @@ function synthBanner(r) {
     ? `<div style="padding:9px 12px 0"><div class="verdict bad">${esc(r.data_note)}</div></div>` : "";
 }
 
+function ledgerRestart(t) {
+  const m = /ledger restarted [0-9-]+/.exec((t || {}).source || "");
+  return m ? m[0] : "";
+}
+
 function trialsInsight(r, sym) {
   const n = (r.trials || {}).n || 1;
   return { what: `${n} configuration${n === 1 ? "" : "s"} run on ${esc(sym)} so far`,
-           why: "each one is another look at the same history; VALIDATE deflates the Sharpe by all of them" };
+           why: ledgerRestart(r.trials) ? esc(r.trials.source)
+             : "each one is another look at the same history; VALIDATE deflates the Sharpe by all of them" };
 }
 
 function metricsStrip(pairs) {
@@ -3131,7 +3154,7 @@ function drawTape() {
       <td>${t.volume ? fmt.compact(t.volume) : "—"}</td>
       <td>${t.oi ? fmt.compact(t.oi) : "—"}</td>
       <td class="faint">${t._at ? fmt.ist(t._at) : "—"}</td></tr>`).join("") ||
-    `<tr><td colspan="7" class="empty">waiting for ticks…</td></tr>`;
+    `<tr><td colspan="7" class="empty">${esc(noTicks())}</td></tr>`;
 }
 
 /* ---------- SCREENER ---------- */
@@ -4684,7 +4707,7 @@ function wTape(body, inst) {
       ${rows.map(([sym, t]) => `<tr data-ws-sym="${sym}" style="cursor:pointer">
         <td class="txt sym">${sym}</td><td>${fmt.n(t.ltp)}</td>
         <td class="${cls(t.change_pct)}">${fmt.pct(t.change_pct)}</td></tr>`).join("")}
-      </tbody></table>` : `<div class="empty">waiting for ticks…</div>`;
+      </tbody></table>` : `<div class="empty">${esc(noTicks())}</div>`;
     body.querySelectorAll("[data-ws-sym]").forEach((row) => {
       row.onclick = () => inst.config.channel && chanBroadcast(inst.config.channel, row.dataset.wsSym);
     });
@@ -5293,7 +5316,7 @@ async function vizGreeksTab(host) {
     xLabel: "STRIKE", zLabel: "DAYS TO EXPIRY", yLabel: d.greek.toUpperCase(),
     spotX: d.spot,
   });
-  vizMeta(stamp(`BS MODEL AT LIVE SPOT/IV · ${d.elapsed_ms.toFixed(1)}ms`));
+  vizMeta(stamp(`BS MODEL AT ${d.basis === "eod" ? `${d.source.toUpperCase()} · NOT LIVE ·` : "LIVE"} SPOT/IV · ${d.elapsed_ms.toFixed(1)}ms`));
   // locate the extreme cell to state where the exposure concentrates
   let mi = 0, mj = 0, mv = -Infinity;
   d.values.forEach((row, j) => row.forEach((v, i) => {
@@ -5498,7 +5521,7 @@ async function vizHestonTab(host) {
   });
   const d = await getJSON(`/api/viz/heston/${state.symbol}?xi=${vizState.xi}&rho=${vizState.rho}`);
   vizState.handle = Viz3D.mountFan(host, d);
-  vizMeta(stamp(`v₀ FROM LIVE ATM IV (${(Math.sqrt(d.v0) * 100).toFixed(1)}%) · ${d.n_paths} PATHS · ${d.elapsed_ms.toFixed(0)}ms`));
+  vizMeta(stamp(`v₀ FROM ${d.basis === "eod" ? `${d.source.toUpperCase()} · NOT LIVE ·` : "LIVE"} ATM IV (${(Math.sqrt(d.v0) * 100).toFixed(1)}%) · ${d.n_paths} PATHS · ${d.elapsed_ms.toFixed(0)}ms`));
   vizSide(`
     <table class="viz-kv">
       <tr><td>SPOT / v₀</td><td>${fmt.n(d.spot)} / ${d.v0.toFixed(4)} ${iM(d.prov.fan, "HESTON")}</td></tr>
@@ -5511,7 +5534,7 @@ async function vizHestonTab(host) {
       { what: `With ρ=${d.rho}, vol-of-vol buys crash risk`,
         why: `downside percentile deepens as ξ rises — the smile's skew is exactly this asymmetry priced in` },
       { what: "Scenario machine, not a forecast",
-        why: "v₀ is anchored to the live chain; κ/θ/ξ/ρ are your inputs — calibrate to the smile before quoting" },
+        why: `v₀ is anchored to the ${d.basis === "eod" ? "end-of-day" : "live"} chain; κ/θ/ξ/ρ are your inputs — calibrate to the smile before quoting` },
     ])}`);
 }
 
@@ -5791,6 +5814,12 @@ function factsCard(f) {
   return out.join("");
 }
 
+function briefBasis(d) {
+  const pos = d.positioning || {};
+  const live = d.session && d.session.phase === "open" && !pos.fallback_reason && !pos.error;
+  return (d.served_from || "live") === "live" && !live ? "end of day" : d.served_from || "live";
+}
+
 async function loadDaily() {
   const host = $("#brf-body");
   if (!host) return;
@@ -5918,7 +5947,7 @@ async function loadDaily() {
         }
         return ageStamp(d.as_of + "T15:30:00+05:30");
       })()}
-        <span class="faint">· ${esc(d.served_from || "live")} · root → derivatives · every section fails to a named reason, never a filled box</span></div>
+        <span class="faint">· ${esc(briefBasis(d))} · root → derivatives · every section fails to a named reason, never a filled box</span></div>
       <div style="display:grid;gap:6px">
         ${facts ? sec("FACTS — END OF DAY, FROM NSE FILES", factsCard(facts)) : ""}
         ${sec("CHART — THE UNDERLYING", chartBody)}
@@ -6267,6 +6296,7 @@ function bootChrome() {
   paintPnlChip(); paintCommodities();
   setInterval(paintPnlChip, 30000);
   setInterval(paintCommodities, 60000);
+  setInterval(paintEodChip, 600000);
 }
 
 function connectWS() {
@@ -6276,12 +6306,14 @@ function connectWS() {
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "hello") {
-      state.feedClaim = msg.live ? "kite" : "demo";
+      state.feedClaim = msg.live ? "kite" : msg.feed === "none" ? "none" : "demo";
+      state.feedReason = msg.reason || "";
       state.wsDown = false;
       state.autoSubs = new Set(msg.symbols || []);
       syncViewSub(true);   // reconnect: the new connection knows nothing
       paintFeed();
       updateStatusbar();
+      paintEodChip();
     } else if (msg.type === "subs") {
       if (msg.unknown && msg.unknown.length) {
         // The feed cannot stream these (not on NSE, or no resolver). Saying
@@ -6331,6 +6363,7 @@ const STALE_AFTER_MS = 120_000;
 
 function feedState() {
   if (state.feedClaim === null) return "CONNECTING";
+  if (state.feedClaim === "none") return "NONE";
   if (state.feedClaim !== "kite") return "DEMO";
   if (!state.lastTickAt) return "WAITING";
   return (Date.now() - state.lastTickAt) > STALE_AFTER_MS ? "STALE" : "LIVE";
@@ -6342,19 +6375,45 @@ const FEED_UI = {
   LIVE:       { dot: "live",  label: "LIVE TICKS",  cls: "ok" },
   STALE:      { dot: "stale", label: "STALE",       cls: "warn" },
   DEMO:       { dot: "demo",  label: "DEMO FEED",   cls: "warn" },
+  NONE:       { dot: "wait",  label: "EOD",         cls: "warn" },
   DOWN:       { dot: "down",  label: "RECONNECTING", cls: "warn" },
 };
+
+function noTicks() {
+  return state.feedClaim === "none" ? `no live ticks — ${state.feedReason}` : "waiting for ticks…";
+}
+
+function dayMove(px, prev) {
+  const chg = px / prev - 1;
+  return { chg, text: `${px >= prev ? "+" : ""}${fmt.n(px - prev)} ${fmt.pct(chg)}` };
+}
+
+function feedLabel(ui) {
+  return ui === FEED_UI.NONE && state.eod && state.eod.date
+    ? `EOD · ${state.eod.source} · ${state.eod.date}` : ui.label;
+}
+
+async function paintEodChip() {
+  if (state.feedClaim !== "none") return;
+  try {
+    const d = await getJSON(`/api/eod/${encodeURIComponent(TICK_TO_PULSE.NIFTY)}`);
+    state.eod = { source: d.source, date: d.date };
+  } catch (e) { state.eod = { why: e.message }; }
+  paintFeed();
+}
 
 function paintFeed() {
   const ui = FEED_UI[state.wsDown ? "DOWN" : feedState()];
   const dot = $("#stream-dot"), lab = $("#stream-label");
   if (dot) dot.className = `dot ${ui.dot}`;
   if (lab) {
-    lab.textContent = ui.label + (state.tickCount ? ` · ${fmt.compact(state.tickCount)}` : "");
+    lab.textContent = feedLabel(ui) + (state.tickCount ? ` · ${fmt.compact(state.tickCount)}` : "");
     lab.className = ui.cls;
     lab.title = state.lastTickAt
       ? `last tick ${fmt.ist(new Date(state.lastTickAt))}`
-      : "no tick has arrived on this connection";
+      : state.feedClaim === "none"
+        ? (state.eod && state.eod.why ? `${noTicks()} · no end-of-day close: ${state.eod.why}` : noTicks())
+        : "no tick has arrived on this connection";
   }
   updateStatusbar();
 }
@@ -6465,7 +6524,7 @@ function updateStatusbar() {
   const wsEl = $("#sb-ws");
   if (wsEl) {
     const u = FEED_UI[state.wsDown ? "DOWN" : feedState()];
-    wsEl.innerHTML = `WS ${u.cls ? `<span class="${u.cls}">${u.label}</span>` : u.label}`;
+    wsEl.innerHTML = `WS ${u.cls ? `<span class="${u.cls}">${esc(feedLabel(u))}</span>` : u.label}`;
   }
   const ticksEl = $("#sb-ticks");
   if (ticksEl) ticksEl.textContent =
@@ -6554,6 +6613,7 @@ function runCommand(line) {
   if (!tok[0]) return;
   const cmd = tok[0].toLowerCase();
   const sym = tok[1] ? tok[1].toUpperCase() : undefined;
+  const replay = /^@\d{4}-\d{2}-\d{2}$/.test(tok[2] || "") ? tok[2].slice(1) : undefined;
   const route = {
     cmp: () => show("company", { symbol: sym }), des: () => show("company", { symbol: sym }),
     mf: () => show("funds", { q: tok.slice(1).join(" ") }),
@@ -6561,7 +6621,7 @@ function runCommand(line) {
     pulse: () => show("pulse"), p: () => show("pulse"),
     c: () => { if (tok[2]) state.chartPeriod = tok[2]; show("chart", { symbol: sym }); },
     chart: () => show("chart", { symbol: sym }), q: () => show("chart", { symbol: sym }),
-    oc: () => show("chain", { symbol: sym }), chain: () => show("chain", { symbol: sym }),
+    oc: () => show("chain", { symbol: sym, on: replay }), chain: () => show("chain", { symbol: sym, on: replay }),
     pay: () => show("payoff", { symbol: sym, strategy: tok[2] }),
     payoff: () => show("payoff", { symbol: sym, strategy: tok[2] }),
     iv: () => show("iv", { symbol: sym }),

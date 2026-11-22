@@ -3,7 +3,8 @@
 The deflated Sharpe is only honest when it counts every look at the data, not
 just the one the user chose to validate. The ledger keeps one entry per
 distinct configuration per symbol, across sessions; re-running the same
-configuration does not add a trial.
+configuration does not add a trial. A file that cannot be read is moved aside
+and counting restarts, and every later count says so until acknowledged.
 """
 
 from __future__ import annotations
@@ -12,8 +13,11 @@ import hashlib
 import json
 import math
 import threading
+from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 
+from shunkan._lock import exclusive
 from shunkan.backtest.validate import SearchTrials
 
 
@@ -38,30 +42,96 @@ def _sharpe(v) -> float | None:
     return float(v) if ok else None
 
 
+class TrialLedgerError(RuntimeError):
+    pass
+
+
 class TrialLedger:
     """symbol -> {fingerprint: sharpe or None}. `path=None` keeps it in memory."""
 
     def __init__(self, path: Path | None = None):
         self._path = path
         self._lock = threading.Lock()
-        self._runs: dict[str, dict[str, float | None]] = self._load()
+        self._runs: dict[str, dict[str, float | None]] = {}
+
+    def _sync(self) -> None:
+        """Merge in what other processes wrote, so a stale copy never overwrites them."""
+        for sym, disk in self._load().items():
+            runs = self._runs.setdefault(sym, {})
+            for fp, v in disk.items():
+                if runs.get(fp) is None:
+                    runs[fp] = v
 
     def _load(self) -> dict:
         if self._path is None or not self._path.exists():
             return {}
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        if not isinstance(data, dict):
-            return {}
+        except (OSError, ValueError) as exc:
+            return self._restart(exc)
+        if not isinstance(data, dict) or not all(isinstance(r, dict) for r in data.values()):
+            return self._restart("not a symbol -> runs map")
         return {str(sym): {str(fp): _sharpe(v) for fp, v in runs.items()}
-                for sym, runs in data.items() if isinstance(runs, dict)}
+                for sym, runs in data.items()}
+
+    def _restart(self, why) -> dict:
+        p, day = self._path, date.today().isoformat()
+        aside, n = p.with_name(f"{p.name}.corrupt-{day}"), 2
+        while aside.exists():
+            aside, n = p.with_name(f"{p.name}.corrupt-{day}-{n}"), n + 1
+        note, before = self._note_path, self._note()
+        try:
+            note.write_text(f"ledger restarted {day}: {p} could not be read ({why}) "
+                            f"and was moved to {aside}")
+            try:
+                p.rename(aside)
+            except OSError:
+                if before is None:
+                    note.unlink(missing_ok=True)
+                else:
+                    note.write_text(before)
+                raise
+        except OSError as exc:
+            raise TrialLedgerError(
+                f"trial ledger {p} cannot be read ({why}) or moved aside ({exc}); trial counts "
+                f"are never reset silently. To start counting from zero on purpose, move it "
+                f"aside: mv {p} {p}.corrupt") from exc
+        return {}
+
+    @property
+    def _note_path(self) -> Path:
+        return self._path.with_suffix(".restarted")
+
+    def _note(self) -> str | None:
+        if self._path is None:
+            return None
+        try:
+            return self._note_path.read_text().strip()
+        except FileNotFoundError:
+            return None
+
+    def acknowledge(self) -> str | None:
+        """Clear the restart note; returns it, or None when there was none."""
+        with self._locked():
+            note = self._note()
+            if note is not None:
+                self._note_path.unlink()
+            return note
+
+    @contextmanager
+    def _locked(self):
+        with self._lock:
+            if self._path is None:
+                yield
+                return
+            self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with exclusive(self._path.with_suffix(".lock")):
+                self._sync()
+                yield
 
     def _save(self) -> None:
         if self._path is None:
             return
-        self._path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = self._path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._runs, sort_keys=True))
         tmp.replace(self._path)
@@ -70,7 +140,7 @@ class TrialLedger:
         sym = symbol.upper()
         fp = fingerprint(config)
         val = _sharpe(sharpe)
-        with self._lock:
+        with self._locked():
             runs = self._runs.setdefault(sym, {})
             if fp not in runs or (runs[fp] is None and val is not None):
                 runs[fp] = val
@@ -78,13 +148,14 @@ class TrialLedger:
             return len(runs)
 
     def count(self, symbol: str) -> int:
-        with self._lock:
+        with self._locked():
             return len(self._runs.get(symbol.upper(), {}))
 
     def trials(self, symbol: str) -> SearchTrials:
         sym = symbol.upper()
-        with self._lock:
+        with self._locked():
             runs = dict(self._runs.get(sym, {}))
+            note = self._note()
         n = max(len(runs), 1)
         sharpes = [s for s in runs.values() if s is not None]
         std = None
@@ -93,5 +164,7 @@ class TrialLedger:
             sd = math.sqrt(sum((s - mu) ** 2 for s in sharpes) / (len(sharpes) - 1))
             std = max(1.0, sd)
         noun = "configuration" if n == 1 else "configurations"
-        return SearchTrials(n_trials=n, sharpe_std=std,
-                            source=f"{n} {noun} run on {sym} in this app")
+        source = f"{n} {noun} run on {sym} in this app"
+        if note:
+            source += f"; {note}; `shunkan ack-ledger` clears this note"
+        return SearchTrials(n_trials=n, sharpe_std=std, source=source)

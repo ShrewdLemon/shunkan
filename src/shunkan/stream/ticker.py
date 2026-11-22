@@ -141,6 +141,26 @@ class KiteTicker:
                 self._ws = None
 
 
+class SilentTicker:
+    """The feed when nothing real can stream: same interface, emits nothing.
+
+    Without a broker and outside SHUNKAN_OFFLINE=1 there is no tape, and a
+    random walk in its place rendered as NIFTY 16,524 beside a real close of
+    25,800.60."""
+
+    def start(self, tokens: list[int] | None, on_tick: OnTick, mode: str = "quote") -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def subscribe(self, tokens: list[int]) -> None:
+        pass
+
+    def unsubscribe(self, tokens: list[int]) -> None:
+        pass
+
+
 class SyntheticTicker:
     """Random-walk tick generator with the same interface, for offline mode.
 

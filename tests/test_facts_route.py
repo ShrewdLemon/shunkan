@@ -136,7 +136,7 @@ def test_daily_positioning_uses_the_bhavcopy_when_no_chain_resolves(store, clien
 def test_daily_positioning_keeps_the_error_without_a_bhavcopy(store, client, monkeypatch):
     monkeypatch.setattr("shunkan.data.chains.get_chain", unavailable)
     pos = client.get("/api/analysis/daily/NIFTY").json()["positioning"]
-    assert "No live option chain" in pos["error"]
+    assert "No option chain" in pos["error"]
     assert pos["source_trail"] == ["Kite: no broker connected", "NSE: blocked"]
     assert pos["bhav_error"] == "no F&O bhavcopy on disk"
 
@@ -234,3 +234,19 @@ def test_backfill_counts_never_overwrite_the_loop_failure_count():
     st.update(api._backfill_counts({"fetched": 2, "unpublished": 1, "failed": 3, "days_on_disk": 9}))
     assert st == {"failed": 4, "days_fetched": 2, "days_unpublished": 1, "days_failed": 3,
                   "days_on_disk": 9}
+
+
+def test_daily_reads_the_longer_archive_when_history_sync_wrote_a_short_bare_file(store, client,
+                                                                                   monkeypatch):
+    close = write_history(store)
+    short = pd.read_parquet(store / "history" / "_NSEI.parquet").tail(30).assign(
+        close=lambda f: f["close"] + 1000)
+    short.to_parquet(store / "history" / "NIFTY.parquet", index=False)
+    monkeypatch.setattr("shunkan.data.chains.get_chain", unavailable)
+    monkeypatch.setattr("shunkan.markets.now_ist", at(datetime(2026, 11, 3, 20, 0, tzinfo=IST)))
+    d = client.get("/api/analysis/daily/NIFTY").json()
+    assert d["chart"]["close"] == pytest.approx(close)
+    from shunkan.analytics import facts
+
+    hist, name = facts._archive("NIFTY", store)
+    assert name == "_NSEI.parquet" and len(hist) == 300

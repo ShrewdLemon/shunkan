@@ -1,7 +1,7 @@
 """What falls inside the next 48 hours: expiries, F&O holidays, index
 constituents' board meetings, and RBI, FOMC and CPI dates.
 
-Holidays and board meetings come from www.nseindia.com through nse_www and are
+Holidays and board meetings come from www.nseindia.in through nse_www and are
 cached under <store>/calendar/ with the constituent symbols that filter the
 board meetings, each cache replaced whole, never edited in place. fetch=False
 reads only those caches, labelling stale or missing ones, so a read path never

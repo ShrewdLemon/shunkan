@@ -93,6 +93,7 @@ def test_the_tick_socket_is_gated_too(guarded):
         assert ws is not None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
 def test_credentials_are_written_owner_only(tmp_path, monkeypatch):
     import shunkan.data.brokers as brokers
 

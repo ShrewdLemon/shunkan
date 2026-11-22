@@ -71,3 +71,26 @@ def test_a_toast_shows_its_message_as_text():
     body = src[src.index("function toast("):src.index("/* ---------- panel")]
     assert "t.textContent = msg" in body
     assert "innerHTML" not in body and ", msg)" not in body
+
+
+def test_a_restarted_ledger_shows_in_the_trials_insight():
+    import json
+    import re
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    src = (ROOT / "src/shunkan/server/static/app.js").read_text()
+    fns = "".join(re.search(rf"function {n}\(.*?\n}}\n", src, re.S).group(0)
+                  for n in ("ledgerRestart", "trialsInsight"))
+    note = "1 configuration run on X in this app; ledger restarted 2026-11-21: gone"
+    js = (f"const esc = s => s;\n{fns}\nconsole.log(JSON.stringify(["
+          f"trialsInsight({{trials: {{n: 1, source: {json.dumps(note)}}}}}, 'X'),"
+          f"trialsInsight({{trials: {{n: 2, source: '2 configurations'}}}}, 'X')]))")
+    restarted, plain = json.loads(subprocess.run(["node", "-e", js], capture_output=True,
+                                                 text=True, check=True).stdout)
+    assert restarted["why"] == note
+    assert "restarted" not in plain["why"]

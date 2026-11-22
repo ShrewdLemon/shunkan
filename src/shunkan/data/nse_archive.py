@@ -35,15 +35,16 @@ def _looks_like(data: bytes, expect: str) -> bool:
 
 
 def get(url: str, expect: str, must_contain: bytes | None = None, client=None,
-        timeout: float = 20.0) -> bytes:
+        timeout: float = 20.0, headers: dict | None = None) -> bytes:
     if expect not in ("zip", "csv", "xls"):
         raise ValueError(f"unknown expect {expect!r}")
     name = httpx.URL(url).path.rsplit("/", 1)[-1]
+    headers = headers or HEADERS
     try:
         if client is None:
-            r = httpx.get(url, headers=HEADERS, timeout=timeout)
+            r = httpx.get(url, headers=headers, timeout=timeout)
         else:
-            r = client.get(url, headers=HEADERS, timeout=timeout)
+            r = client.get(url, headers=headers, timeout=timeout)
     except httpx.HTTPError as exc:
         raise FetchFailed(f"{name}: {type(exc).__name__}: {exc}") from exc
     if r.status_code == 404:

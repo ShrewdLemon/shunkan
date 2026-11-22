@@ -397,7 +397,7 @@ One registered run each at `aebc81c` (clean tree), as fixed in
 in `docs/superpowers/specs/2026-11-04-lane-c-design.md` Part 3. The owner's
 choices, made before the run: charges at one lot of 65; the DSR trial spread
 read from the search. Outputs: `research/vrp_condor_run.json` and
-`research/pcr_daily_run.json` under the scratch home `~/.shunkan-lanec`.
+`research/pcr_daily_run.json` under a scratch `SHUNKAN_HOME`.
 
 **Weekly VRP-gated NIFTY iron condor: FAIL on all four criteria.** 247
 out-of-sample weeks (expiring 2022-01-06 to 2026-09-22), net index points per

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 
 import httpx
@@ -129,6 +130,7 @@ def test_save_once_syncs_before_the_rename(tmp_path, monkeypatch):
     assert calls == ["fsync", "replace"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no POSIX file modes")
 def test_save_once_file_is_world_readable(tmp_path):
     p = save_once(tmp_path / "f.csv", b"x")
     assert p.stat().st_mode & 0o777 == 0o644

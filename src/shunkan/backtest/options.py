@@ -209,7 +209,7 @@ def simulate(chain: DailyChain, legs: list[Leg], entry, expiry, exit_days, settl
 
     Fills are charged through `costs.cost_of` at `lot * |qty|` units and the rates of
     their own day; settlement charges only exercise STT on ITM longs. Every per-unit
-    figure is rupees / lot.
+    figure is rupees / lot. A day with no sourced cost schedule raises.
     """
     entry, expiry = _day(entry), _day(expiry)
     days = [_day(d) for d in exit_days]
@@ -229,7 +229,7 @@ def simulate(chain: DailyChain, legs: list[Leg], entry, expiry, exit_days, settl
         side, px = _fill(leg.qty, c, slippage, True)
         fills.append(costs.Fill(side, premium=px, quantity=lot * abs(leg.qty)))
         cash -= leg.qty * px
-    rupees = costs.cost_of(fills, on=entry).total
+    rupees = costs.cost_of(fills, on=entry, strict=True).total
 
     kind, day = "settle", expiry
     if exit_rule is not None:
@@ -247,7 +247,7 @@ def simulate(chain: DailyChain, legs: list[Leg], entry, expiry, exit_days, settl
             raise ValueError(f"no settlement price for {expiry.date()}")
         values = [intrinsic(leg, settle) for leg in legs]
         cash += sum(leg.qty * v for leg, v in zip(legs, values))
-        stt = costs.schedule_on(expiry).stt_exercise_intrinsic
+        stt = costs.schedule_on(expiry, strict=True).stt_exercise_intrinsic
         rupees += sum(stt * v * lot * leg.qty
                       for leg, v in zip(legs, values) if leg.qty > 0 and v > 0)
     else:
@@ -257,7 +257,7 @@ def simulate(chain: DailyChain, legs: list[Leg], entry, expiry, exit_days, settl
             side, px = _fill(leg.qty, c, slippage, False)
             closing.append(costs.Fill(side, premium=px, quantity=lot * abs(leg.qty)))
             cash += leg.qty * px
-        rupees += costs.cost_of(closing, on=day).total
+        rupees += costs.cost_of(closing, on=day, strict=True).total
     gross = credit + sum(leg.qty * v for leg, v in zip(legs, values))
     return TradeResult(entry, day, kind, credit, gross, gross - cash, rupees / lot)
 

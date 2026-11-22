@@ -2,7 +2,7 @@
 
 Date: 2026-11-04 · Branch: `lane-c-algo` (from `main` fe346a6) · Public edition
 
-Requirements: `shunkan-desk/docs/lanes/2026-11-04-lanes.md`, "Lane C".
+Requirements: the 2026-11-04 lane plan, "Lane C".
 Pre-registration: `docs/superpowers/specs/2026-09-29-fo-bhav-vrp-design.md`
 (carried unchanged from `fo-bhav-vrp` c499a8e). Its addendum is in Part 3 of
 this file and is fixed before any expired option price is read.
@@ -51,7 +51,7 @@ Defects in the shipped comparison:
   exposure cap would refuse every order. Rate caps stay at 8/s and 120/min.
 - One traded token per session. A relaunch takes a new session name
   (`<date>-paper-2`), never the old one.
-- Home: `SHUNKAN_HOME=~/.shunkan-lanec`. The Kite key and token are read at
+- Home: a scratch `SHUNKAN_HOME`, not `~/.shunkan`. The Kite key and token are read at
   runtime from `~/.shunkan/credentials.json` (read-only) into
   `KITE_API_KEY`/`KITE_ACCESS_TOKEN`. Neither is printed.
 - Needs the owner's Kite login (`shunkan connect zerodha`) each market morning

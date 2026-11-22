@@ -111,8 +111,9 @@ shunkan                # or the TUI
 shunkan connect zerodha   # wire a live broker (token needed daily)
 ```
 
-Runs offline out of the box on a synthetic feed (`SHUNKAN_OFFLINE=1` forces
-it), goes live when a broker is connected. Everything it stores lives under
+Without a broker it runs on public end-of-day and delayed data with no tick
+stream, and says so; `SHUNKAN_OFFLINE=1` gives a labelled synthetic demo. It
+goes live when a broker is connected. Everything it stores lives under
 `~/.shunkan`.
 
 From source, or for the Docker route:
@@ -149,8 +150,16 @@ anywhere except Kite.
 
 Most of it still works. The NFO instruments dump is served unauthenticated, so
 correct lot sizes and expiry ladders are available to everyone. Chains fall back
-to NSE's public API, which is free, roughly a minute delayed, and bot blocked on
-some networks. When it's blocked you get the refusal card, which is the point.
+to the last F&O bhavcopy session on disk, badged "NSE F&O bhavcopy close" with
+its date and "not live": the exchange's own close of that session, enough for
+positioning, IV, greeks, SABR and payoffs, never a quote to trade on. `OPT NIFTY @2024-06-04` or
+`shunkan chain NIFTY --on 2024-06-04` replays any stored session. With nothing
+on disk you get the refusal card, which names `shunkan fetch fo`.
+`--live` on `chain`, `iv` and `payoff`, or `SHUNKAN_LIVE_CHAIN=1` for every
+view, also asks NSE's public chain at www.nseindia.in: one request per 10 s,
+one redirect at most, and a 30-minute stop after a block.
+`shunkan payoff NIFTY short_straddle --spot 25800 --iv 12 --days 7` needs no
+chain at all and says it is hypothetical.
 
 `SHUNKAN_OFFLINE=1` gives you a fully synthetic demo. Everything is labelled
 `MODELLED` in amber, ΔOI is withheld, and the store refuses to persist any of it.
@@ -166,7 +175,9 @@ from a public source or your own broker key, and its badge says which.
   all off your own Connect app (see Broker above).
 - **`shunkan demo`.** For an empty store. Pulls daily history for NIFTY,
   BANKNIFTY and India VIX, plus about 60 sessions of NSE's participant-wise
-  OI, so ANA and the charts have real public end-of-day numbers to draw.
+  OI, so ANA and the charts have real public end-of-day numbers to draw,
+  and the 40 most recent F&O bhavcopies (about 50 MB, said before it
+  starts), so option history with IV and greeks loads.
   `--days` sets how far back the participant archive goes. It needs the
   network, so it refuses under `SHUNKAN_OFFLINE=1`, and it exits non-zero
   when a fetch comes back short rather than calling a partial store done.
@@ -177,7 +188,7 @@ from a public source or your own broker key, and its badge says which.
 ## What's in it
 
 **OPT, the option chain.** The screen the product exists for. Live chain off
-Kite or NSE, correct contract lot, an expiry selector, ATM held in view, OI
+Kite, or the last stored bhavcopy close without one, correct contract lot, an expiry selector, ATM held in view, OI
 build-up measured against a real previous-session basis, and a source badge
 saying where every number came from. It repaints in place rather than
 rebuilding, so it never blanks and never loses your scroll position.
@@ -343,7 +354,10 @@ store/bars/               1-minute bars built from the live tick stream
 store/contracts/          full traded lives of option contracts, plus
                           settlement sessions harvested on expiry evenings
 store/participant/        NSE participant-wise OI, backfillable years deep
-store/fo_bhav/raw/        NSE F&O bhavcopies, one zip per session, the source
+store/fo_bhav/raw/        NSE F&O bhavcopies, one zip per session, the source;
+                          `shunkan fetch fo --sessions N` (or `--since DATE`)
+                          downloads them one a second, `--from DIR` takes
+                          zips you saved yourself
 store/fo_bhav/typed/      the same rows as typed parquet, one file per month;
                           `shunkan fo-store` builds it, the evening refresh
                           keeps it current, any day it can't vouch for is

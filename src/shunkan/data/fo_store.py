@@ -12,7 +12,6 @@ and pyarrow versions, so a change to either retires the store.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -29,6 +28,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from shunkan._lock import exclusive
 from shunkan.data import fo_bhav
 from shunkan.data.provider import DataError
 
@@ -290,16 +290,8 @@ def _month(root: Path, key: str, src: dict[str, list]) -> dict:
 @contextmanager
 def _lock(base: Path):
     base.mkdir(parents=True, exist_ok=True)
-    with open(base / ".lock", "w") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
-        try:
-            yield True
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with exclusive(base / ".lock", wait=False) as held:
+        yield held
 
 
 def _fresh_file(base: Path, key: str, ent: dict) -> bool:

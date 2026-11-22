@@ -46,6 +46,9 @@ Issues = "https://github.com/ShrewdLemon/shunkan/issues"
 [project.scripts]
 shunkan = "shunkan.cli:main"
 
+[tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

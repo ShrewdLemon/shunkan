@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -32,7 +33,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from shunkan.algo.charges import Rates, Segment
-from shunkan.algo.engine import BacktestConfig, Engine
+from shunkan.algo.engine import BacktestConfig, Engine, session_rates
 from shunkan.algo.fills import FillConfig
 from shunkan.algo.metrics import Result
 from shunkan.algo.recorder import TICKS_DIR, TickRecorder
@@ -307,8 +308,10 @@ def save_report(
     """Persist a paper session with enough setup to replay it exactly.
 
     Pass the trader's `engine.cfg` as `engine_config`; without it the defaults are recorded.
+    The rates recorded are the ones charged; an unsourced dated rate is null.
     """
     ecfg = engine_config or BacktestConfig(session=result.session)
+    used = session_rates(ecfg) if ecfg.dated_rates else ecfg.rates
     payload = {
         "strategy": result.strategy,
         "session": result.session,
@@ -334,12 +337,18 @@ def save_report(
         "fill_log": [list(f) for f in result.fill_log],
         "fills_config": asdict(ecfg.fills),
         "flatten_at_end": ecfg.flatten_at_end,
-        "rates": asdict(ecfg.rates),
+        "rates": _rates_json(used),
+        "dated_rates": ecfg.dated_rates,
         "opening_qty": ecfg.opening_qty,
         "opening_price": ecfg.opening_price,
     }
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     path.write_text(json.dumps(payload, indent=2))
+
+
+def _rates_json(rates: Rates) -> dict:
+    return {k: None if isinstance(v, float) and math.isnan(v) else v
+            for k, v in asdict(rates).items()}
 
 
 # --------------------------------------------------------------------------
@@ -461,15 +470,20 @@ def replay_gap(session: str, root: Path | None = None) -> Gap:
     strategy = build_strategy(rep.get("strategy_spec") or rep["strategy"], rep["strategy_params"])
     # The kill file is a live operator action; a halt shows up as paper_tripped.
     governor = RiskGovernor(replace(limits_from_dict(rep["limits"]), kill_file=None))
+    dated = rep.get("dated_rates", False)
     engine = Engine(
         BacktestConfig(session=session, root=root, tokens=rep["tokens"],
                        segment=Segment(rep["segment"]), fills=FillConfig(**rep["fills_config"]),
-                       rates=Rates(**rep["rates"]), flatten_at_end=rep["flatten_at_end"],
+                       rates=Rates() if dated else Rates(**rep["rates"]), dated_rates=dated,
+                       flatten_at_end=rep["flatten_at_end"],
                        event_clock=True, opening_qty=rep.get("opening_qty", 0),
                        opening_price=rep.get("opening_price", 0.0)),
         strategy,
         governor,
     )
+    if dated and _rates_json(engine.rates) != rep["rates"]:
+        raise ValueError(f"{path} records rates that the dated schedule for {session} no longer "
+                         f"gives; it cannot be replayed exactly")
     # Mirrors PaperTrader.on_ticks: a strategy exception trips MANUAL, the rest
     # of that batch (same stamp) is still stepped, then stepping stops.
     halted_at = None

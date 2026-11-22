@@ -133,13 +133,13 @@ def _archive(symbol: str, root) -> tuple[pd.DataFrame, str]:
     alias = INDEX_ALIASES.get(symbol)
     if alias:
         cands.append(alias.replace("^", "_").replace("=", "_").replace("/", "_"))
-    for c in cands:
-        f = _store(root) / "history" / f"{c}.parquet"
-        if f.exists():
-            df = pd.read_parquet(f)
-            df["date"] = pd.to_datetime(df["date"])
-            return df.sort_values("date").reset_index(drop=True), f.name
-    raise DataError(f"no archived history for {symbol} (tried {cands})")
+    found = [(pd.read_parquet(f), f.name) for c in cands
+             if (f := _store(root) / "history" / f"{c}.parquet").exists()]
+    if not found:
+        raise DataError(f"no archived history for {symbol} (tried {cands})")
+    df, name = max(found, key=lambda x: len(x[0]))
+    df["date"] = pd.to_datetime(df["date"])
+    return df.sort_values("date").reset_index(drop=True), name
 
 
 def _provider_bars(provider, symbol, after: date | None, upto: date, now) -> pd.DataFrame:

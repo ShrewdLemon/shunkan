@@ -103,10 +103,10 @@ def test_board_meetings_dedupe_filings_and_join_purposes(tmp_path):
     out = cal.board_meetings(date(2026, 11, 5), date(2026, 11, 6), root=tmp_path, www=www, now=NOW)
     assert www.calls == [(cal.BOARD_PATH, {"index": "equities", "from_date": "05-11-2026",
                                            "to_date": "06-11-2026"})]
-    hind = [r for r in out if r["symbol"] == "HINDALCO"]
-    assert hind == [{"symbol": "HINDALCO", "date": date(2026, 11, 6),
+    hind = [r for r in out if r["symbol"] == "ACMEMETAL"]
+    assert hind == [{"symbol": "ACMEMETAL", "date": date(2026, 11, 6),
                      "purpose": "Board Meeting Intimation; Financial Results"}]
-    bharti = [r for r in out if r["symbol"] == "BHARTIARTL"]
+    bharti = [r for r in out if r["symbol"] == "ACMETEL"]
     assert len(bharti) == 1 and bharti[0]["purpose"] == "Board Meeting Intimation; Financial Results"
     assert len(out) == len({(r["symbol"], r["date"]) for r in out}) == 10
     assert [(r["date"], r["symbol"]) for r in out] == sorted((r["date"], r["symbol"]) for r in out)
@@ -114,7 +114,7 @@ def test_board_meetings_dedupe_filings_and_join_purposes(tmp_path):
 
 def test_board_meetings_keep_only_the_asked_dates(tmp_path):
     out = cal.board_meetings(date(2026, 11, 6), date(2026, 11, 6), root=tmp_path, www=_www(), now=NOW)
-    assert {r["date"] for r in out} == {date(2026, 11, 6)} and "BHARTIARTL" not in {r["symbol"] for r in out}
+    assert {r["date"] for r in out} == {date(2026, 11, 6)} and "ACMETEL" not in {r["symbol"] for r in out}
 
 
 def test_board_meetings_cache_for_six_hours(tmp_path):
@@ -244,7 +244,7 @@ def test_window_merges_all_four_kinds_in_time_order(tmp_path):
     ]
     what = {r["kind"]: r["what"] for r in out["rows"]}
     assert "HINDALCO" in what["board_meeting"] and "Financial Results" in what["board_meeting"]
-    assert "NIFTY" in what["expiry"] and "Diwali-Balipratipada" in what["holiday"]
+    assert "NIFTY" in what["expiry"] and "Fixture Holiday 18" in what["holiday"]
     assert what["macro"].startswith("US CPI")
     assert all(set(r) == {"at_ist", "kind", "what", "source"} and r["source"] for r in out["rows"])
     assert out["errors"] == {} and out["stale"] == []
@@ -371,7 +371,7 @@ def test_window_skips_a_weekend_holiday_row(tmp_path):
     _bhav(tmp_path, FRI, CONTRACTS)
     sat = datetime(2026, 11, 7, 20, 0, tzinfo=IST)
     out = cal.window(sat, universe={"HINDALCO"}, root=tmp_path, www=_www(board=WINDOW_BOARD))
-    assert "Laxmi Pujan" not in " ".join(r["what"] for r in out["rows"])
+    assert "Fixture Holiday 17" not in " ".join(r["what"] for r in out["rows"])
     assert [r["kind"] for r in out["rows"]] == ["board_meeting", "expiry"]
 
 

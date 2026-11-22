@@ -449,7 +449,11 @@ def test_governor_owns_no_execution_surface():
 @pytest.fixture(autouse=True)
 def _restore_tz():
     yield
-    time.tzset()
+    if hasattr(time, "tzset"):
+        time.tzset()
+
+
+needs_tzset = pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
 
 
 def _write_session_at(tmp_path, start_ns, n=400):
@@ -483,6 +487,7 @@ class OneEvery100(BaseStrategy):
             ctx.buy(65)
 
 
+@needs_tzset
 def test_governed_backtest_uses_tick_time_not_wall_time(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Kolkata")
     time.tzset()
@@ -492,6 +497,7 @@ def test_governed_backtest_uses_tick_time_not_wall_time(tmp_path, monkeypatch):
     assert r.orders > 0
 
 
+@needs_tzset
 def test_governed_backtest_refuses_ticks_after_the_close(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Kolkata")
     time.tzset()
@@ -501,6 +507,7 @@ def test_governed_backtest_refuses_ticks_after_the_close(tmp_path, monkeypatch):
     assert r.orders == 0 and r.orders_rejected > 0
 
 
+@needs_tzset
 def test_event_clock_can_be_switched_off(tmp_path, monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Kolkata")
     time.tzset()

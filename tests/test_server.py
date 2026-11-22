@@ -465,7 +465,7 @@ def test_chain_failure_returns_structured_trail(client, monkeypatch):
     detail = r.json()["detail"]
     assert detail["symbol"] == "NIFTY"
     assert detail["source_trail"] == trail
-    assert "No live option chain" in detail["error"]
+    assert "No option chain" in detail["error"]
 
 
 def test_chain_strike_window_bounds_the_table_not_the_analytics(client):

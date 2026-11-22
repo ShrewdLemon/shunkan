@@ -91,12 +91,12 @@ def _serve(files: dict, calls: list):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_fetch_reads_the_real_archive_file():
+def test_fetch_reads_the_archive_file():
     calls = []
     df = fetch_participant_oi(NOV3, client=_serve({"03112026": FIXTURE.read_bytes()}, calls))
     assert calls == ["https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_03112026.csv"]
     assert list(df["client_type"]) == ["Client", "DII", "FII", "Pro"]
-    assert df.loc[df.client_type == "FII", "fut_idx_long"].iloc[0] == 33148
+    assert df.loc[df.client_type == "FII", "fut_idx_long"].iloc[0] == 301000
 
 
 def test_fetch_splits_unpublished_from_access_denied():
@@ -148,8 +148,8 @@ def test_day_table_caches_nothing_it_could_not_fetch(tmp_path):
 
 def test_change_between_two_archive_days(tmp_path):
     nov3 = FIXTURE.read_bytes()
-    assert nov3.count(b"\nFII,33148,") == 1
-    nov4 = nov3.replace(b"\nFII,33148,", b"\nFII,34148,")
+    assert nov3.count(b"\nFII,301000,") == 1
+    nov4 = nov3.replace(b"\nFII,301000,", b"\nFII,302000,")
     calls = []
     out = change_between(NOV4, NOV3, root=tmp_path,
                          client=_serve({"03112026": nov3, "04112026": nov4}, calls))
@@ -165,9 +165,26 @@ def test_change_between_two_archive_days(tmp_path):
 
 def test_change_between_matches_latest_with_change(tmp_path):
     nov3 = FIXTURE.read_bytes()
-    nov4 = nov3.replace(b"\nFII,33148,", b"\nFII,34148,")
+    nov4 = nov3.replace(b"\nFII,301000,", b"\nFII,302000,")
     client = _serve({"03112026": nov3, "04112026": nov4}, [])
     pd.concat([day_table(NOV3, root=tmp_path, client=client),
                day_table(NOV4, root=tmp_path, client=client)]).to_parquet(
         store_path(tmp_path), index=False)
     assert change_between(NOV4, NOV3, root=tmp_path, client=client) == latest_with_change(root=tmp_path)
+
+
+def test_a_second_corrupt_store_in_the_same_second_keeps_the_first_quarantine(tmp_path, monkeypatch):
+    monkeypatch.setattr(participant.time, "sleep", lambda s: None)
+    monkeypatch.setattr(participant.time, "time", lambda: 1_700_000_000)
+    monkeypatch.setattr(participant, "fetch_participant_oi", lambda d, client=None: parse_participant_csv(SAMPLE, d))
+    path = store_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    earlier = path.with_suffix(".1700000000.corrupt.parquet")
+    earlier.write_bytes(b"first quarantine")
+    path.write_bytes(b"not parquet")
+
+    out = backfill(7, root=tmp_path)
+    assert out["fetched"] == 5
+    assert earlier.read_bytes() == b"first quarantine"
+    assert sorted(p.read_bytes() for p in path.parent.glob("*.corrupt.parquet")) == [b"first quarantine", b"not parquet"]
+    assert len(pd.read_parquet(path)) == 20

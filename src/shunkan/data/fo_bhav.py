@@ -1,4 +1,5 @@
-"""NSE F&O daily bhavcopies on disk: readers never write; fetch() is the only raw writer.
+"""NSE F&O daily bhavcopies on disk: readers never write; fetch(), add() and
+mark_missing() are the only raw writers.
 
 One zip per session under <store>/fo_bhav/raw/{YYYY}/: the legacy form to
 2024-07-05, UDiFF from 2024-07-08, and an empty {YYYYMMDD}.missing where NSE
@@ -95,14 +96,7 @@ def url_for(day) -> str:
             f"fo{d:%d}{mon}{d:%Y}bhav.csv.zip")
 
 
-def fetch(day, root=None, client=None) -> Path:
-    d = _as_date(day)
-    have = path_for(d, root)
-    if have is not None:
-        return have
-    url = url_for(d)
-    name = url.rsplit("/", 1)[-1]
-    data = nse_archive.get(url, "zip", client=client)
+def _check(d: date, name: str, data: bytes) -> None:
     try:
         df = _frame(pd.read_csv(io.BytesIO(data), compression="zip", dtype=str,
                                 keep_default_na=False))
@@ -110,7 +104,40 @@ def fetch(day, root=None, client=None) -> Path:
         raise FetchFailed(f"{name}: {exc}") from exc
     if not (df["date"] == pd.Timestamp(d)).all():
         raise FetchFailed(f"{name} carries {sorted(set(df['date'].dt.date))}, not {d}")
+
+
+def fetch(day, root=None, client=None, headers=None) -> Path:
+    d = _as_date(day)
+    have = path_for(d, root)
+    if have is not None:
+        return have
+    url = url_for(d)
+    name = url.rsplit("/", 1)[-1]
+    data = nse_archive.get(url, "zip", client=client, headers=headers)
+    _check(d, name, data)
     return nse_archive.save_once(raw_dir(root) / f"{d:%Y}" / name, data)
+
+
+def add(path, root=None) -> Path:
+    """Copy a bhavcopy zip the user downloaded into the raw store, checked like fetch()."""
+    path = Path(path)
+    d = _day_of(path.name)
+    if d is None:
+        raise DataError(f"{path.name} is not an NSE F&O bhavcopy name")
+    have = path_for(d, root)
+    if have is not None:
+        return have
+    data = path.read_bytes()
+    _check(d, path.name, data)
+    return nse_archive.save_once(raw_dir(root) / f"{d:%Y}" / path.name, data)
+
+
+def mark_missing(day, root=None) -> Path:
+    d = _as_date(day)
+    p = raw_dir(root) / f"{d:%Y}" / f"{d:%Y%m%d}.missing"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.touch()
+    return p
 
 
 def status(day, root=None) -> str:

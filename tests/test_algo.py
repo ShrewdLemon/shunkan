@@ -120,6 +120,45 @@ def test_exchange_outflow_per_crore_is_unchanged_by_the_march_2026_ipft_move():
         assert (r.exch_future + r.ipft_future) * 1e7 == pytest.approx(183)
 
 
+def test_strict_rates_follow_the_dated_schedule_from_july_2020():
+    from shunkan.backtest import costs
+
+    with pytest.raises(ValueError, match="2020-06-30.*2020-07-01"):
+        rates_on(date(2020, 6, 30), strict=True)
+    for day, s in [(date(2020, 7, 1), costs.JUL_2020), (date(2021, 3, 31), costs.JAN_2021),
+                   (date(2023, 4, 1), costs.APR_2023)]:
+        r = rates_on(day, strict=True)
+        assert (r.stt_option_sell, r.stt_option_exercise, r.exch_option, r.ipft_option, r.sebi,
+                r.stamp_option_buy, r.gst) == (s.stt_sell_premium, s.stt_exercise_intrinsic,
+                                               s.exchange_txn_premium, s.ipft_premium,
+                                               s.sebi_turnover, s.stamp_duty_buy, s.gst)
+    assert rates_on(date(2024, 10, 1), strict=True) is RATES_UNTIL_MARCH_2026
+    assert rates_on(date(2026, 4, 1), strict=True) is DEFAULT_RATES
+    assert rates_on(date(2022, 1, 3)) is RATES_UNTIL_MARCH_2026
+
+
+def test_strict_futures_rates_start_in_2021():
+    """NSE/FA/46730 sets the futures charge from 1-Jan-2021; the rate before it has no dated source."""
+    with pytest.raises(ValueError, match="futures.*2020-12-31.*2021-01-01"):
+        rates_on(date(2020, 12, 31), strict=True, segment=Segment.FUTURE)
+    jan, apr = (rates_on(date(2021, 1, 1), True, Segment.FUTURE),
+                rates_on(date(2023, 4, 1), True, Segment.FUTURE))
+    assert (jan.stt_future_sell, jan.exch_future, jan.ipft_future, jan.stamp_future_buy) == (
+        0.0001, 0.00002, 0.000000001, 0.00002)
+    assert (apr.stt_future_sell, apr.exch_future, apr.ipft_future, apr.stamp_future_buy) == (
+        0.000125, 0.000019, 0.000001, 0.00002)
+    from shunkan.algo.charges import DATED_RATES
+
+    futures = {"stt_future_sell", "exch_future", "ipft_future", "stamp_future_buy"}
+    options = {"stt_sell_premium", "stt_exercise_intrinsic", "exchange_txn_premium",
+               "ipft_premium", "sebi_turnover", "stamp_duty_buy", "gst"}
+    dated = [(start, cites) for start, _, cites in DATED_RATES if start < date(2024, 10, 1)]
+    assert [s for s, _ in dated] == [date(2020, 7, 1), date(2021, 1, 1), date(2021, 4, 1),
+                                     date(2023, 4, 1)]
+    for start, cites in dated:
+        assert set(cites) == (options | futures if start >= date(2021, 1, 1) else options), start
+
+
 def test_stt_is_sell_side_only():
     assert charge_leg(100.0, 65, is_buy=True).stt == 0.0
     assert charge_leg(100.0, 65, is_buy=False).stt > 0.0
@@ -282,12 +321,12 @@ def test_short_then_cover_is_profitable_when_price_falls():
 # recorder / replay / engine
 # --------------------------------------------------------------------------
 
-def _write_session(tmp_path, n=2000, seed=7, spacing_ns=2_000_000):
+def _write_session(tmp_path, n=2000, seed=7, spacing_ns=2_000_000, session="s"):
     clk = itertools.count(1_000_000_000_000, spacing_ns)
     rng = random.Random(seed)
     px, vol = 158.25, 1_000_000
     with TickRecorder(
-        tokens=[1], root=tmp_path, session="s", flush_rows=500, clock=lambda: next(clk)
+        tokens=[1], root=tmp_path, session=session, flush_rows=500, clock=lambda: next(clk)
     ) as rec:
         for _ in range(n):
             px = max(5.0, px + rng.gauss(0, 0.08))
@@ -383,6 +422,49 @@ def test_every_fill_is_charged(tmp_path):
     assert r.fills > 0
     assert r.charges.total > 0
     assert r.net_pnl == pytest.approx(r.gross_pnl - r.charges.total)
+
+
+class _TakeEvery(BaseStrategy):
+    name = "take-every"
+
+    def __init__(self):
+        self.n = 0
+
+    def on_tick(self, ctx):
+        self.n += 1
+        if self.n % 200 == 0:
+            ctx.buy(65) if (self.n // 200) % 2 else ctx.sell(65)
+
+
+def _charged(r, rates, segment=Segment.OPTION):
+    return sum(charge_leg(px, q, side == "BUY", segment, rates).total
+               for _, _, side, px, q, _ in r.fill_log)
+
+
+def test_dated_rates_charge_the_session_day(tmp_path):
+    day = "2023-03-31"
+    _write_session(tmp_path, n=1000, session=day)
+    plain = backtest(BacktestConfig(session=day, root=tmp_path, tokens=[1]), _TakeEvery())
+    dated = backtest(BacktestConfig(session=day, root=tmp_path, tokens=[1], dated_rates=True),
+                     _TakeEvery())
+    assert plain.fill_log == dated.fill_log and plain.fills > 0
+    assert plain.charges.total == pytest.approx(_charged(plain, DEFAULT_RATES))
+    assert dated.charges.total == pytest.approx(_charged(dated, rates_on(date(2023, 3, 31), True)))
+    assert dated.charges.total < plain.charges.total
+    trips = rates_on(date(2023, 3, 31), True)
+    t = dated.round_trips[0]
+    assert t.charges == pytest.approx(
+        charge_leg(t.entry, t.quantity, t.direction > 0, rates=trips).total
+        + charge_leg(t.exit, t.quantity, t.direction < 0, rates=trips).total)
+
+
+def test_dated_rates_refuse_a_session_they_cannot_date_or_charge(tmp_path):
+    for session, segment, why in [("s", Segment.OPTION, "session s"),
+                                  ("2020-06-30", Segment.OPTION, "2020-07-01"),
+                                  ("2020-12-31-paper", Segment.FUTURE, "futures")]:
+        with pytest.raises(ValueError, match=why):
+            backtest(BacktestConfig(session=session, root=tmp_path, segment=segment,
+                                    dated_rates=True), NullStrategy())
 
 
 def test_open_position_is_flattened_not_hidden(tmp_path):

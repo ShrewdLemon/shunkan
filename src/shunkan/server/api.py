@@ -70,6 +70,7 @@ def _quote_dict(q) -> dict:
             "change_pct": q.change_pct, "volume": q.volume,
             "prev_close": q.prev_close, "day_high": q.day_high,
             "day_low": q.day_low, "market_cap": q.market_cap, "name": q.name,
+            "as_of": q.as_of.isoformat() if q.as_of else None,
             # What the terminal should route on when this row is clicked. The
             # frontend used to derive it by truncating `name` at the first
             # space, which sent BANK NIFTY to "BANK" and S&P 500 to "S&P":
@@ -146,6 +147,8 @@ def _chain_fallback_reason(c, exc) -> str | None:
         return "no live chain: " + ("; ".join(getattr(exc, "source_trail", [])) or str(exc)[:200])
     if c.is_model:
         return f"live chain is modelled ({c.source})"
+    if c.session is not None:
+        return "no live chain: " + ("; ".join(c.source_trail) or c.source)
     if "Kite" not in (c.source or ""):
         return f"live chain is from {c.source}, not Kite"
     return None
@@ -204,6 +207,10 @@ async def _supervised(factory, st: dict, retry: float = 60.0) -> None:
         finally:
             st["running"] = False
         await asyncio.sleep(retry)
+
+
+def _basis(c) -> str:
+    return "model" if c.is_model else "eod" if c.session else "live"
 
 
 def _chain_error(symbol: str, exc: Exception) -> HTTPException:
@@ -398,7 +405,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     provider = get_provider()
     portfolio = Portfolio.load()
     alert_book = AlertBook()
-    from shunkan.backtest.trials import TrialLedger
+    from shunkan.backtest.trials import TrialLedger, TrialLedgerError
 
     trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
     hub = TickHub()
@@ -748,7 +755,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 await asyncio.sleep(6 * 3600.0)
 
         async def facts_refresh_loop():
-            """The facts card's fetcher and the only scheduled caller of www.nseindia.com."""
+            """The facts card's fetcher and the only scheduled caller of www.nseindia.in."""
             from shunkan.analytics import facts
             from shunkan.markets import now_ist
 
@@ -808,6 +815,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
     app = FastAPI(title="Shunkan", version=__version__, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1500)
+
+    @app.exception_handler(TrialLedgerError)
+    async def _ledger_unreadable(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
 
     @app.middleware("http")
     async def _guard(request, call_next):
@@ -1102,6 +1113,33 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             raise HTTPException(502, str(exc)) from exc
         return {k: _quote_dict(v) for k, v in out.items()}
 
+    @app.get("/api/eod/{symbol}")
+    def eod(symbol: str):
+        """Last settled daily close with its date and source, or a 502 naming
+        why there is none. The option screen's header reads this whenever no
+        live tick streams, so its price never renders without a date. Today's
+        bar counts from 16:00, once the 15-minute history cache can no longer
+        hold a pre-close fetch."""
+        from shunkan.analytics.facts import _provider_bars
+        from shunkan.markets import now_ist
+
+        now = now_ist()
+        try:
+            bars = _provider_bars(provider, symbol, None, now.date(), now - timedelta(minutes=30))
+        except DataError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if len(bars) < 2:
+            raise HTTPException(502, f"fewer than two settled daily bars for {symbol.upper()}")
+        row, prev = bars.iloc[-1], bars.iloc[-2]
+        return _clean({
+            "symbol": symbol.upper(), "date": row["date"].date().isoformat(),
+            "open": float(row["open"]), "high": float(row["high"]),
+            "low": float(row["low"]), "close": float(row["close"]),
+            "prev_close": float(prev["close"]),
+            "change_pct": float(row["close"] / prev["close"] - 1),
+            "source": "Yahoo daily close" if not is_offline() else "synthetic (offline)",
+        })
+
     @app.get("/api/history/{symbol}")
     def history(symbol: str, period: str = "6mo", interval: str = "1d"):
         try:
@@ -1173,25 +1211,30 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     # -- derivatives ---------------------------------------------------------
 
     @app.get("/api/chain/{symbol}")
-    def chain(symbol: str, expiry: str | None = None, strikes: int = 20):
+    def chain(symbol: str, expiry: str | None = None, strikes: int = 20, on: str | None = None):
         """`expiry` (YYYY-MM-DD) picks a listed expiry; `strikes` bounds the
-        table to ATM±N rows. Analytics always run on the full chain."""
+        table to ATM±N rows; `on` (YYYY-MM-DD) replays that stored bhavcopy
+        session. Analytics always run on the full chain."""
         from shunkan.data.chains import get_chain
         from shunkan.derivatives.chain import analyze_chain
         from shunkan.store import chain_delta_oi, straddle_series
 
-        want = None
-        if expiry:
+        def parse(name, text):
+            if not text:
+                return None
             try:
-                want = datetime.strptime(expiry, "%Y-%m-%d").date()
+                return datetime.strptime(text, "%Y-%m-%d").date()
             except ValueError as exc:
                 raise HTTPException(
-                    400, f"expiry must be YYYY-MM-DD, got {expiry!r}") from exc
+                    400, f"{name} must be YYYY-MM-DD, got {text!r}") from exc
+
+        want, day = parse("expiry", expiry), parse("on", on)
         try:
             # get_chain's TTL cache keys on the argument tuple, so the default
             # path must stay a one-arg call or it misses every other caller's
             # entry and re-fetches the same chain.
-            c = get_chain(symbol, want) if want else get_chain(symbol)
+            c = (get_chain(symbol, want, on=day) if day
+                 else get_chain(symbol, want) if want else get_chain(symbol))
             a = analyze_chain(c)
         except (DataError, ValueError) as exc:
             # A failed chain must say what it tried — the trail rides the error.
@@ -1199,8 +1242,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
         # ΔOI: prefer locally stored snapshot basis (real, timestamped).
         # Without a basis the UI shows "—", never a fabricated zero.
-        delta = None if c.is_model else chain_delta_oi(c)
-        if delta is None and not c.is_model:
+        delta = None if c.is_model or c.session else chain_delta_oi(c)
+        if delta is None and not c.is_model and not c.session:
             # No basis for this series yet. The exchange's own settled day
             # candles have one; fetching it costs ~19s of rate-limited calls,
             # so it runs off the request path and lands on a later refresh.
@@ -1231,6 +1274,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         delta_basis = (
             "model chain — ΔOI not computed" if c.is_model
             else delta["basis"] if delta is not None
+            else "NSE F&O bhavcopy, change from the previous session" if c.session
             else ("source-provided (NSE prev-day)" if has_native_delta
                   else "no stored snapshot yet — capturing from today")
         )
@@ -1254,13 +1298,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             # lot_size is null when no source could name the contract lot —
             # the UI shows a dash and lot_size_source says why.
             "lot_size": c.lot_size, "lot_size_source": c.lot_size_source,
-            "source": c.source,
+            "source": c.source, "basis": _basis(c),
             "is_model": c.is_model,
             "source_trail": c.source_trail, "rows": rows,
             "rows_total": rows_total, "strike_window": strikes,
             "delta_oi_basis": delta_basis,
             # snapshots are expiry-tagged; mixing expiries would fake the line
-            "straddle_today": straddle_series(c.symbol, str(c.expiry)),
+            "straddle_today": [] if c.session else straddle_series(c.symbol, str(c.expiry)),
             "analytics": {
                 "pcr_oi": a.pcr_oi, "pcr_volume": a.pcr_volume,
                 "max_pain": a.max_pain, "support": a.support,
@@ -1301,7 +1345,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                      "call IV": _clean(float(c.call_iv[c.atm_index])),
                      "put IV": _clean(float(c.put_iv[c.atm_index]))},
                     c.source,
-                    method="IVs solved from option prices via Black-Scholes (Newton + bisection)"
+                    method="IVs solved from the bhavcopy close via Black-76 on the "
+                    "put-call-parity forward (fo_iv)" if c.session
+                    else "IVs solved from option prices via Black-Scholes (Newton + bisection)"
                     if "Kite" in c.source else "IVs as provided by source",
                 ),
                 "bias": prov(
@@ -1342,7 +1388,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             # then every rupee figure below is per unit, and per_lot says so.
             "lot_size": a.lot_size, "per_lot": a.lot_size is not None,
             "expiry": str(c.expiry),
-            "source": c.source,
+            "source": c.source, "basis": _basis(c),
             "legs": [leg.describe() for leg in a.legs],
             "curve": [
                 {"x": float(a.grid[i]),
@@ -1400,6 +1446,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         hist_src = "Yahoo daily closes" if not is_offline() else "synthetic (offline)"
         return _clean({
             "symbol": r.symbol, "spot": r.spot, "expiry": str(c.expiry),
+            "source": c.source, "basis": _basis(c),
             # The chain's own exchange timestamp — the age the panel shows is
             # the age of the QUOTES, not of the render.
             "as_of": c.as_of.isoformat() if c.as_of else None,
@@ -1864,7 +1911,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         except (DataError, ValueError) as exc:
             raise HTTPException(502, str(exc)) from exc
         return _clean({
-            "symbol": s.symbol, "spot": s.spot, "source": s.source,
+            "symbol": s.symbol, "spot": s.spot, "source": s.source, "basis": _basis(c),
             "strikes": s.strikes.tolist(), "days": s.days.tolist(),
             "iv": s.iv.tolist(), "atm_iv": s.atm_iv,
             "chain_days": s.chain_days, "market_row": s.market_row,
@@ -1900,12 +1947,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             raise HTTPException(400, str(exc)) from exc
         return _clean({
             "symbol": c.symbol, "greek": g.greek, "side": side,
-            "spot": g.spot, "sigma": g.sigma, "source": c.source,
+            "spot": g.spot, "sigma": g.sigma, "source": c.source, "basis": _basis(c),
             "strikes": g.strikes.tolist(), "days": g.days.tolist(),
             "values": g.values.tolist(), "elapsed_ms": g.elapsed_ms,
             "prov": {
                 "surface": prov(
-                    f"Black-Scholes {g.greek}(K, T) at live spot and ATM IV",
+                    f"Black-Scholes {g.greek}(K, T) at "
+                    f"{'end-of-day' if c.session else 'live'} spot and ATM IV",
                     {"spot": (g.spot, c.source),
                      "ATM IV": (f"{g.sigma:.1%}", c.source),
                      "r": "6.5% (Indian risk-free ballpark)"},
@@ -2124,7 +2172,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         from shunkan.analytics.facts import phase_of, settled_bars
         from shunkan.data import events_calendar as cal
         from shunkan.data.participant import latest_with_change
-        from shunkan.markets import INDEX_ALIASES, now_ist
+        from shunkan.markets import now_ist
         from shunkan.store.store import ChainStore, STORE_DIR
 
         now = now_ist()
@@ -2138,17 +2186,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
         # ---- root: the underlying, from the local archive -------------------
         def archive_frame():
-            cands = [sym]
-            alias = INDEX_ALIASES.get(sym)
-            if alias:
-                cands.append(alias.replace("^", "_").replace("=", "_").replace("/", "_"))
-            for c in cands:
-                f = STORE_DIR / "history" / f"{c}.parquet"
-                if f.exists():
-                    df = pd.read_parquet(f).sort_values("date")
-                    df["date"] = pd.to_datetime(df["date"])
-                    return df
-            raise DataError(f"no archived history for {sym} (tried {cands})")
+            from shunkan.analytics.facts import _archive
+
+            return _archive(sym, STORE_DIR)[0]
 
         try:
             hist = archive_frame()
@@ -2868,6 +2908,17 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             pass
         try:
             c = get_chain(sym)
+            if c.session is not None:
+                from shunkan.data import events_calendar as cal
+                from shunkan.markets import now_ist
+                from shunkan.store.store import STORE_DIR
+
+                now = now_ist()
+                last = cal.prev_session(now.date(), _cached_hols(STORE_DIR, now))
+                if c.session < last:
+                    raise DataError(f"the latest F&O bhavcopy on disk is {c.session:%d-%b-%Y} "
+                                    f"and the last session was {last:%d-%b-%Y}; no positioning "
+                                    "vote from a stale chain")
             a = analyze_chain(c)
             model_oi = c.is_model
             out["positioning"] = {
@@ -2879,8 +2930,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 "straddle": a.straddle_price,
                 "expected_move_pct": a.expected_move_pct,
             }
-            vote("positioning", a.bias, a.bias_reason,
-                 flag="MODEL OI — verify on the 09:20 live chain" if model_oi else "")
             if hist is not None:
                 v = analyze_vol(c, hist)
                 s1 = a.atm_iv / math.sqrt(252.0) if a.atm_iv else float("nan")
@@ -2893,8 +2942,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                     if not math.isnan(s1) else None,
                     "iv_source": c.source,
                 }
+            vote("positioning", a.bias, a.bias_reason,
+                 flag="MODEL OI — verify on the 09:20 live chain" if model_oi else
+                 f"end of day {c.session:%d-%b-%Y} bhavcopy, not live" if c.session else "")
         except (DataError, ValueError) as exc:
             out["positioning"] = {"error": str(exc)}
+            out.pop("vol", None)
 
         # -- quant reads (all real price history) ---------------------------
         if hist is not None:
@@ -3012,7 +3065,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         grid = np.linspace(f.strikes.min(), f.strikes.max(), 120)
         return _clean({
             "symbol": c.symbol, "expiry": str(c.expiry), "forward": f.forward,
-            "t_years": f.t_years, "source": c.source, "is_model": c.is_model,
+            "t_years": f.t_years, "source": c.source, "basis": _basis(c),
+            "is_model": c.is_model,
             "params": {"alpha": f.alpha, "beta": f.beta, "rho": f.rho, "nu": f.nu},
             "fit": {"rmse_vol_points": f.rmse_vol_points,
                     "max_error_vol_points": f.max_error_vol_points,
@@ -3056,8 +3110,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                            rho=max(-0.99, min(rho, 0.99)))
         except (DataError, ValueError) as exc:
             raise HTTPException(502, str(exc)) from exc
+        word = "end-of-day" if c.session else "live"
         return _clean({
-            "symbol": c.symbol, "spot": h.spot, "source": c.source,
+            "symbol": c.symbol, "spot": h.spot, "source": c.source, "basis": _basis(c),
             "v0": h.v0, "kappa": h.kappa, "theta": h.theta, "xi": h.xi,
             "rho": h.rho, "feller_ok": h.feller_ok,
             "horizon_days": h.horizon, "n_paths": h.n_paths,
@@ -3070,12 +3125,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             "prov": {
                 "fan": prov(
                     "dS = μS dt + √V S dW₁ ; dV = κ(θ−V)dt + ξ√V dW₂ ; corr(dW₁,dW₂)=ρ",
-                    {"v0 = ATM_IV²": (f"{h.v0:.4f}", f"live ATM IV {a.atm_iv:.1%} · {c.source}"),
+                    {"v0 = ATM_IV²": (f"{h.v0:.4f}", f"{word} ATM IV {a.atm_iv:.1%} · {c.source}"),
                      "κ / θ / ξ / ρ": f"{h.kappa} / {h.theta:.3f} / {h.xi} / {h.rho}",
                      "Feller 2κθ ≥ ξ²": "satisfied" if h.feller_ok else "VIOLATED"},
                     c.source,
-                    method="full-truncation Euler, 1/252 steps; v0 anchored to the "
-                    "live chain, other parameters are user-set model inputs",
+                    method=f"full-truncation Euler, 1/252 steps; v0 anchored to the "
+                    f"{word} chain, other parameters are user-set model inputs",
                     caveat="an uncalibrated Heston is a scenario machine, not a "
                     "forecast — fit κ/θ/ξ/ρ to the smile before quoting it",
                 ),
@@ -3511,7 +3566,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 continue
             i = int(np.argmin(np.abs(c.strikes - inst.strike)))
             if abs(float(c.strikes[i]) - inst.strike) < 1e-6:
-                prices[key] = float(c.call_ltp[i] if inst.kind == "CE" else c.put_ltp[i])
+                px = float(c.call_ltp[i] if inst.kind == "CE" else c.put_ltp[i])
+                prices[key] = px if px > 0 else float("nan")
 
         risk = book_greeks(portfolio.positions.values(), chains)
         risk["summary"] = describe(risk["net"])
@@ -4288,6 +4344,8 @@ class TickHub:
         client.push({
             "type": "hello",
             "live": self.feed.live,
+            "feed": self.feed.kind,
+            "reason": self.feed.reason,
             "symbols": subscribed,
         })
         self._senders[ws] = (client, asyncio.create_task(self._drain(ws, client)))

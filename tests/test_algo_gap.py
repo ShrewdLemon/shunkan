@@ -11,6 +11,7 @@ from shunkan.algo import (BacktestConfig, BaseStrategy, Engine, FillConfig, Orde
                           PaperConfig, PaperTrader, QuoteBothSides, Rates, RiskGovernor,
                           RiskLimits, replay, save_report, strategy_params)
 from shunkan.algo.chain import select_chain
+from shunkan.algo.charges import Segment, charge_leg, rates_on
 from shunkan.algo.paper import append_gap, match_fills, replay_gap
 from shunkan.stream.parser import DepthLevel, build_frame, build_full_packet, parse_binary
 
@@ -28,11 +29,12 @@ def _ticks(n=3000, seed=11):
             asks=[(a, 130, 1), (round(a + 0.05, 2), 195, 1)])]))
 
 
-def _paper_session(tmp_path, limits, strat=None, spec="quote-both-sides", engine_config=None):
+def _paper_session(tmp_path, limits, strat=None, spec="quote-both-sides", engine_config=None,
+                   session="p"):
     stamps = itertools.count(1_000_000_000_000, 2_000_000)
     strat = strat or QuoteBothSides(edge=1.0, size=65, max_position=195)
     g = RiskGovernor(limits, clock=lambda: 0.0)
-    pt = PaperTrader(strat, PaperConfig(tokens=[1], session="p", root=tmp_path,
+    pt = PaperTrader(strat, PaperConfig(tokens=[1], session=session, root=tmp_path,
                                         clock=lambda: next(stamps)), governor=g,
                      engine_config=engine_config)
     pt.recorder.start()
@@ -41,7 +43,7 @@ def _paper_session(tmp_path, limits, strat=None, spec="quote-both-sides", engine
         pt.on_ticks(batch)
     r = pt.stop()
     g.use_clock(lambda: 0.0)
-    save_report(r, g, tmp_path / "p.report.json", strategy_spec=spec,
+    save_report(r, g, tmp_path / f"{session}.report.json", strategy_spec=spec,
                 strategy_params=strategy_params(strat), tokens=[1], watch=[], segment="option",
                 engine_config=pt.engine.cfg)
     return r
@@ -151,6 +153,39 @@ def test_replay_rebuilds_a_non_default_engine_setup(tmp_path):
     assert r.fills > 0
     assert gap.matched_fills == gap.paper_fills == gap.replay_fills
     assert abs(gap.net_gap) < 1e-6 and gap.first_divergence_ns is None
+
+
+def test_a_dated_session_reports_the_rates_it_charged_and_replays_on_them(tmp_path):
+    day = "2020-09-15-paper"
+    ecfg = BacktestConfig(session=day, dated_rates=True)
+    r = _paper_session(tmp_path, RiskLimits(**ALL_DAY), engine_config=ecfg, session=day)
+    used = rates_on(datetime.date(2020, 9, 15), strict=True)
+    assert r.charges.total == pytest.approx(sum(
+        charge_leg(px, q, side == "BUY", Segment.OPTION, used).total
+        for _, _, side, px, q, _ in r.fill_log))
+
+    def refuse(c):
+        raise ValueError(f"non-standard JSON {c}")
+
+    rep = json.loads((tmp_path / f"{day}.report.json").read_text(), parse_constant=refuse)
+    assert rep["dated_rates"] is True
+    assert rep["rates"]["stt_option_sell"] == used.stt_option_sell != Rates().stt_option_sell
+    assert rep["rates"]["stt_future_sell"] is None
+    gap = replay_gap(day, root=tmp_path)
+    assert r.fills > 0 and gap.matched_fills == gap.paper_fills == gap.replay_fills
+    assert abs(gap.net_gap) < 1e-6
+
+
+def test_replay_refuses_dated_rates_that_no_longer_match_the_report(tmp_path):
+    day = "2023-06-01-paper"
+    _paper_session(tmp_path, RiskLimits(**ALL_DAY), session=day,
+                   engine_config=BacktestConfig(session=day, dated_rates=True))
+    path = tmp_path / f"{day}.report.json"
+    rep = json.loads(path.read_text())
+    rep["rates"]["stt_option_sell"] = 0.5
+    path.write_text(json.dumps(rep))
+    with pytest.raises(ValueError, match="dated"):
+        replay_gap(day, root=tmp_path)
 
 
 def test_replay_refuses_a_report_without_tokens(tmp_path):

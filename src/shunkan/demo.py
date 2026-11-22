@@ -7,6 +7,13 @@ from the public source the terminal already uses.
 from __future__ import annotations
 
 DEMO_SYMBOLS = ("^NSEI", "^NSEBANK", "^INDIAVIX")
+FO_SESSIONS = 40
+
+
+def _fo() -> int:
+    from shunkan.cli import fetch_fo
+
+    return fetch_fo(sessions=FO_SESSIONS)
 
 
 def run(days: int = 90, provider=None, archive=None, backfill=None, out=print) -> dict:
@@ -46,6 +53,12 @@ def run(days: int = 90, provider=None, archive=None, backfill=None, out=print) -
         participant = None
         failed["participant"] = f"{type(exc).__name__}: {exc}"[:160]
         out(f"  NSE participant archive: FAILED {failed['participant']}")
+    try:
+        if _fo():
+            failed["fo"] = "F&O bhavcopies incomplete"
+    except Exception as exc:
+        failed["fo"] = f"{type(exc).__name__}: {exc}"[:160]
+        out(f"  NSE F&O bhavcopies: FAILED {failed['fo']}")
     if failed:
         out(f"demo incomplete: {', '.join(failed)} failed")
     else:

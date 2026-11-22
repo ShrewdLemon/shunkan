@@ -13,7 +13,9 @@ Rates are statutory and change by circular. They are dated and centralised in
 1 April 2026 (NSE's STT table: option sale 0.10% -> 0.15% of premium, exercise
 0.125% -> 0.15% of intrinsic, futures 0.02% -> 0.05%). From 1 March 2026 NSE
 moved its IPFT levy into the transaction charge with the total unchanged
-(NSE/FA/73061). Rates before October 2024 are not modelled. Verify against
+(NSE/FA/73061). `rates_on(day, strict=True)` charges 1 July 2020 to
+30 September 2024 from the dated schedule in `shunkan.backtest.costs`, with
+futures rates from 1 January 2021, and refuses earlier days. Verify against
 your own contract notes before sizing up.
 """
 
@@ -22,6 +24,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
+
+from shunkan.backtest import costs
 
 
 class Segment(str, Enum):
@@ -70,11 +74,65 @@ RATES_UNTIL_MARCH_2026 = Rates(
 )
 DEFAULT_RATES = Rates()
 NEW_RATES_FROM = date(2026, 4, 1)
+FUTURES_SOURCED_FROM = date(2021, 1, 1)
+
+_FUT_2021 = {
+    "stt_future_sell": "NSE/FATAX/32385: 0.01% in force at 1-Jun-2016, the rate Finance Act "
+                       "2023 s.174 replaced",
+    "exch_future": "NSE/FA/46730: Rs 2.00 per lakh (first Rs 2,500 Cr slab) from 1-Jan-2021",
+    "ipft_future": "NSE/FA/56129: Rs 0.01 per crore until 31-Mar-2023",
+    "stamp_future_buy": "Finance Act 2019 (7 of 2019) s.21(v), Indian Stamp Act Sch. I art. "
+                        "56A(d)(i): 0.002%, buyer; in force 1-Jul-2020 (S.O. 1226(E), 30-Mar-2020, "
+                        "under s.11)",
+}
+_FUT_2023 = {
+    **_FUT_2021,
+    "stt_future_sell": "Finance Act 2023 s.174 (NSE/FATAX/56235): 0.0125% from 1-Apr-2023 "
+                       "to 30-Sep-2024 (Finance (No. 2) Act 2024 s.162)",
+    "exch_future": "NSE/FA/56129: Rs 1.90 per lakh (first Rs 2,500 Cr slab) from 1-Apr-2023",
+    "ipft_future": "NSE/FA/56129: Rs 10 per crore from 1-Apr-2023",
+}
 
 
-def rates_on(day: date) -> Rates:
-    """Rates in force on `day`."""
-    return DEFAULT_RATES if day >= NEW_RATES_FROM else RATES_UNTIL_MARCH_2026
+def _dated(s: costs.Schedule, cites: dict[str, str], **futures: float):
+    return Rates(stt_option_sell=s.stt_sell_premium, stt_option_exercise=s.stt_exercise_intrinsic,
+                 exch_option=s.exchange_txn_premium, ipft_option=s.ipft_premium,
+                 sebi=s.sebi_turnover, stamp_option_buy=s.stamp_duty_buy, gst=s.gst,
+                 **futures), {**s.cites, **cites}
+
+
+_NO_FUTURES = dict(stt_future_sell=float("nan"), exch_future=float("nan"),
+                   ipft_future=float("nan"), stamp_future_buy=float("nan"))
+_FUT_JAN_2021 = dict(stt_future_sell=0.0001, exch_future=0.00002, ipft_future=0.000000001,
+                     stamp_future_buy=0.00002)
+DATED_RATES = (  # (from, rates, the document behind each dated rate)
+    (date(2020, 7, 1), *_dated(costs.JUL_2020, {}, **_NO_FUTURES)),
+    (FUTURES_SOURCED_FROM, *_dated(costs.JAN_2021, _FUT_2021, **_FUT_JAN_2021)),
+    (date(2021, 4, 1), *_dated(costs.APR_2021, _FUT_2021, **_FUT_JAN_2021)),
+    (date(2023, 4, 1), *_dated(costs.APR_2023, _FUT_2023, stt_future_sell=0.000125,
+                               exch_future=0.000019, ipft_future=0.000001,
+                               stamp_future_buy=0.00002)),
+    (date(2024, 10, 1), RATES_UNTIL_MARCH_2026, {}),
+    (NEW_RATES_FROM, DEFAULT_RATES, {}),
+)
+
+
+def rates_on(day: date, strict: bool = False, segment: Segment = Segment.OPTION) -> Rates:
+    """Rates in force on `day`.
+
+    `strict` takes the dated schedule and raises for a day before it (before
+    2021 for futures); otherwise every day before April 2026 gets the October
+    2024 rates.
+    """
+    if not strict:
+        return DEFAULT_RATES if day >= NEW_RATES_FROM else RATES_UNTIL_MARCH_2026
+    if day < costs.SOURCED_FROM:
+        raise ValueError(f"no sourced charges for {day}; rates are sourced from "
+                         f"{costs.SOURCED_FROM} on")
+    if segment is Segment.FUTURE and day < FUTURES_SOURCED_FROM:
+        raise ValueError(f"no sourced futures charges for {day}; futures rates are sourced "
+                         f"from {FUTURES_SOURCED_FROM} on")
+    return next(r for start, r, _ in reversed(DATED_RATES) if day >= start)
 
 
 @dataclass(frozen=True)

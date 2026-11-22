@@ -1,9 +1,11 @@
 import inspect
 
 import pandas as pd
+import pytest
 
 from shunkan import demo
 
+REAL_FO = demo._fo
 OK = {"fetched": 2, "unpublished": 0, "failed": 0, "days_on_disk": 2}
 
 
@@ -25,6 +27,11 @@ class A:
 
 def quiet(*a):
     return None
+
+
+@pytest.fixture(autouse=True)
+def no_fo(monkeypatch):
+    monkeypatch.setattr(demo, "_fo", lambda: 0)
 
 
 def test_demo_fills_history_and_participants(monkeypatch):
@@ -125,3 +132,34 @@ def test_cli_exits_1_when_participant_days_short(monkeypatch):
                         lambda days, progress=None: {**OK, "fetched": 0, "unpublished": 3,
                                                      "days_on_disk": 0})
     assert cli.main(["demo", "--days", "5"]) == 1
+
+
+def test_demo_fetches_the_40_most_recent_fo_sessions(monkeypatch):
+    from shunkan import cli
+
+    assert demo.FO_SESSIONS == 40
+    seen = []
+    monkeypatch.setattr(cli, "fetch_fo", lambda **kw: seen.append(kw) or 0)
+    monkeypatch.setattr(demo, "_fo", REAL_FO)
+    res = demo.run(days=5, provider=P(), archive=A(), backfill=lambda days, progress=None: OK,
+                   out=quiet)
+    assert seen == [{"sessions": 40}] and res["failed"] == {}
+
+
+def test_demo_is_incomplete_when_the_fo_fetch_stops(monkeypatch):
+    monkeypatch.setattr(demo, "_fo", lambda: 1)
+    lines = []
+    res = demo.run(days=5, provider=P(), archive=A(), backfill=lambda days, progress=None: OK,
+                   out=lines.append)
+    assert set(res["failed"]) == {"fo"}
+    assert lines[-1] == "demo incomplete: fo failed"
+
+
+def test_demo_reports_a_crashed_fo_step_instead_of_dying(monkeypatch):
+    def boom():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(demo, "_fo", boom)
+    res = demo.run(days=5, provider=P(), archive=A(), backfill=lambda days, progress=None: OK,
+                   out=quiet)
+    assert res["failed"] == {"fo": "OSError: disk full"}

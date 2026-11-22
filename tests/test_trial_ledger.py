@@ -1,10 +1,18 @@
 import itertools
+import os
+import subprocess
+import sys
+import time
+from datetime import date
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+import shunkan
 from shunkan.backtest import get_strategy
-from shunkan.backtest.trials import TrialLedger
+from shunkan.backtest import trials as trials_mod
+from shunkan.backtest.trials import TrialLedger, TrialLedgerError
 from shunkan.server import create_app
 
 
@@ -29,6 +37,139 @@ def test_trials_floor_the_sharpe_spread():
 def test_empty_symbol_is_one_trial():
     t = TrialLedger().trials("X")
     assert t.n_trials == 1 and t.sharpe_std is None
+
+
+@pytest.mark.parametrize("text", ["{not json", "[1, 2]", '{"NIFTY": [1]}'])
+def test_a_corrupt_ledger_moves_aside_and_every_result_says_so(tmp_path, text):
+    path = tmp_path / "trials.json"
+    path.write_text(text)
+    day = date.today().isoformat()
+    led = TrialLedger(path)
+    assert led.count("NIFTY") == 0
+    aside = tmp_path / f"trials.json.corrupt-{day}"
+    assert aside.read_text() == text
+    assert led.record("NIFTY", {"a": 1}, 0.5) == 1
+    for ledger in (led, TrialLedger(path)):
+        src = ledger.trials("NIFTY").source
+        assert src.startswith("1 configuration run on NIFTY")
+        assert f"ledger restarted {day}" in src and str(aside) in src
+    assert f"ledger restarted {day}" in TrialLedger(path).acknowledge()
+    assert "restarted" not in led.trials("NIFTY").source
+    assert TrialLedger(path).count("NIFTY") == 1 and TrialLedger(path).acknowledge() is None
+
+
+def test_an_unreadable_ledger_moves_aside(tmp_path):
+    path = tmp_path / "trials.json"
+    path.mkdir()
+    assert TrialLedger(path).trials("NIFTY").n_trials == 1
+    assert (tmp_path / f"trials.json.corrupt-{date.today().isoformat()}").is_dir()
+
+
+def test_a_second_restart_keeps_the_first_file(tmp_path):
+    path = tmp_path / "trials.json"
+    day = date.today().isoformat()
+    for text in ("{one", "{two"):
+        path.write_text(text)
+        TrialLedger(path).count("NIFTY")
+    assert (tmp_path / f"trials.json.corrupt-{day}").read_text() == "{one"
+    assert (tmp_path / f"trials.json.corrupt-{day}-2").read_text() == "{two"
+
+
+def test_a_ledger_that_cannot_move_aside_raises(tmp_path, monkeypatch):
+    path = tmp_path / "trials.json"
+    path.write_text("{not json")
+
+    def refuse(*a):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    with pytest.raises(TrialLedgerError, match="never reset") as exc:
+        TrialLedger(path).count("NIFTY")
+    assert str(path) in str(exc.value) and f"mv {path} " in str(exc.value)
+    assert path.read_text() == "{not json"
+
+
+def test_a_restart_note_that_cannot_be_written_never_resets_silently(tmp_path, monkeypatch):
+    path = tmp_path / "trials.json"
+    path.write_text("{not json")
+    real = Path.write_text
+
+    def full(self, *a, **k):
+        if self.suffix == ".restarted":
+            raise OSError(28, "No space left on device")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(TrialLedgerError, match="never reset"):
+        TrialLedger(path).count("NIFTY")
+    assert path.read_text() == "{not json"
+    with pytest.raises(TrialLedgerError):
+        TrialLedger(path).trials("NIFTY")
+    monkeypatch.setattr(Path, "write_text", real)
+    assert "ledger restarted" in TrialLedger(path).trials("NIFTY").source
+
+
+def test_a_failed_rename_leaves_no_restart_note(tmp_path, monkeypatch):
+    path = tmp_path / "trials.json"
+    path.write_text("{not json")
+    monkeypatch.setattr(Path, "rename", lambda *a: (_ for _ in ()).throw(PermissionError("ro")))
+    with pytest.raises(TrialLedgerError):
+        TrialLedger(path).count("NIFTY")
+    assert not path.with_suffix(".restarted").exists()
+    path.with_suffix(".restarted").write_text("ledger restarted 2026-11-20: earlier")
+    with pytest.raises(TrialLedgerError):
+        TrialLedger(path).count("NIFTY")
+    assert path.with_suffix(".restarted").read_text() == "ledger restarted 2026-11-20: earlier"
+
+
+def test_a_missing_ledger_starts_empty(tmp_path):
+    assert TrialLedger(tmp_path / "trials.json").count("NIFTY") == 0
+
+
+def test_two_ledgers_on_one_path_see_the_union(tmp_path):
+    path = tmp_path / "trials.json"
+    server, cli = TrialLedger(path), TrialLedger(path)
+    server.record("NIFTY", {"a": 1}, 0.5)
+    cli.record("NIFTY", {"a": 2}, 0.7)
+    cli.record("NIFTY", {"a": 3})
+    assert server.count("NIFTY") == 3
+    server.record("NIFTY", {"a": 3}, 0.9)
+    server.record("NIFTY", {"a": 4}, 1.1)
+    assert cli.count("NIFTY") == 4 == TrialLedger(path).count("NIFTY")
+    assert cli.trials("NIFTY").sharpe_std == 1.0
+    assert TrialLedger(path).trials("NIFTY").n_trials == 4
+
+
+def test_a_corrupt_ledger_restarts_and_the_endpoints_say_so(tmp_path, monkeypatch):
+    path = tmp_path / "trials.json"
+    path.write_text("{not json")
+    real = trials_mod.TrialLedger
+    monkeypatch.setattr(trials_mod, "TrialLedger", lambda p=None: real(path))
+    with TestClient(create_app()) as c:
+        base = {"symbol": "RELIANCE", "strategy": "sma_cross", "period": "5y"}
+        for mode in ("backtest", "validate", "montecarlo"):
+            r = c.post("/api/backtest", json={**base, "mode": mode})
+            assert r.status_code == 200, mode
+            assert f"ledger restarted {date.today().isoformat()}" in r.json()["trials"]["source"]
+
+
+def test_a_ledger_that_cannot_move_aside_fails_only_the_trial_endpoints(tmp_path, monkeypatch):
+    path = tmp_path / "trials.json"
+    path.write_text("{not json")
+    real = trials_mod.TrialLedger
+    monkeypatch.setattr(trials_mod, "TrialLedger", lambda p=None: real(path))
+
+    def refuse(*a):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    with TestClient(create_app()) as c:
+        assert c.get("/api/strategies").status_code == 200
+        base = {"symbol": "RELIANCE", "strategy": "sma_cross", "period": "5y"}
+        for mode in ("backtest", "validate", "montecarlo", "walkforward"):
+            r = c.post("/api/backtest", json={**base, "mode": mode})
+            assert r.status_code == 503, mode
+            assert str(path) in r.json()["detail"] and f"mv {path} " in r.json()["detail"]
 
 
 @pytest.fixture
@@ -122,12 +263,34 @@ def test_wrong_parameter_names_are_a_400_not_a_500(client):
                                               "params": {"fast": 20}}).json()["trials"]["n"] == 1
 
 
-def test_corrupt_ledger_files_do_not_break_the_app(tmp_path):
+def test_odd_sharpes_still_count_and_undecodable_bytes_restart(tmp_path):
     p = tmp_path / "trials.json"
     p.write_bytes(b"\xff\xfe{}")
-    assert TrialLedger(p).count("X") == 0
-    p.write_text('{"NIFTY": {"a": "0.5", "b": true, "c": 1.5}, "BAD": [1]}')
+    assert TrialLedger(p).count("NIFTY") == 0
+    assert "ledger restarted" in TrialLedger(p).trials("NIFTY").source
+    p.write_text('{"NIFTY": {"a": "0.5", "b": true, "c": 1.5}}')
     led = TrialLedger(p)
-    assert led.count("NIFTY") == 3 and led.count("BAD") == 0
+    assert led.count("NIFTY") == 3
     led.record("NIFTY", {"new": 1}, 0.2)
     assert led.trials("NIFTY").n_trials == 4
+
+
+def test_two_processes_on_one_ledger_lose_no_trial(tmp_path):
+    path, ready, go = tmp_path / "trials.json", tmp_path / "ready", tmp_path / "go"
+    head = ("import sys, time\nfrom pathlib import Path\n"
+            "from shunkan.backtest.trials import TrialLedger\n"
+            "def wait(p):\n"
+            "    while not Path(p).exists(): time.sleep(0.01)\n"
+            f"led = TrialLedger(Path({str(path)!r}))\n")
+    first = head + (f"led.record('NIFTY', {{'a': 1}}, 0.1)\nPath({str(ready)!r}).touch()\n"
+                    f"wait({str(go)!r})\n"
+                    "led.record('NIFTY', {'a': 2}, 0.2)\nled.record('NIFTY', {'a': 3}, 0.3)\n")
+    second = head + (f"wait({str(ready)!r})\n"
+                     "led.record('NIFTY', {'b': 1}, 0.4)\nled.record('NIFTY', {'b': 2})\n"
+                     f"Path({str(go)!r}).touch()\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(shunkan.__file__).parents[1])}
+    procs = [subprocess.Popen([sys.executable, "-c", src], env=env) for src in (first, second)]
+    deadline = time.time() + 60
+    for p in procs:
+        assert p.wait(timeout=max(deadline - time.time(), 1)) == 0
+    assert TrialLedger(path).count("NIFTY") == 5

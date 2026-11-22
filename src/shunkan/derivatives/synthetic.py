@@ -102,3 +102,40 @@ def synthetic_chain(
         # renderer prices per unit when lot_size is None.
         lot_size_source="no lot size — synthetic chain",
     )
+
+
+def hypothetical_chain(symbol: str, spot: float, iv: float, days: int = 7,
+                       n_strikes: int = 41) -> OptionChain:
+    """A flat-IV chain priced by Black-Scholes at a spot and IV the user names.
+
+    No market behind it: no OI, no volume, no lot, and is_model stays True.
+    """
+    if spot <= 0 or iv <= 0 or days < 1:
+        raise ValueError("a hypothetical chain needs spot > 0, IV > 0 and at least 1 day")
+    sym = symbol.upper()
+    step = STRIKE_STEPS.get(sym, max(round(spot * 0.025, -1), 5.0))
+    half = n_strikes // 2
+    strikes = round(spot / step) * step + step * np.arange(-half, half + 1, dtype=np.float64)
+    strikes = strikes[strikes >= step * 0.5]
+    t_years = days / 365.0
+    flat = np.full(len(strikes), float(iv))
+    zero = np.zeros(len(strikes))
+    return OptionChain(
+        symbol=sym,
+        spot=float(spot),
+        expiry=date.today() + timedelta(days=days),
+        t_years=t_years,
+        strikes=strikes,
+        call_ltp=np.round(bs_price(spot, strikes, t_years, flat, True), 2),
+        call_oi=zero,
+        call_oi_change=zero,
+        call_volume=zero,
+        call_iv=flat,
+        put_ltp=np.round(bs_price(spot, strikes, t_years, flat, False), 2),
+        put_oi=zero,
+        put_oi_change=zero,
+        put_volume=zero,
+        put_iv=flat.copy(),
+        source=f"hypothetical: spot {spot:,.2f}, IV {iv:.1%}, {days} days to expiry",
+        lot_size_source="no lot size — hypothetical chain",
+    )

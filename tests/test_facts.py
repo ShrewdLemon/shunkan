@@ -146,9 +146,9 @@ class NoWWW:
 
 def members(monkeypatch):
     c = constituents.Constituent
-    lists = {"NIFTY50": [c("BHARTIARTL", "Bharti Airtel", ("NIFTY50",)),
-                         c("HINDALCO", "Hindalco Industries", ("NIFTY50",)),
-                         c("ONGC", "Oil and Natural Gas Corporation", ("NIFTY50",))],
+    lists = {"NIFTY50": [c("ACMETEL", "Acme Telecom Fixture", ("NIFTY50",)),
+                         c("ACMEMETAL", "Acme Metals Fixture", ("NIFTY50",)),
+                         c("ACMEOIL", "Acme Oil Fixture", ("NIFTY50",))],
              "BANKNIFTY": [c("SBIN", "State Bank of India", ("BANKNIFTY",))]}
     monkeypatch.setattr(constituents, "fetch_constituents", lambda name: lists[name])
 
@@ -174,7 +174,7 @@ def store(root, monkeypatch, participant_files=True):
         p3 = participant.raw_path(NOV3, root)
         p3.parent.mkdir(parents=True, exist_ok=True)
         p3.write_text(PART)
-        participant.raw_path(NOV2, root).write_text(PART.replace("FII,33148,", "FII,32148,"))
+        participant.raw_path(NOV2, root).write_text(PART.replace("FII,301000,", "FII,300000,"))
     fs = flows.fii_stats_path(NOV3, root)
     fs.parent.mkdir(parents=True, exist_ok=True)
     fs.write_bytes(XLS)
@@ -307,14 +307,14 @@ def test_compose_with_every_source_present(tmp_path, monkeypatch, net):
     fut = fl["fii_index_futures"]
     assert fut["as_of"] == "2026-11-03" and fut["net_cr"] == pytest.approx(fut["buy_cr"] - fut["sell_cr"])
     assert fut["oi_change_contracts"] is None and "2026-11-02" in fut["oi_change_note"]
-    assert fl["cash"]["fii"]["net_cr"] == 1250.40 and fl["cash"]["dii"]["net_cr"] == -3678.85
+    assert fl["cash"]["fii"]["net_cr"] == 1000.0 and fl["cash"]["dii"]["net_cr"] == -2000.0
     assert fl["cash"]["as_of"] == "2026-11-03" and "stale" not in fl["cash"]
     ex = out["expiry"]
     assert ex["symbols"]["NIFTY"] == {"next": FRONT, "sessions_left": 4, "expiry_today": False}
     assert ex["symbols"]["BANKNIFTY"] == {"next": MONTH, "sessions_left": 13, "expiry_today": False}
     assert ex["expiry_today"] is False and "warning" not in ex
     ca = out["calendar"]
-    assert [r["what"].split(" board")[0] for r in ca["rows"]] == ["BHARTIARTL", "ONGC"]
+    assert [r["what"].split(" board")[0] for r in ca["rows"]] == ["ACMEOIL", "ACMETEL"]
     assert ca["errors"] == {} and ca["stale"] == []
     assert net == []
 
@@ -331,7 +331,7 @@ def test_compose_with_participant_missing_errors_only_that_item(tmp_path, monkey
     assert net == []
 
 
-PART2 = PART.replace("FII,33148,", "FII,32148,")
+PART2 = PART.replace("FII,301000,", "FII,300000,")
 
 
 def write_part_store(root, days):
@@ -717,7 +717,7 @@ def test_refresh_then_compose_reads_what_it_fetched(tmp_path, monkeypatch, net):
     client = archive_client({BHAV3: (200, bhav_bytes(NOV3, contracts())),
                              "fao_participant_oi_03112026.csv": (200, PART.encode()),
                              "fao_participant_oi_02112026.csv":
-                                 (200, PART.replace("FII,33148,", "FII,32148,").encode()),
+                                 (200, PART.replace("FII,301000,", "FII,300000,").encode()),
                              "fii_stats_03-Nov-2026.xls": (200, XLS),
                              IND3: (200, ind_close_all(NOV3))}, seen)
     www = FakeWWW()
@@ -733,7 +733,7 @@ def test_refresh_then_compose_reads_what_it_fetched(tmp_path, monkeypatch, net):
     for name in SECTIONS:
         assert "error" not in card[name], name
     assert card["flows"]["participant"]["by_participant"]["FII"]["idx_fut_net_chg"] == 1000
-    assert [r["what"].split(" board")[0] for r in card["calendar"]["rows"]] == ["BHARTIARTL", "ONGC"]
+    assert [r["what"].split(" board")[0] for r in card["calendar"]["rows"]] == ["ACMEOIL", "ACMETEL"]
     again = facts.refresh(now=EVENING + timedelta(minutes=20), root=tmp_path, client=client, www=www)
     assert again["complete"] is True and www.calls == [cal.HOLIDAYS_PATH, flows.FIIDII_PATH,
                                                        cal.BOARD_PATH]

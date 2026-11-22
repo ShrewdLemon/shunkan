@@ -130,6 +130,8 @@ def _atm_iv(chain: OptionChain) -> float:
     chain.ensure_iv()
     i = chain.atm_index
     ivs = [v for v in (chain.call_iv[i], chain.put_iv[i]) if not np.isnan(v)]
+    if not ivs and chain.session is not None:
+        raise ValueError(f"the ATM strike {chain.strikes[i]:g} has no implied vol in {chain.source}")
     return float(np.mean(ivs)) if ivs else 0.15
 
 
@@ -179,13 +181,16 @@ def _probability_of_profit(
 
 
 def _leg_from_chain(chain: OptionChain, idx: int, kind: str, side: int) -> Leg:
-    if kind == "CE":
-        premium = float(chain.call_ltp[idx])
-        iv = float(np.nan_to_num(chain.call_iv[idx], nan=0.15))
-    else:
-        premium = float(chain.put_ltp[idx])
-        iv = float(np.nan_to_num(chain.put_iv[idx], nan=0.15))
-    return Leg(side=side, kind=kind, strike=float(chain.strikes[idx]), premium=premium, iv=iv)
+    strike = float(chain.strikes[idx])
+    premium = float(chain.call_ltp[idx] if kind == "CE" else chain.put_ltp[idx])
+    iv = float(chain.call_iv[idx] if kind == "CE" else chain.put_iv[idx])
+    if not np.isfinite(premium) or premium <= 0:
+        raise ValueError(f"{strike:g} {kind} has no traded premium in {chain.source}")
+    if np.isnan(iv):
+        if chain.session is not None:
+            raise ValueError(f"{strike:g} {kind} has no implied vol in {chain.source}")
+        iv = 0.15
+    return Leg(side=side, kind=kind, strike=strike, premium=premium, iv=iv)
 
 
 def _offset_index(chain: OptionChain, offset: int) -> int:
