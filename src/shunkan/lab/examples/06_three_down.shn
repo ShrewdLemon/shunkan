@@ -1,0 +1,6 @@
+# hypothesis: After three down days in a row the index tends to bounce, so buying the third down close and selling the first up close earns more per unit of risk than buy-and-hold
+# hypothesis written 25-Nov-2026, after the first real-data run
+# Three down days, buy; exit on first up close
+d = change(close, 1)
+long_when(d < 0 and shift(d, 1) < 0 and shift(d, 2) < 0)
+exit_when(d > 0)

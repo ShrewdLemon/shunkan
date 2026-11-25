@@ -60,6 +60,8 @@ where = ["src"]
 "shunkan.ui" = ["*.tcss"]
 # The packaged RBI/FOMC/CPI schedule the calendar reads, and the RBI repo-rate table the IV panel uses.
 "shunkan.data" = ["*.json", "*.csv"]
+# The Lab's starter models, copied into a new Lab folder on first open.
+"shunkan.lab" = ["examples/*.shn"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,8 @@
+# hypothesis: NIFTY above its 200-day average in calm volatility earns more per unit of risk than buy-and-hold
+# hypothesis written 25-Nov-2026, after the first real-data run
+# Trend + calm volatility: above SMA200 and 20d vol below its 1y mean
+trend = sma(close, 200)
+vol = stdev(change(close), 20)
+calm = vol < sma(vol, 250)
+long_when(close > trend and calm)
+exit_when(close < trend or vol > sma(vol, 250))

@@ -1,0 +1,348 @@
+"""The Lab: written-down models run on the indices, scored so they can fail.
+
+Every run is long/flat at the app's default costs, built before the split and
+tested after it, counted in the trial ledger, and kept. The board ranks by the
+deflated Sharpe recomputed against today's trial count, not the count when the
+run happened: the first model tried must not keep the pass it got for being
+first.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import shutil
+import uuid
+from datetime import date
+from importlib import resources
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from shunkan._lock import exclusive
+from shunkan.backtest import scoreboard as sb
+from shunkan.backtest.engine import BacktestConfig, run_backtest
+from shunkan.backtest.trials import TrialLedger
+from shunkan.backtest.validate import PermutationResult, Validation, deflated_sharpe, validate
+from shunkan.data.provider import SyntheticProvider
+from shunkan.script import run_script
+from shunkan.script.engine import MAX_SOURCE_CHARS
+from shunkan.store import HistoryArchive
+
+CFG = BacktestConfig(allow_short=False)
+INDEX = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}
+NAME = re.compile(r"[a-z0-9_]{1,40}")
+SYMBOL = re.compile(r"[A-Z0-9^&._-]{1,30}")
+STALE_DAYS = 5
+COLS = ["open", "high", "low", "close", "volume"]
+LABELS = {"green": "likely fine", "amber": "possibly overfit", "red": "probably overfit"}
+CURVES = ("equity", "hold_equity")
+
+
+def clean(x):
+    if isinstance(x, dict):
+        return {str(k): clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [clean(v) for v in x]
+    if isinstance(x, (bool, np.bool_)):
+        return bool(x)
+    if isinstance(x, (int, np.integer)):
+        return int(x)
+    if isinstance(x, (float, np.floating)):
+        return float(x) if math.isfinite(x) else None
+    return x
+
+
+def _gauge(v, lo, hi) -> dict:
+    """QuantConnect's research-guide bands; the upper edge of each band is in it."""
+    band = "green" if v <= lo else "amber" if v <= hi else "red"
+    return {"value": v, "bands": [lo, hi], "band": band, "label": LABELS[band]}
+
+
+def _weekly(equity: pd.Series) -> list:
+    e = (equity / equity.iloc[0]).resample("W").last().dropna()
+    return [[str(d.date()), round(float(v), 4)] for d, v in e.items()]
+
+
+def _sharpe(metrics: dict | None):
+    return metrics.get("sharpe") if metrics else None
+
+
+class Lab:
+    def __init__(self, root: Path, provider, ledger: TrialLedger, archive: HistoryArchive):
+        self.root = Path(root)
+        self.provider, self.ledger, self.archive = provider, ledger, archive
+        self.models_dir = self.root / "models"
+        self.runs_path = self.root / "runs.jsonl"
+
+    def _now(self) -> pd.Timestamp:
+        return pd.Timestamp.now(tz="UTC")
+
+    def _seed(self) -> None:
+        if self.models_dir.exists() and any(self.models_dir.glob("*.shn")):
+            return
+        self.models_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for f in resources.files("shunkan.lab").joinpath("examples").iterdir():
+            if f.name.endswith(".shn"):
+                with resources.as_file(f) as src:
+                    shutil.copyfile(src, self.models_dir / f.name)
+
+    def _path(self, name: str) -> Path:
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ValueError(f"model name {name!r}: use 1-40 lowercase letters, digits or _")
+        p = (self.models_dir / f"{name}.shn").resolve()
+        if p.parent != self.models_dir.resolve():
+            raise ValueError(f"model name {name!r} points outside the models folder")
+        return p
+
+    @staticmethod
+    def _model(name: str, code: str) -> dict:
+        return {"name": name, "code": code, "hypothesis": sb.hypothesis(code),
+                "params": sb.param_count(code), "lint": sb.lint(code)}
+
+    def models(self) -> list[dict]:
+        self._seed()
+        return [self._model(p.stem, p.read_text(encoding="utf-8"))
+                for p in sorted(self.models_dir.glob("*.shn")) if NAME.fullmatch(p.stem)]
+
+    def save(self, name: str, code: str) -> dict:
+        p = self._path(name)
+        if not isinstance(code, str):
+            raise ValueError("model code must be text")
+        if len(code) > MAX_SOURCE_CHARS:
+            raise ValueError(f"model is longer than {MAX_SOURCE_CHARS:,} characters")
+        self._seed()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(code, encoding="utf-8")
+        tmp.replace(p)
+        return self._model(name, code)
+
+    def history(self, symbol: str) -> tuple[pd.DataFrame, str]:
+        """Store first. The provider only fills a gap or a store gone stale, and
+        what it fetches is kept; synthetic bars are used but never kept."""
+        sym = str(symbol).upper()
+        if not SYMBOL.fullmatch(sym):
+            raise ValueError(f"symbol {symbol!r} is not a ticker")
+        key = INDEX.get(sym, sym)
+        stored = self._frame(self.archive.read(key))
+        age = (date.today() - stored.index[-1].date()).days if stored is not None else None
+        if stored is not None and age <= STALE_DAYS:
+            return stored, self._note("store", stored)
+        synthetic = isinstance(self.provider, SyntheticProvider)
+        if stored is not None and synthetic:
+            return stored, self._note("store", stored, f"stale by {age} days; offline, not refreshed")
+        try:
+            df = self.provider.history(key, period="max", interval="1d")
+        except Exception as exc:
+            if stored is None:
+                raise ValueError(f"no history for {sym}: {exc}") from exc
+            return stored, self._note("store", stored, f"stale by {age} days; refresh failed: {exc}")
+        if df is None or df.empty:
+            if stored is None:
+                raise ValueError(f"no history for {sym}")
+            return stored, self._note("store", stored, f"stale by {age} days; refresh returned nothing")
+        if synthetic:
+            df = df.rename(columns=str.lower)[COLS].astype(float)
+            return df, self._note("synthetic (offline)", df, "not real prices")
+        src = getattr(self.provider, "history_source", None) or "unknown"
+        self.archive.upsert(key, df, src)
+        fresh = self._frame(self.archive.read(key))
+        return fresh, self._note(f"fetched from {src} into store", fresh)
+
+    @staticmethod
+    def _frame(raw: pd.DataFrame | None) -> pd.DataFrame | None:
+        if raw is None or raw.empty or "close" not in raw:
+            return None
+        df = raw.set_index(pd.DatetimeIndex(pd.to_datetime(raw["date"]))).sort_index()
+        df = df.reindex(columns=COLS).astype(float).dropna(subset=["close"])
+        df.index.name = None
+        df.attrs["source"] = str(raw["source"].iloc[-1]) if "source" in raw else "unknown"
+        return df if len(df) else None
+
+    @staticmethod
+    def _note(where: str, df: pd.DataFrame, extra: str = "") -> str:
+        src = df.attrs.get("source")
+        head = f"{where} ({src})" if where == "store" and src else where
+        span = f"{df.index[0].date()} to {df.index[-1].date()}, {len(df):,} days"
+        return f"{head}: {span}" + (f"; {extra}" if extra else "")
+
+    def run(self, name: str, symbols=("NIFTY", "BANKNIFTY"), split: str = "2020-01-01") -> list[dict]:
+        p = self._path(name)
+        self._seed()
+        if not p.exists():
+            raise ValueError(f"no model named {name!r}")
+        code = p.read_text(encoding="utf-8")
+        if sb.hypothesis(code) is None:
+            raise ValueError(f"{name} has no '# hypothesis:' line. Write down what should "
+                             "happen before running it, or any result will look expected.")
+        cut = pd.Timestamp(split)
+        prepared = []
+        for symbol in symbols:
+            px, note = self.history(symbol)
+            sig = run_script(code, px).signal
+            if sig is None:
+                raise ValueError(f"{name} never calls long_when, short_when or exit_when")
+            test = px[px.index >= cut]
+            if len(test) < 80:
+                raise ValueError(f"{symbol}: only {len(test)} days after {cut.date()}; "
+                                 "the timing test needs 80")
+            prepared.append((str(symbol).upper(), px, note, sig, test))
+        return [self._run_one(name, code, sym, px, note, sig, test, cut)
+                for sym, px, note, sig, test in prepared]
+
+    def _run_one(self, name, code, symbol, px, note, sig, test, cut) -> dict:
+        build = px[px.index < cut]
+        sig_t = sig.loc[test.index]
+        bt_b = run_backtest(build, sig.loc[build.index], CFG).metrics() if len(build) > 1 else None
+        bt = run_backtest(test, sig_t, CFG)
+        hold = run_backtest(test, pd.Series(1.0, index=test.index), CFG)
+        m, hm = bt.metrics(), hold.metrics()
+        bar = test["close"].pct_change().fillna(0.0)
+
+        split = str(cut.date())
+        sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        self.ledger.record(symbol, {"kind": "lab", "model": name, "code": sha,
+                                    "split": split, "symbol": symbol}, m["sharpe"])
+        trials = self.ledger.trials(symbol)
+        v = validate(bt, search=trials, bar_returns=bar)
+
+        full = run_backtest(px, sig, CFG)
+        full_hold = run_backtest(px, pd.Series(1.0, index=px.index), CFG)
+        ts = self._now()
+        rid = f"{ts:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
+        record = {
+            "id": rid, "ts": ts.isoformat(timespec="seconds"), "model": name, "symbol": symbol,
+            "code_sha256": sha, "hypothesis": sb.hypothesis(code), "params": sb.param_count(code),
+            "lint": sb.lint(code), "split": split,
+            "data": {"note": note, "synthetic": isinstance(self.provider, SyntheticProvider)
+                     and "synthetic" in note, "first": str(px.index[0].date()),
+                     "last": str(px.index[-1].date()), "days": len(px)},
+            "test_sharpe": m["sharpe"], "build_sharpe": _sharpe(bt_b), "hold_sharpe": hm["sharpe"],
+            "build": bt_b, "test": m, "hold": hm,
+            "sharpe_ci": list(sb.sharpe_ci(bt.returns)),
+            "time_under_water": sb.time_under_water(bt.equity),
+            "top_trades": sb.top_trades_share(bt.trades),
+            "per_year": sb.per_year(bt.returns, hold.returns),
+            "turnover": sb.turnover(bt.positions), "exposure": m["exposure"],
+            "cost_stress": sb.cost_stress(test, sig_t, base=CFG),
+            "breakeven_bps": sb.breakeven_bps(test, sig_t, base=CFG),
+            "trials": {"n": trials.n_trials, "source": trials.source,
+                       "spread_used": trials.sharpe_std or 1.0},
+            "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
+            "p_timing": v.permutation.p_value, "timing_significant": v.permutation.significant,
+            "timing_sharpe": v.permutation.observed_sharpe,
+            "n_permutations": v.permutation.n_permutations,
+            "passes": v.passes, "verdict": v.verdict(),
+            "in_market_now": bool(sig.clip(lower=0).shift(1).fillna(0.0).iloc[-1] > 0),
+        }
+        frame = pd.DataFrame({"ret": bt.returns, "pos": bt.positions, "bar": bar})
+        curves = {"equity": _weekly(full.equity), "hold_equity": _weekly(full_hold.equity)}
+        self._store(record, frame, curves)
+        return clean({**record, **curves})
+
+    def _store(self, record: dict, frame: pd.DataFrame, curves: dict) -> None:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        rid = record["id"]
+        for sub in ("returns", "curves"):
+            (self.root / sub).mkdir(exist_ok=True)
+        frame.to_parquet(self.root / "returns" / f"{rid}.parquet")
+        (self.root / "curves" / f"{rid}.json").write_text(json.dumps(clean(curves)))
+        line = json.dumps(clean(record), allow_nan=False, separators=(",", ":"))
+        with exclusive(self.root / "runs.lock"):
+            with self.runs_path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+    def _runs(self) -> list[dict]:
+        if not self.runs_path.exists():
+            return []
+        out = []
+        for line in self.runs_path.read_text(encoding="utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and r.get("id") and r.get("model") and r.get("symbol"):
+                out.append(r)
+        return out
+
+    def _returns(self, rid: str) -> pd.DataFrame | None:
+        p = self.root / "returns" / f"{rid}.parquet"
+        try:
+            return pd.read_parquet(p) if p.exists() else None
+        except Exception:
+            return None
+
+    def _curves(self, rid: str) -> dict:
+        try:
+            return json.loads((self.root / "curves" / f"{rid}.json").read_text())
+        except (OSError, ValueError):
+            return {k: [] for k in CURVES}
+
+    def board(self) -> dict:
+        runs = self._runs()
+        latest: dict[tuple[str, str], dict] = {}
+        for r in runs:
+            latest[(r["model"], r["symbol"])] = r
+
+        rows, frames = [], {}
+        trials = {s: self.ledger.trials(s) for s in sorted({s for _, s in latest})}
+        for (model, sym), r in latest.items():
+            t = trials[sym]
+            f = self._returns(r["id"])
+            row = {**r, **self._curves(r["id"]), "dsr_at_run": r.get("dsr"),
+                   "trials_at_run": r.get("trials"), "verdict_at_run": r.get("verdict"),
+                   "dsr": None, "expected_max_sharpe": None, "passes": False,
+                   "trials": {"n": t.n_trials, "source": t.source,
+                              "spread_used": t.sharpe_std or 1.0},
+                   "verdict": "no saved returns to deflate"}
+            p = r.get("p_timing")
+            if f is not None and len(f) >= 20 and p is not None:
+                frames[(model, sym)] = f
+                v = Validation(
+                    permutation=PermutationResult(r.get("timing_sharpe") or 0.0, np.empty(0),
+                                                  float(p), r.get("n_permutations", 1000), 20),
+                    deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials,
+                                              trial_sharpe_std=t.sharpe_std),
+                    trials=t)
+                row.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
+                           passes=v.passes, verdict=v.verdict())
+            rows.append(clean(row))
+        rows.sort(key=lambda r: (r["dsr"] is None, -(r["dsr"] or 0.0)))
+
+        symbols = {}
+        for sym, t in trials.items():
+            mine = [r for r in rows if r["symbol"] == sym]
+            srs = [r["test_sharpe"] for r in mine if r.get("test_sharpe") is not None]
+            fs = [frames[(r["model"], sym)] for r in mine if (r["model"], sym) in frames]
+            n_eff, rho = sb.effective_trials([f["ret"] for f in fs]) if fs else (None, None)
+            best, best_note = None, None
+            if fs:
+                try:
+                    best = sb.best_of_n_permutation([f["pos"] for f in fs], [f["bar"] for f in fs],
+                                                    n_permutations=500, seed=0)
+                except ValueError as exc:
+                    best_note = str(exc)
+            symbols[sym] = {
+                "trials": {"n": t.n_trials, "source": t.source},
+                "measured_spread": float(np.std(srs, ddof=1)) if len(srs) > 1 else None,
+                "spread_used": t.sharpe_std or 1.0,
+                "n_eff": n_eff, "mean_corr": rho, "models": len(mine),
+                "best_of_n": best, "best_of_n_note": best_note,
+            }
+
+        models: dict[str, dict] = {}
+        for r in runs:
+            ts = pd.Timestamp(r["ts"])
+            g = models.setdefault(r["model"], {"first": ts, "last": ts, "params": 0})
+            g["first"], g["last"] = min(g["first"], ts), max(g["last"], ts)
+            g["params"] = r.get("params", g["params"])
+        gauges = {
+            "backtests": _gauge(len(runs), 30, 70),
+            "models": {k: {"params": _gauge(g["params"], 10, 20),
+                           "hours": _gauge((g["last"] - g["first"]).total_seconds() / 3600, 8, 16)}
+                       for k, g in sorted(models.items())},
+        }
+        return clean({"rows": rows, "symbols": symbols, "gauges": gauges})

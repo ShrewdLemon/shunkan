@@ -1,0 +1,6 @@
+# hypothesis: A sharp two-day dip (RSI(2) below 10) inside an uptrend bounces within days, so buying it earns more per unit of risk than buy-and-hold
+# hypothesis written 25-Nov-2026, after the first real-data run
+# RSI(2) pullback inside an uptrend
+up = close > sma(close, 200)
+long_when(rsi(close, 2) < 10 and up)
+exit_when(close > sma(close, 5))

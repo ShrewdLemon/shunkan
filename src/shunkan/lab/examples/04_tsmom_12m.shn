@@ -1,0 +1,5 @@
+# hypothesis: An index up over the past 12 months tends to keep rising, so holding it only then earns more per unit of risk than buy-and-hold
+# hypothesis written 25-Nov-2026, after the first real-data run
+# 12-month time-series momentum
+long_when(change(close, 252) > 0)
+exit_when(change(close, 252) < 0)

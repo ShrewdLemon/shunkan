@@ -1,0 +1,5 @@
+# hypothesis: Buying a 55-day high and selling a 20-day low rides trends that earn more per unit of risk than buy-and-hold
+# hypothesis written 25-Nov-2026, after the first real-data run
+# Donchian breakout: buy a 55-day high, sell a 20-day low
+long_when(close > shift(highest(high, 55), 1))
+exit_when(close < shift(lowest(low, 20), 1))
