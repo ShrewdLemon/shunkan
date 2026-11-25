@@ -1450,7 +1450,7 @@ async function runShnScript() {
         const s = _chartObj.addSeries(LWC.LineSeries, {
           color: p.color, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false,
         });
-        s.setData(p.points.map((x) => ({ time: x.time, value: x.value })));
+        s.setData(linePts(p.points));
         _shnSeries.push(s);
       }
       if (d.markers && _mainSeries && typeof LWC.createSeriesMarkers === "function") {
@@ -2700,6 +2700,11 @@ function trialsInsight(r, sym) {
              : "each one is another look at the same history; VALIDATE deflates the Sharpe by all of them" };
 }
 
+// Chart lines arrive as columns {time: [...], value: [...]}; the chart takes points.
+function linePts(c) {
+  return c.time.map((t, i) => ({ time: t, value: c.value[i] }));
+}
+
 function metricsStrip(pairs) {
   return `<div class="kv-strip">${pairs.map(([k, v, c]) =>
     `<div class="kv"><div class="k">${k}</div><div class="v ${c || ""}">${v}</div></div>`).join("")}</div>`;
@@ -2727,8 +2732,8 @@ function drawBacktest(body, r) {
       trialsInsight(r, $("#bt-sym").value.toUpperCase()),
     ])}`;
   const chart = mkChart($("#bt-chart"));
-  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
-  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(r.bench_equity);
+  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
+  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(linePts(r.bench_equity));
   chart.timeScale().fitContent();
 }
 
@@ -2758,9 +2763,9 @@ function drawWalkforward(body, r) {
       { what: `Parameters ${r.param_stability >= 0.75 ? "stable" : "unstable"} across windows (${(r.param_stability * 100).toFixed(0)}%)`,
         why: "if each era picks different parameters, there is no single tradable configuration" },
     ])}`;
-  if (r.equity.length) {
+  if (r.equity.time.length) {
     const chart = mkChart($("#wf-chart"));
-    chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
+    chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
     chart.timeScale().fitContent();
   }
 }
@@ -2790,7 +2795,7 @@ function drawMonteCarlo(body, r) {
   [["p95", "rgba(46,189,133,0.6)", 1], ["p50", "#f0a826", 2],
    ["p5", "rgba(241,86,75,0.6)", 1], ["actual", "rgba(88,166,255,0.8)", 1]]
     .forEach(([key, color, width]) => {
-      chart.addSeries(LWC.LineSeries, { color, lineWidth: width }).setData(r.bands[key]);
+      chart.addSeries(LWC.LineSeries, { color, lineWidth: width }).setData(linePts(r.bands[key]));
     });
   chart.timeScale().fitContent();
 }
@@ -3025,8 +3030,8 @@ function drawBuilderResult(body, r) {
       trialsInsight(r, r.symbol),
     ])}`;
   const chart = mkChart($("#bld-chart"));
-  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
-  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(r.bench_equity);
+  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
+  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(linePts(r.bench_equity));
   chart.timeScale().fitContent();
 }
 

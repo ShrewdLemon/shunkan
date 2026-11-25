@@ -47,8 +47,14 @@ from shunkan.provenance import prov
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+class _Column(list):
+    """A list that is already JSON-safe (numbers and None): _clean passes it whole."""
+
+
 def _clean(obj):
     """JSON-safe: numpy scalars -> python, NaN/inf -> None, arrays -> lists."""
+    if isinstance(obj, _Column):
+        return obj
     if isinstance(obj, dict):
         return {k: _clean(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -1744,6 +1750,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                     for w in wf.windows
                 ],
                 "oos_return": wf.oos_return, "oos_sharpe": wf.oos_sharpe,
+                "is_sharpe_mean": wf.is_sharpe_mean,
                 "oos_max_dd": wf.oos_max_dd, "efficiency": wf.efficiency,
                 "param_stability": wf.param_stability, "verdict": wf.verdict,
                 "equity": _series(wf.oos_equity / wf.oos_equity.iloc[0])
@@ -4497,15 +4504,31 @@ def _exit_breakdown(trades) -> dict:
     return out
 
 
-def _series(series) -> list[dict]:
-    ts = [int(t.timestamp()) for t in series.index]
-    vals = series.tolist()
-    return [{"time": ts[i], "value": _clean(float(vals[i]))} for i in range(len(ts))]
+def _epoch_seconds(index) -> _Column:
+    """int(Timestamp.timestamp()) of every stamp (naive stamps read as UTC),
+    without building a Timestamp per bar."""
+    ns = pd.DatetimeIndex(index).as_unit("ns").asi8
+    sec = ns // 1_000_000_000
+    return _Column(np.where((ns < 0) & (ns % 1_000_000_000 != 0), sec + 1, sec).tolist())
 
 
-def _band(index, values) -> list[dict]:
-    ts = [int(t.timestamp()) for t in index]
-    return [{"time": ts[i], "value": _clean(float(values[i]))} for i in range(len(values))]
+def _line(index, values) -> dict:
+    """A chart line as columns, {"time": [...], "value": [...]}, NaN and inf
+    as None. One dict per point made a 450k-bar curve 900k Python objects to
+    build and encode; the front end zips the columns back (app.js linePts)."""
+    v = np.asarray(values, dtype=np.float64)
+    vals = v.tolist()
+    for i in np.flatnonzero(~np.isfinite(v)):
+        vals[i] = None
+    return {"time": _epoch_seconds(index), "value": _Column(vals)}
+
+
+def _series(series) -> dict:
+    return _line(series.index, series.to_numpy(dtype=np.float64))
+
+
+def _band(index, values) -> dict:
+    return _line(index, values)
 
 
 class TickHub:

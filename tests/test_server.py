@@ -90,18 +90,20 @@ def test_backtest_modes(client):
     base = {"symbol": "NIFTY", "strategy": "sma_cross", "period": "5y"}
     bt = client.post("/api/backtest", json=base).json()
     assert bt["mode"] == "backtest"
-    assert len(bt["equity"]) > 100
+    assert len(bt["equity"]["time"]) == len(bt["equity"]["value"]) > 100
     assert "sharpe" in bt["metrics"]
 
     wf = client.post("/api/backtest", json={**base, "period": "10y", "mode": "walkforward"}).json()
     assert wf["mode"] == "walkforward"
     assert len(wf["windows"]) >= 3
     assert "verdict" in wf
+    assert wf["is_sharpe_mean"] == pytest.approx(sum(w["is_sharpe"] for w in wf["windows"])
+                                                 / len(wf["windows"]))
 
     mc = client.post("/api/backtest", json={**base, "mode": "montecarlo"}).json()
     assert mc["mode"] == "montecarlo"
     assert 0 <= mc["prob_loss"] <= 1
-    assert len(mc["bands"]["p50"]) > 100
+    assert len(mc["bands"]["p50"]["time"]) > 100
 
 
 def test_chart_catalog(client):
@@ -162,7 +164,7 @@ def test_builder_backtest_runs(client):
     }
     r = client.post("/api/backtest/build", json=body).json()
     assert r["mode"] == "builder"
-    assert len(r["equity"]) > 100
+    assert len(r["equity"]["time"]) > 100
     assert "sharpe" in r["metrics"]
     assert isinstance(r["trades"], list)
     assert r["offline"] is True and "Synthetic" in r["data_note"]
@@ -639,3 +641,82 @@ def test_oi_eod_passes_the_expiry_and_cleans_nan(client, monkeypatch):
     assert r.status_code == 200
     assert seen == {"symbol": "nifty", "expiry": "2026-11-17"}
     assert r.json() == {"symbol": "NIFTY", "by_strike": {"pcr": None, "rows": []}}
+
+
+def _old_points(series):
+    """Line series as the API wrote them before Task B: one dict per point."""
+    import math
+
+    ts = [int(t.timestamp()) for t in series.index]
+    vals = series.tolist()
+    return [{"time": ts[i], "value": None if math.isnan(float(vals[i])) or math.isinf(float(vals[i]))
+             else float(vals[i])} for i in range(len(ts))]
+
+
+def test_line_series_are_columns_holding_the_old_points():
+    import json
+
+    import numpy as np
+    import pandas as pd
+
+    from shunkan.server import api
+
+    rng = np.random.default_rng(0)
+    for idx in (pd.bdate_range("1995-01-02", periods=4700),
+                pd.date_range("2022-01-03 09:15", periods=5000, freq="min").as_unit("us"),
+                pd.date_range("2024-03-01", periods=300, freq="h", tz="Asia/Kolkata"),
+                pd.DatetimeIndex([pd.Timestamp("1965-06-30 12:00:00")])):
+        v = rng.normal(1.0, 0.1, len(idx))
+        v[::97] = np.nan
+        v[1::211] = np.inf
+        s = pd.Series(v, index=idx)
+        cols = json.loads(json.dumps(api._clean(api._series(s))))
+        assert set(cols) == {"time", "value"}
+        assert [{"time": t, "value": x} for t, x in zip(cols["time"], cols["value"])] == _old_points(s)
+        band = json.loads(json.dumps(api._clean(api._band(idx, v))))
+        assert band == cols
+    empty = api._series(pd.Series([], dtype=float, index=pd.DatetimeIndex([])))
+    assert api._clean(empty) == {"time": [], "value": []}
+
+
+def test_chart_views_draw_the_points_the_api_sends(client, tmp_path):
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    base = {"symbol": "NIFTY", "strategy": "sma_cross", "period": "5y"}
+    fx = {"backtest": client.post("/api/backtest", json=base).json(),
+          "walkforward": client.post("/api/backtest", json={**base, "period": "10y",
+                                                            "mode": "walkforward"}).json(),
+          "montecarlo": client.post("/api/backtest", json={**base, "mode": "montecarlo"}).json(),
+          "builder": client.post("/api/backtest/build", json={
+              "symbol": "NIFTY", "interval": "1d", "period": "5y",
+              "spec": {"direction": "long",
+                       "long_entry": [{"left": {"indicator": "RSI", "period": 14}, "op": "<",
+                                       "value": 35}],
+                       "long_exit": [{"left": {"indicator": "RSI", "period": 14}, "op": ">",
+                                      "value": 65}]}}).json(),
+          "script": client.post("/api/script/run", json={
+              "symbol": "NIFTY", "period": "2y", "interval": "1d",
+              "code": "f = sma(close, 10)\nplot(f)\nplot(sma(close, 40), color='blue')\n"
+                      "long_when(f > sma(close, 40))\nexit_when(f < sma(close, 40))"}).json()}
+
+    def pts(c):
+        return [{"time": t, "value": v} for t, v in zip(c["time"], c["value"])]
+
+    fx["expected"] = {
+        "backtest": [pts(fx["backtest"]["equity"]), pts(fx["backtest"]["bench_equity"])],
+        "walkforward": [pts(fx["walkforward"]["equity"])],
+        "montecarlo": [pts(fx["montecarlo"]["bands"][k]) for k in ("p95", "p50", "p5", "actual")],
+        "builder": [pts(fx["builder"]["equity"]), pts(fx["builder"]["bench_equity"])],
+        "script": [pts(p["points"]) for p in fx["script"]["plots"]],
+    }
+    assert all(len(x) > 100 for v in fx["expected"].values() for x in v)
+    path = tmp_path / "charts.json"
+    path.write_text(json.dumps(fx))
+    js = Path(__file__).parent / "chart_cols_test.js"
+    out = subprocess.run(["node", str(js), str(path)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr
