@@ -35,6 +35,7 @@ from shunkan.store import HistoryArchive
 CFG = BacktestConfig(allow_short=False)
 INDEX = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}
 NAME = re.compile(r"[a-z0-9_]{1,40}")
+RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
 SYMBOL = re.compile(r"[A-Z0-9^&._-]{1,30}")
 STALE_DAYS = 5
 COLS = ["open", "high", "low", "close", "volume"]
@@ -47,6 +48,10 @@ class UnknownModel(ValueError):
 
 
 class NoHypothesis(ValueError):
+    pass
+
+
+class UnknownRun(ValueError):
     pass
 
 
@@ -71,7 +76,9 @@ def _gauge(v, lo, hi) -> dict:
 
 
 def _weekly(equity: pd.Series) -> list:
-    e = (equity / equity.iloc[0]).resample("W").last().dropna()
+    """Last bar of each week, dated by that bar, so no point sits past the data."""
+    e = (equity / equity.iloc[0]).dropna()
+    e = e.groupby(e.index.to_period("W")).tail(1)
     return [[str(d.date()), round(float(v), 4)] for d, v in e.items()]
 
 
@@ -289,7 +296,18 @@ class Lab:
         except (OSError, ValueError):
             return {k: [] for k in CURVES}
 
-    def board(self) -> dict:
+    def curves(self, rid: str) -> dict:
+        """One run's weekly equity and hold curves, so the board can leave them out."""
+        if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+            raise UnknownRun(f"no run with id {rid!r}")
+        r = next((r for r in self._runs() if r["id"] == rid), None)
+        p = self.root / "curves" / f"{rid}.json"
+        if r is None or not p.exists():
+            raise UnknownRun(f"no run with id {rid!r}")
+        keep = ("id", "model", "symbol", "split", "data")
+        return clean({**{k: r.get(k) for k in keep}, **self._curves(rid)})
+
+    def board(self, curves: bool = False) -> dict:
         runs = self._runs()
         latest: dict[tuple[str, str], dict] = {}
         for r in runs:
@@ -300,7 +318,7 @@ class Lab:
         for (model, sym), r in latest.items():
             t = trials[sym]
             f = self._returns(r["id"])
-            row = {**r, **self._curves(r["id"]), "dsr_at_run": r.get("dsr"),
+            row = {**r, **(self._curves(r["id"]) if curves else {}), "dsr_at_run": r.get("dsr"),
                    "trials_at_run": r.get("trials"), "verdict_at_run": r.get("verdict"),
                    "dsr": None, "expected_max_sharpe": None, "passes": False,
                    "trials": {"n": t.n_trials, "source": t.source,

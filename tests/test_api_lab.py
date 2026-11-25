@@ -1,4 +1,8 @@
+import json
+import shutil
+import subprocess
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -165,3 +169,39 @@ def test_online_uses_app_dir_ledger_and_store(monkeypatch, tmp_path):
     calls = feed.calls
     c.post("/api/lab/run", json={"model": "05_golden_cross"})
     assert feed.calls == calls
+
+
+def test_board_leaves_curves_out_and_serves_them_per_run(client):
+    r = client.post("/api/lab/run", json={"model": "05_golden_cross"}).json()
+    assert all("equity" not in x for x in r["runs"] + r["board"]["rows"])
+    rows = client.get("/api/lab/board").json()["board"]["rows"]
+    assert rows and all("equity" not in x and "hold_equity" not in x for x in rows)
+    full = client.get("/api/lab/board", params={"curves": "true"}).json()["board"]["rows"]
+    assert all(x["equity"] and x["hold_equity"] for x in full)
+    rid = rows[0]["id"]
+    c = client.get(f"/api/lab/curves/{rid}")
+    assert c.status_code == 200
+    body = c.json()
+    _gate(body)
+    assert body["id"] == rid and body["symbol"] == rows[0]["symbol"]
+    assert body["equity"] == next(x for x in full if x["id"] == rid)["equity"]
+    assert len(body["equity"]) > 100 and len(body["hold_equity"]) == len(body["equity"])
+    for bad in ("nope", "20991231T000000-0000abcd"):
+        assert client.get(f"/api/lab/curves/{bad}").status_code == 404
+
+
+def test_run_all_board_is_lean(client):
+    body = client.post("/api/lab/run_all").json()
+    assert len(body["board"]["rows"]) == 12
+    assert all("equity" not in x for x in body["board"]["rows"])
+    assert len(client.get("/api/lab/board").content) < 120_000
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_lab_view_renders_the_real_board(client, tmp_path):
+    body = client.post("/api/lab/run_all").json()
+    fixture = tmp_path / "board.json"
+    fixture.write_text(json.dumps(body))
+    js = Path(__file__).parent / "lab_render_test.js"
+    out = subprocess.run(["node", str(js), str(fixture)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr

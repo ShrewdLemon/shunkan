@@ -1967,13 +1967,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         )})
 
     def _lab_call(fn, *a, **k):
-        from shunkan.lab.lab import NoHypothesis, UnknownModel
+        from shunkan.lab.lab import NoHypothesis, UnknownModel, UnknownRun
 
         try:
             return fn(*a, **k)
         except NoHypothesis as exc:
             raise HTTPException(422, str(exc)) from exc
-        except UnknownModel as exc:
+        except (UnknownModel, UnknownRun) as exc:
             raise HTTPException(404, str(exc)) from exc
         except (ValueError, DataError) as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -1987,13 +1987,17 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         return _lab_out([], model=_lab_call(_lab().save, name, req.code))
 
     @app.post("/api/lab/run")
-    def lab_run(req: LabRunRequest):
+    def lab_run(req: LabRunRequest, curves: bool = False):
+        from shunkan.lab.lab import CURVES
+
         runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split)
-        board = _lab().board()
+        if not curves:
+            runs = [{k: v for k, v in r.items() if k not in CURVES} for r in runs]
+        board = _lab().board(curves=curves)
         return _lab_out(board["rows"], req.symbols, runs=runs, board=board)
 
     @app.post("/api/lab/run_all")
-    def lab_run_all():
+    def lab_run_all(curves: bool = False):
         lab = _lab()
         ran, skipped = [], []
         for m in _lab_call(lab.models):
@@ -2002,13 +2006,18 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 ran.append(m["name"])
             except HTTPException as exc:
                 skipped.append({"model": m["name"], "error": exc.detail})
-        board = lab.board()
+        board = lab.board(curves=curves)
         return _lab_out(board["rows"], ran=ran, skipped=skipped, board=board)
 
     @app.get("/api/lab/board")
-    def lab_board():
-        board = _lab().board()
+    def lab_board(curves: bool = False):
+        board = _lab().board(curves=curves)
         return _lab_out(board["rows"], board=board)
+
+    @app.get("/api/lab/curves/{run_id}")
+    def lab_curves(run_id: str):
+        c = _lab_call(_lab().curves, run_id)
+        return _lab_out([c], (c["symbol"],), **c)
 
     # -- quant lab 3d ------------------------------------------------------------
 

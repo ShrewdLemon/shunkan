@@ -188,7 +188,10 @@ def test_board_after_real_runs(tmp_path):
     for name in ("01_trend_calm", "02_donchian", "04_tsmom_12m"):
         lab.run(name)
     lab.run("02_donchian")
-    b = lab.board()
+    lean = lab.board()
+    assert all("equity" not in r and "hold_equity" not in r for r in lean["rows"])
+    b = lab.board(curves=True)
+    assert [r["id"] for r in b["rows"]] == [r["id"] for r in lean["rows"]]
     json.dumps(b, allow_nan=False)
     assert len(b["rows"]) == 6
     dsrs = [r["dsr"] for r in b["rows"]]
@@ -300,3 +303,21 @@ def test_offline_never_overwrites_a_stale_store(tmp_path):
 def test_bad_symbol(tmp_path):
     with pytest.raises(ValueError):
         _lab(tmp_path).history("../x")
+
+
+def test_curves_for_one_run(tmp_path):
+    from shunkan.lab.lab import UnknownRun
+
+    lab = _lab(tmp_path)
+    lab.save("m", MODEL)
+    run = lab.run("m", symbols=("NIFTY",))[0]
+    c = lab.curves(run["id"])
+    assert c["id"] == run["id"] and c["symbol"] == "NIFTY" and c["model"] == "m"
+    assert c["equity"] == run["equity"] and c["hold_equity"] == run["hold_equity"]
+    assert c["equity"][0][1] == 1.0 and c["data"]["synthetic"] is True
+    assert c["equity"][-1][0] == run["data"]["last"] == c["hold_equity"][-1][0]
+    dates = [d for d, _ in c["equity"]]
+    assert dates == sorted(set(dates))
+    for bad in ("../runs", "20261125T121354-zzzzzzzz", "20991231T000000-0000abcd", None):
+        with pytest.raises(UnknownRun):
+            lab.curves(bad)
