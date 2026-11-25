@@ -741,9 +741,12 @@ class Many:
         self.frames, self.calls = frames, []
 
     def history(self, symbol, period="1y", interval="1d"):
+        from shunkan.data.provider import NoData
         from shunkan.markets import normalize_symbol
 
         self.calls.append(symbol)
+        if normalize_symbol(symbol) not in self.frames:
+            raise NoData(f"No data returned for {symbol!r}")
         return self.frames[normalize_symbol(symbol)]
 
 
@@ -825,8 +828,9 @@ def test_us_symbols_never_try_an_indian_listing(tmp_path, monkeypatch):
     r = lab.run("m", ("US:AAPL",))[0]
     assert feed.calls == ["US:AAPL"] and r["symbol"] == "US:AAPL" and r["currency"] == "USD"
     assert (tmp_path / "store" / "history" / "US_AAPL.parquet").exists()
-    with pytest.raises(ValueError, match="US:AAPL"):
-        lab.run("m", ("AAPL",))
+    bare = lab.run("m", ("AAPL",))[0]
+    assert (bare["symbol"], bare["instrument"]) == ("US:AAPL", "US:AAPL")
+    assert feed.calls == ["US:AAPL", "NSE:AAPL"]
     monkeypatch.setattr(markets, "home_market", lambda: "US")
     again = lab.run("m", ("AAPL",))[0]
     assert again["symbol"] == "AAPL" and again["instrument"] == "US:AAPL"
@@ -886,3 +890,31 @@ def test_defaults_come_from_the_home_market(tmp_path, monkeypatch):
     lab.save("m", MODEL)
     monkeypatch.setattr(markets, "home_market", lambda: "US")
     assert [r["symbol"] for r in lab.run("m")] == ["^GSPC", "^IXIC"]
+
+
+def test_bare_symbol_runs_on_the_first_market_that_lists_it(tmp_path):
+    feed = Many({"AAPL": _bars(date.today(), 1800, seed=21), "INFY": _bars(date.today(), 1800, seed=22),
+                 "INFY.NS": _bars(date.today(), 1800, seed=23)})
+    lab = _lab(tmp_path, provider=feed)
+    lab.save("m", MODEL)
+    r = lab.run("m", ("AAPL",))[0]
+    assert (r["symbol"], r["instrument"], r["market"], r["currency"]) == (
+        "US:AAPL", "US:AAPL", "US", "USD")
+    assert "NSE" in r["resolved"] and "US" in r["resolved"]
+    assert feed.calls == ["NSE:AAPL", "US:AAPL"]
+    lab.run("m", ("AAPL",))
+    assert lab.instrument("aapl").id == "US:AAPL" and feed.calls == ["NSE:AAPL", "US:AAPL"]
+    infy = lab.run("m", ("INFY",))[0]
+    assert infy["instrument"] == "NSE:INFY" and infy["currency"] == "INR"
+    assert lab.instrument("US:INFY").id == "US:INFY" and lab.instrument("US:INFY").note is None
+    assert feed.calls[2:] == ["NSE:INFY"]
+
+
+def test_bare_symbol_listed_in_the_store_needs_no_provider(tmp_path):
+    lab = _lab(tmp_path, provider=NoFeed())
+    _stored(lab, "NSE_ZZQX", _bars(date.today(), 400, seed=24), "2026-11-20T00:00:00+00:00")
+    i = lab.instrument("ZZQX")
+    assert i.id == "NSE:ZZQX" and "NSE" in i.note
+    off = _lab(tmp_path / "off")
+    j = off.instrument("ZZQX")
+    assert j.id == "NSE:ZZQX" and "no market lists" in j.note

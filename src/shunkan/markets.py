@@ -13,7 +13,7 @@ India-first, so old bare keys and files are read as Indian.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -151,6 +151,8 @@ MARKETS: dict[str, Market] = {m.code: m for m in (
 )}
 HOME_MARKETS = tuple(k for k in MARKETS if k not in ("NFO", "BFO", "GLOBAL"))
 DEFAULT_HOME = "NSE"
+# Where a bare symbol the home market does not list is looked for next, in order.
+FALLBACK = ("US", "NSE", "CRYPTO", "FX", "FUT")
 CRYPTO_QUOTES = {"USD", "USDT", "USDC", "EUR", "GBP", "INR", "JPY", "AUD", "CAD", "BTC", "ETH"}
 
 # id, Yahoo ticker, names that mean it from any home market, kind, peer, tradable
@@ -210,6 +212,7 @@ class Instrument:
     peer: str | None
     tradable: str | None
     kind: str
+    note: str | None = field(default=None, compare=False)
 
     def label(self, home: str | None = None) -> str:
         """The shortest spelling that reads back as this instrument from `home`."""
@@ -224,7 +227,8 @@ class Instrument:
                 "market_name": MARKETS[self.market].name, "code": self.code, "yahoo": self.yahoo,
                 "currency": self.currency, "periods_per_year": self.periods_per_year,
                 "peer": self.peer, "peer_label": label(self.peer, home) if self.peer else None,
-                "tradable": self.tradable, "kind": self.kind, "aliases": list(self.aliases)}
+                "tradable": self.tradable, "kind": self.kind, "aliases": list(self.aliases),
+                "resolved": self.note}
 
 
 def _settings_path():
@@ -302,11 +306,22 @@ def _qualify(market: str, code: str) -> str:
     return f"{market}:{code}"
 
 
-def _parse(symbol: str, home: str) -> str:
-    """The id a spelling names from `home`, without building the instrument."""
+def _clean(symbol: str) -> str:
     s = " ".join(str(symbol).strip().upper().split())
     if not s or s == ":":
         raise ValueError("empty symbol")
+    return s
+
+
+def _parse(symbol: str, home: str) -> str:
+    """The id a spelling names from `home`, without building the instrument."""
+    s = _clean(symbol)
+    return _marked(s, home) or _qualify(home if home in HOME_MARKETS else DEFAULT_HOME, s)
+
+
+def _marked(s: str, home: str) -> str | None:
+    """The id a spelling names by its own syntax or a known name; None for a
+    bare ticker, which only the home market's setting places."""
     if ":" in s:
         market, code = s.split(":", 1)
         if market not in MARKETS:
@@ -331,7 +346,33 @@ def _parse(symbol: str, home: str) -> str:
         return f"CRYPTO:{s}" if s.rsplit("-", 1)[1] in CRYPTO_QUOTES else f"US:{s}"
     if "." in s:
         return f"GLOBAL:{s}"
-    return _qualify(home if home in HOME_MARKETS else DEFAULT_HOME, s)
+    return None
+
+
+def _could_be(market: str, code: str) -> bool:
+    """Whether a bare code has the shape of a Yahoo ticker in a non-listing
+    market: BTC as BTC-USD, EURUSD as EURUSD=X, GC as GC=F."""
+    if market == "CRYPTO":
+        return code.isalnum() and 2 <= len(code) <= 10
+    if market == "FX":
+        return code.isalpha() and len(code) in (3, 6)
+    if market == "FUT":
+        return code.isalpha() and len(code) <= 3
+    return MARKETS[market].suffix is not None
+
+
+def candidates(symbol: str, home: str | None = None) -> tuple[str, ...]:
+    """The ids a typed symbol may name, in the order they are tried: one for
+    a qualified, marked or known symbol; for a bare ticker the home market
+    first, then FALLBACK where the ticker fits the market's syntax."""
+    home = _home(home)
+    s = _clean(symbol)
+    one = _marked(s, home)
+    if one:
+        return (one,)
+    home = home if home in HOME_MARKETS else DEFAULT_HOME
+    order = (home, *(m for m in FALLBACK if m != home and _could_be(m, s)))
+    return tuple(dict.fromkeys(_qualify(m, s) for m in order))
 
 
 @lru_cache(maxsize=4096)
@@ -378,11 +419,42 @@ def _legacy(spelling: str) -> str | None:
         return None
 
 
-def resolve(symbol: str, home: str | None = None) -> Instrument:
+def resolve(symbol: str, home: str | None = None, listed=None) -> Instrument:
     """The instrument a typed symbol names: qualified (`US:INFY`), marked
     (`^GSPC`, `GC=F`, `RELIANCE.NS`), a known name (`NIFTY`), or bare, which
-    belongs to the home market."""
-    return _build(_parse(symbol, _home(home)))
+    belongs to the home market.
+
+    With `listed(id) -> True | False | None` (the store or a provider asked
+    whether a market lists the instrument), a bare ticker the home market
+    does not list goes to the first market in FALLBACK that does: a bare AAPL
+    on the India home is US:AAPL. A name both list (INFY) stays at home. A
+    check that fails (None) stops the search at home rather than guess.
+    `note` says which market was chosen and why; it is None when nothing
+    was looked up."""
+    home = _home(home)
+    ids = candidates(symbol, home)
+    first = _build(ids[0])
+    if listed is None or len(ids) == 1:
+        return first
+    s, at = _clean(symbol), ids[0].split(":", 1)[0]
+    for iid in ids:
+        ok = listed(iid)
+        m = iid.split(":", 1)[0]
+        if ok is None:
+            return replace(first, note=f"{s}: could not check whether {m} lists it; read on the "
+                                       f"home market, {at} ({first.id})")
+        if ok and iid == ids[0]:
+            alt = next(x for x in FALLBACK if x != at)
+            return replace(first, note=f"{s}: listed on the home market, {at} ({iid}); name "
+                                       f"another market as {alt}:{s}")
+        if ok:
+            skipped = [x.split(":", 1)[0] for x in ids[:ids.index(iid)]]
+            verb = "does" if len(skipped) == 1 else "do"
+            return replace(_build(iid), note=f"{s}: {', '.join(skipped)} {verb} not list it; {m} "
+                                             f"does, so it reads as {iid}")
+    tried = ", ".join(x.split(":", 1)[0] for x in ids)
+    return replace(first, note=f"{s}: no market lists it (checked {tried}); read on the home "
+                               f"market, {at} ({first.id})")
 
 
 def label(iid: str, home: str | None = None) -> str:

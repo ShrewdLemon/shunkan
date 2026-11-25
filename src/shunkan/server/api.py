@@ -1965,11 +1965,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             tag = {"synthetic": any(r.get("data", {}).get("synthetic") for r in rows),
                    "data_note": "; ".join(f"{s} {n}" for s, n in notes.items())
                    or "No Lab runs yet. Runs read the local daily store first."}
-        from shunkan.markets import resolve
-
         def shown(s):
             try:
-                return resolve(s).label()
+                return _lab().instrument(s).label()
             except ValueError:
                 return str(s).upper()
 

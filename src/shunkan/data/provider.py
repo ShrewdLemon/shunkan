@@ -33,6 +33,10 @@ class DataError(RuntimeError):
     """Raised when market data cannot be fetched."""
 
 
+class NoData(DataError):
+    """The source answered and has no rows for the symbol: it does not list it."""
+
+
 class Unpublished(DataError):
     """Not out yet: a 404, or the endpoint still serves an older session."""
 
@@ -103,7 +107,7 @@ class YFinanceProvider:
             except Exception:
                 df = None
         if df is None or df.empty:
-            raise DataError(f"No data returned for '{raw}' (period={period}, interval={interval})")
+            raise NoData(f"No data returned for '{raw}' (period={period}, interval={interval})")
 
         df = df.rename(columns={c: c.lower() for c in df.columns})
         df = df[[c for c in OHLCV_COLUMNS if c in df.columns]]

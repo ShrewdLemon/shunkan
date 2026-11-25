@@ -329,3 +329,10 @@ def test_instrument_split_and_home_market_endpoints(client, monkeypatch, tmp_pat
     assert us["home"] == "US" and us["defaults"] == ["^GSPC", "^IXIC"]
     runs = client.post("/api/lab/run", json={"model": "05_golden_cross"}).json()["runs"]
     assert [x["symbol"] for x in runs] == ["^GSPC", "^IXIC"]
+
+
+def test_instrument_endpoint_says_how_a_bare_symbol_was_read(client):
+    i = client.get("/api/lab/instrument/ZZQX").json()
+    assert i["id"] == "NSE:ZZQX" and i["market"] == "NSE" and "no market lists" in i["resolved"]
+    q = client.get("/api/lab/instrument/US:INFY").json()
+    assert q["id"] == "US:INFY" and q["resolved"] is None

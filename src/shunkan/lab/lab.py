@@ -45,7 +45,7 @@ from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
-from shunkan.data.provider import SyntheticProvider
+from shunkan.data.provider import NoData, SyntheticProvider
 from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
                              legacy_name, resolve)
 from shunkan.script import run_script
@@ -70,6 +70,7 @@ WF_IS_YEARS, WF_OOS_MONTHS, WF_DEFAULT = (2, 3, 4), (6, 12), (3, 12)
 JITTER_PCT, JITTER_N, JITTER_MIN = 0.10, 50, 10
 DSR_BAR = 0.95
 MIN_BUILD = 252
+UNLISTED_TTL = 900
 ROBUST = "robustness"
 SETTING_KEYS = ("name", "default", "lo", "hi", "step", "values", "int")
 
@@ -166,6 +167,8 @@ class Lab:
         self.provider, self.ledger, self.archive = provider, ledger, archive
         self.models_dir = self.root / "models"
         self.runs_path = self.root / "runs.jsonl"
+        self._listing: dict[str, tuple[bool, float]] = {}
+        self._probed: dict[str, pd.DataFrame] = {}
 
     def _now(self) -> pd.Timestamp:
         return pd.Timestamp.now(tz="UTC")
@@ -214,10 +217,38 @@ class Lab:
         return self._model(name, code)
 
     def instrument(self, symbol: str) -> Instrument:
+        """A bare ticker goes to the home market when it lists it, else to the
+        first market that does (markets.FALLBACK); `note` says which."""
         sym = str(symbol).strip().upper()
         if not SYMBOL.fullmatch(sym):
             raise ValueError(f"symbol {symbol!r} is not a ticker")
-        return resolve(sym)
+        return resolve(sym, listed=self._listed)
+
+    def _listed(self, iid: str) -> bool | None:
+        """Whether a market lists the instrument: a file in the store, else rows
+        from the provider (synthetic bars list everything, so they are never
+        asked). A yes is kept for the session and a no for UNLISTED_TTL
+        seconds; a failed check is no answer and is not kept. The rows a
+        check fetched are kept for the history read that follows it."""
+        hit, now = self._listing.get(iid), time.monotonic()
+        if hit and (hit[0] or now - hit[1] < UNLISTED_TTL):
+            return hit[0]
+        if self.archive.read(iid) is not None:
+            ok = True
+        elif isinstance(self.provider, SyntheticProvider):
+            ok = False
+        else:
+            try:
+                df = self.provider.history(iid, period="max", interval="1d")
+            except NoData:
+                df = None
+            except Exception:
+                return None
+            ok = df is not None and not df.empty
+            if ok:
+                self._probed[iid] = df
+        self._listing[iid] = (ok, now)
+        return ok
 
     def history(self, symbol: str) -> tuple[pd.DataFrame, str]:
         """Store first. The provider only fills a gap or a store gone stale, and
@@ -232,10 +263,11 @@ class Lab:
         synthetic = isinstance(self.provider, SyntheticProvider)
         if stored is not None and synthetic:
             return stored, self._note("store", stored, f"stale by {age} days; offline, not refreshed")
-        hint = "" if ":" in str(symbol) else (f"; a bare symbol is read on the home market as "
-                                              f"{inst.id}, name another market as US:{inst.code}")
+        hint = f"; {inst.note}" if inst.note else ""
         try:
-            df = self.provider.history(inst.id, period="max", interval="1d")
+            df = self._probed.pop(inst.id, None)
+            if df is None:
+                df = self.provider.history(inst.id, period="max", interval="1d")
         except Exception as exc:
             if stored is None:
                 raise ValueError(f"no history for {inst.id} ({inst.yahoo}): {exc}{hint}") from exc
@@ -369,7 +401,7 @@ class Lab:
         curves = {"equity": _weekly(full.equity), "hold_equity": _weekly(full_hold.equity)}
         self._store(record, frame, curves)
         offer = self.split_offer(px) if len(build) < MIN_BUILD else None
-        return clean({**_show(record), **curves, "split_offer": offer})
+        return clean({**_show(record), **curves, "split_offer": offer, "resolved": inst.note})
 
     def _store(self, record: dict, frame: pd.DataFrame, curves: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -692,7 +724,7 @@ class Lab:
         result = clean({
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
             "model": name, "symbol": sym, "market": inst.market, "currency": inst.currency,
-            "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
+            "resolved": inst.note, "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
             "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,
@@ -821,7 +853,7 @@ class Lab:
         if not isinstance(name, str) or not NAME.fullmatch(name) or not SYMBOL.fullmatch(sym):
             raise UnknownRun(f"no robustness run for {name!r} on {symbol!r}")
         try:
-            sym = resolve(sym).id
+            sym = self.instrument(sym).id
         except ValueError as exc:
             raise UnknownRun(f"no robustness run for {name!r} on {symbol!r}") from exc
         for r in reversed(self._robust_lines()):

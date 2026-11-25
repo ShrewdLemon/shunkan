@@ -124,3 +124,74 @@ def test_offline_bars_for_an_id_are_the_tickers_bars():
     p = SyntheticProvider()
     assert p.history("NSE:NIFTY").equals(p.history("^NSEI"))
     assert p.history("US:AAPL").equals(p.history("AAPL"))
+
+
+def _listing(listed, unknown=()):
+    calls = []
+
+    def listed_fn(iid):
+        calls.append(iid)
+        return None if iid in unknown else iid in listed
+    return listed_fn, calls
+
+
+FALLBACK = [
+    # typed, home, ids the markets list, chosen id, probed in order
+    ("AAPL", "NSE", {"US:AAPL"}, "US:AAPL", ["NSE:AAPL", "US:AAPL"]),
+    ("INFY", "NSE", {"NSE:INFY", "US:INFY"}, "NSE:INFY", ["NSE:INFY"]),
+    ("INFY", "US", {"NSE:INFY", "US:INFY"}, "US:INFY", ["US:INFY"]),
+    ("RELIANCE", "NSE", {"NSE:RELIANCE"}, "NSE:RELIANCE", ["NSE:RELIANCE"]),
+    ("RELIANCE", "US", {"NSE:RELIANCE"}, "NSE:RELIANCE", ["US:RELIANCE", "NSE:RELIANCE"]),
+    ("BTC", "NSE", {"CRYPTO:BTC-USD"}, "CRYPTO:BTC-USD",
+     ["NSE:BTC", "US:BTC", "CRYPTO:BTC-USD"]),
+    ("EURUSD", "NSE", {"FX:EURUSD"}, "FX:EURUSD",
+     ["NSE:EURUSD", "US:EURUSD", "CRYPTO:EURUSD-USD", "FX:EURUSD"]),
+    ("GC", "US", {"FUT:GC"}, "FUT:GC", ["US:GC", "NSE:GC", "CRYPTO:GC-USD", "FUT:GC"]),
+]
+
+
+@pytest.mark.parametrize("typed,home,listed,iid,probed", FALLBACK)
+def test_bare_symbol_falls_back_to_the_first_market_that_lists_it(typed, home, listed, iid,
+                                                                   probed):
+    fn, calls = _listing(listed)
+    i = resolve(typed, home=home, listed=fn)
+    assert i.id == iid and calls == probed
+    assert i.note and typed in i.note and i.market in i.note
+    assert i.to_dict(home)["resolved"] == i.note
+    if iid.split(":")[0] != home:
+        assert home in i.note and i.label(home) != typed
+    assert resolve(i.label(home), home=home).id == iid
+
+
+def test_marked_and_qualified_symbols_are_never_probed():
+    for typed, iid in [("US:INFY", "US:INFY"), ("BTC-USD", "CRYPTO:BTC-USD"), ("GC=F", "FUT:GC"),
+                       ("NIFTY", "NSE:NIFTY"), ("RELIANCE.NS", "NSE:RELIANCE"),
+                       ("^GSPC", "US:^GSPC")]:
+        fn, calls = _listing(set())
+        i = resolve(typed, home="NSE", listed=fn)
+        assert i.id == iid and calls == [] and i.note is None, typed
+
+
+def test_unlisted_or_unchecked_bare_symbols_stay_on_the_home_market():
+    fn, calls = _listing(set())
+    i = resolve("ZZQX", home="NSE", listed=fn)
+    assert i.id == "NSE:ZZQX" and calls == ["NSE:ZZQX", "US:ZZQX", "CRYPTO:ZZQX-USD"]
+    assert "no market lists" in i.note and "NSE" in i.note
+    fn, calls = _listing({"US:AAPL"}, unknown={"NSE:AAPL"})
+    i = resolve("AAPL", home="NSE", listed=fn)
+    assert i.id == "NSE:AAPL" and calls == ["NSE:AAPL"] and "could not check" in i.note
+    assert resolve("AAPL", home="NSE").id == "NSE:AAPL" and resolve("AAPL").note is None
+
+
+def test_fallback_order_is_fixed():
+    assert mk.candidates("AAPL", "NSE") == ("NSE:AAPL", "US:AAPL", "CRYPTO:AAPL-USD")
+    assert mk.candidates("GC", "NSE") == ("NSE:GC", "US:GC", "CRYPTO:GC-USD", "FUT:GC")
+    assert mk.candidates("EUR", "US") == ("US:EUR", "NSE:EUR", "CRYPTO:EUR-USD", "FX:USDEUR",
+                                          "FUT:EUR")
+    assert mk.candidates("US:INFY", "NSE") == ("US:INFY",)
+
+
+def test_home_note_names_another_market():
+    fn, _ = _listing({"US:AAPL", "NSE:INFY"})
+    assert "NSE:AAPL" in resolve("AAPL", home="US", listed=fn).note
+    assert "US:INFY" in resolve("INFY", home="NSE", listed=fn).note
