@@ -187,6 +187,23 @@ def deflated_sharpe(returns: pd.Series, n_trials: int,
     g3 = float(((r - r.mean()) ** 3).mean() / sd ** 3) if sd > 1e-12 else 0.0
     g4 = float(((r - r.mean()) ** 4).mean() / sd ** 4) if sd > 1e-12 else 3.0
 
+    expected_max, deflated = _dsr_from_moments(obs, n, g3, g4, n_trials,
+                                               trial_sharpe_std, periods)
+    return DeflatedSharpeResult(observed_sharpe=obs, expected_max_sharpe=expected_max,
+                                deflated=deflated, n_trials=max(int(n_trials), 1), n_obs=n,
+                                skew=g3, kurtosis=g4)
+
+
+def _dsr_from_moments(sr_annual: float, n_obs: int, skew: float, kurt: float,
+                      n_trials: int, trial_sharpe_std: float | None,
+                      periods: int = 252) -> tuple[float, float]:
+    """The deflation itself, from summary moments rather than a series.
+
+    Split out so the published worked example can be checked number for
+    number, and so a caller holding only a Sharpe, a length and two moments
+    can deflate without inventing a return series. Returns the annualised
+    expected maximum Sharpe of n_trials noise strategies and the DSR.
+    """
     # Expected maximum Sharpe from n_trials draws of a zero-skill strategy.
     # The maximum of n normal draws grows like sqrt(2 ln n); this is the
     # sharper form from the paper.
@@ -201,19 +218,15 @@ def deflated_sharpe(returns: pd.Series, n_trials: int,
 
     # Per-observation Sharpe for the test statistic; the annualisation factor
     # would otherwise inflate the numerator without touching its standard error.
-    sr_hat = obs / math.sqrt(periods)
+    sr_hat = sr_annual / math.sqrt(periods)
     sr_0 = expected_max / math.sqrt(periods)
-    denom = 1.0 - g3 * sr_hat + (g4 - 1.0) / 4.0 * sr_hat ** 2
+    denom = 1.0 - skew * sr_hat + (kurt - 1.0) / 4.0 * sr_hat ** 2
     if denom <= 0:
         # Fat tails can push this negative, at which point the statistic is not
         # defined and reporting a number would be inventing one.
-        deflated = float("nan")
-    else:
-        deflated = float(norm_cdf((sr_hat - sr_0) * math.sqrt(n - 1) / math.sqrt(denom)))
-
-    return DeflatedSharpeResult(observed_sharpe=obs, expected_max_sharpe=expected_max,
-                                deflated=deflated, n_trials=trials, n_obs=n,
-                                skew=g3, kurtosis=g4)
+        return expected_max, float("nan")
+    return expected_max, float(norm_cdf((sr_hat - sr_0) * math.sqrt(n_obs - 1)
+                                        / math.sqrt(denom)))
 
 
 def _norm_ppf(p: float) -> float:
