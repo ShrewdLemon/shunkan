@@ -141,8 +141,11 @@ def test_run_all_returns_board_and_skips(client):
     assert "hypothesis" in body["skipped"][0]["error"]
     rows = body["board"]["rows"]
     assert len(rows) == 12
-    dsr = [x["dsr"] for x in rows if x["dsr"] is not None]
+    dsr = [round(x["dsr"], 2) for x in rows if x["dsr"] is not None]
     assert dsr == sorted(dsr, reverse=True)
+    for a, b in zip(rows, rows[1:]):
+        if a["dsr"] is not None and b["dsr"] is not None and round(a["dsr"], 2) == round(b["dsr"], 2):
+            assert (a["test_sharpe"] or -9) >= (b["test_sharpe"] or -9)
     assert body["board"]["gauges"]["backtests"]["value"] == 12
 
 
@@ -265,3 +268,17 @@ def test_robustness_bad_requests(client):
     assert client.post("/api/lab/robustness", json={"model": "01_trend_calm"}).status_code == 422
     for path in ("nope/NIFTY", "01_trend_calm/NI%20FTY", "Bad/NIFTY"):
         assert client.get(f"/api/lab/robustness/{path}").status_code == 404, path
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_lab_robustness_view_renders_the_real_result(client, tmp_path):
+    full = client.post("/api/lab/robustness", json={"model": "01_trend_calm", "symbol": "NIFTY"})
+    bare = client.post("/api/lab/robustness", json={"model": "06_three_down", "symbol": "BANKNIFTY"})
+    assert full.status_code == bare.status_code == 200
+    fixture = tmp_path / "robust.json"
+    fixture.write_text(json.dumps({"full": full.json(), "bare": bare.json(),
+                                   "board": client.get("/api/lab/board").json(),
+                                   "models": client.get("/api/lab/models").json()}))
+    js = Path(__file__).parent / "lab_robust_render_test.js"
+    out = subprocess.run(["node", str(js), str(fixture)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr

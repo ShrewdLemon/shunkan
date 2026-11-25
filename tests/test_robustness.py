@@ -227,6 +227,20 @@ def test_pbo_planted_edge_on_every_block_is_low():
     assert out["prob_oos_loss"] < 0.05
 
 
+def test_pbo_verdict_bands_are_the_lab_rule():
+    rng = np.random.default_rng(2)
+    m = rng.normal(0.0, 0.01, (2000, 30))
+    m[:, 7] += 0.004
+    assert rb.pbo_cscv(_configs(m), s=16)["verdict"].startswith("unlikely to be overfit")
+    m = rng.normal(0.0, 0.01, (2000, 30))
+    m -= m.mean(axis=0)
+    assert rb.pbo_cscv(_configs(m), s=16)["verdict"].startswith("likely overfit")
+    assert rb.pbo_band(0.0) == rb.pbo_band(0.299) == "unlikely to be overfit"
+    assert rb.pbo_band(0.3) == rb.pbo_band(0.6) == "near a coin flip"
+    assert rb.pbo_band(0.601) == rb.pbo_band(1.0) == "likely overfit"
+    assert rb.PBO_PASS == 0.3
+
+
 def test_pbo_vectorised_matches_a_plain_loop():
     rng = np.random.default_rng(9)
     m = rng.normal(0.0002, 0.01, (600, 7))
@@ -347,6 +361,17 @@ def test_walk_forward_default_pair_windows_and_curve(wf, long_px):
         assert set(w["pick"]) == {"fast", "slow"}
 
 
+def test_walk_forward_default_carries_buy_and_hold_on_the_same_dates(wf, long_px):
+    d = wf["default"]
+    eq, hold = d["equity"], d["hold"]
+    assert isinstance(hold, pd.Series) and hold.index.equals(eq.index)
+    assert hold.iloc[0] == 1.0
+    close = long_px["close"]
+    assert hold.iloc[-1] == pytest.approx(close.loc[eq.index[-1]] / close.loc[eq.index[0]], rel=1e-12)
+    mid = eq.index[len(eq) // 2]
+    assert hold.loc[mid] == pytest.approx(close.loc[mid] / close.loc[eq.index[0]], rel=1e-12)
+
+
 def test_walk_forward_wfe_definition(wf):
     for r in wf["cluster"]:
         if r["is_ann_return"] > 0:
@@ -392,6 +417,17 @@ def test_trade_mc_bands_are_ordered_and_skip_drops_trades():
     assert 0.0 <= out["actual_dd_percentile"] <= 100.0
     none = rb.trade_monte_carlo(_trades(rets), n=500, skip=0.0, seed=0)
     assert none["trades_per_path"] == 120
+
+
+def test_trade_mc_carries_the_actual_path_over_trade_number():
+    rets = np.random.default_rng(4).normal(0.004, 0.03, 60)
+    out = rb.trade_monte_carlo(_trades(rets), n=300, skip=0.10, seed=0)
+    act = out["actual_equity"]
+    assert len(act) == 61 and act[0] == 1.0 and len(out["equity"]["p50"]) == 55
+    np.testing.assert_allclose(act[1:], np.cumprod(1.0 + rets), rtol=1e-12)
+    a = np.array(act)
+    assert (a / np.maximum.accumulate(a) - 1.0).min() == pytest.approx(out["actual_max_dd"])
+    assert rb.trade_monte_carlo(_trades(rets[:3]))["actual_equity"] is None
 
 
 def test_trade_mc_is_seeded_and_refuses_too_few():

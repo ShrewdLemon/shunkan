@@ -207,6 +207,22 @@ def plateau(z, i: int, j: int, radius: int = 1) -> dict:
 # -- probability of backtest overfitting ---------------------------------------------------------
 
 
+PBO_PASS = 0.3
+PBO_COIN = 0.6
+
+
+def pbo_band(pbo: float) -> str:
+    """The Lab's own reading of a PBO, not a threshold from the literature.
+
+    Bailey et al. give no pass mark. Pure noise sits near 0.5, so a pass at
+    0.5 would let a coin flip through: the Lab passes only below 0.3, calls
+    0.3 to 0.6 a coin flip and above 0.6 likely overfit.
+    """
+    if pbo < PBO_PASS:
+        return "unlikely to be overfit"
+    return "near a coin flip" if pbo <= PBO_COIN else "likely overfit"
+
+
 def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> dict:
     """Probability of backtest overfitting by combinatorially symmetric
     cross-validation: Bailey, Borwein, Lopez de Prado & Zhu, "The Probability
@@ -227,7 +243,8 @@ def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> d
     Vectorised by keeping each block's sum and sum of squares per config, so
     every split's Sharpe is a matrix product. `prob_oos_loss` is the paper's
     probability of loss: the share of splits where the in-sample winner's
-    out-of-sample Sharpe is negative. Display only: never a trial count.
+    out-of-sample Sharpe is negative. Display only: never a trial count. The
+    verdict reads the PBO by the Lab's rule in `pbo_band`.
     """
     if s < 2 or s % 2:
         raise ValueError(f"S must be even and at least 2, got {s}")
@@ -276,13 +293,8 @@ def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> d
     pbo = float((lam <= 0).mean())
     keep = lam if len(lam) <= 1000 else lam[np.sort(
         np.random.default_rng(0).choice(len(lam), 1000, replace=False))]
-    if pbo < 0.2:
-        verdict = f"the in-sample winner usually stays above the median out of sample (PBO {pbo:.2f})"
-    elif pbo < 0.5:
-        verdict = f"the in-sample winner often falls to the bottom half out of sample (PBO {pbo:.2f})"
-    else:
-        verdict = (f"picking the best setting is overfitting: the winner lands in the bottom "
-                   f"half out of sample {pbo:.0%} of the time")
+    verdict = (f"{pbo_band(pbo)}: the in-sample winner lands in the bottom half out of "
+               f"sample {pbo:.0%} of the time (PBO {pbo:.2f})")
     return {**base, "pbo": pbo, "n_splits": int(len(lam)), "rows": int(b * s),
             "logits": [float(v) for v in keep], "prob_oos_loss": float(loss.mean()),
             "verdict": verdict}
@@ -352,7 +364,8 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
     `split` are "test", all before it "build", else "both"; `test_oos_sharpe`
     is the stitched Sharpe on dates from `split` on. `trials` lists every
     in-sample grid backtest (windows x cells) with its exact settings, for the
-    ledger. `default` is the 3y / 12m pair when asked for, else the first.
+    ledger. `default` is the 3y / 12m pair when asked for, else the first; it
+    carries the stitched curve and buy-and-hold on the same dates, from 1.
     """
     declared, xs, ys, held = _axes(code, x, y, others)
     combos = [{**held, x: xv, y: yv} for xv in xs for yv in ys]
@@ -405,8 +418,11 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
                 "test_oos_sharpe": float(_sharpe_rows(tail[None])[0]) if len(tail) > 1 else None,
             })
             if (iy, om) == want:
+                bar = pd.Series(close, index=idx).pct_change().loc[stitched.index]
+                bar.iloc[0] = 0.0
                 default = {**row, "windows": rows,
-                           "equity": (1.0 + stitched).cumprod().rename("equity")}
+                           "equity": (1.0 + stitched).cumprod().rename("equity"),
+                           "hold": (1.0 + bar).cumprod().rename("hold")}
         cluster.append(row)
     return {"x": x, "y": y, "held": held, "anchored": anchored, "split": _day(cut),
             "cluster": cluster, "default": default, "trials": trials,
@@ -428,6 +444,10 @@ def trade_monte_carlo(trades: list[Trade], n: int = 2000, skip: float = 0.10,
     the realised trades' mean, so a lucky model looks lucky on every path.
     The timing test and the deflated Sharpe answer that.
 
+    `actual_equity` is the real trades compounded in order, indexed by trade
+    number from 0 = start as the bands are; it runs to `n_trades` while the
+    bands run to `trades_per_path`.
+
     `actual_dd_percentile` is the share of simulated paths, in percent, whose
     worst drawdown was at least as deep as the real one: low means the real
     path was among the worst it could have been.
@@ -437,7 +457,7 @@ def trade_monte_carlo(trades: list[Trade], n: int = 2000, skip: float = 0.10,
     k = max(1, m - int(round(skip * m)))
     base = {"n_paths": n, "n_trades": m, "trades_per_path": k, "skip": skip}
     if m < 5:
-        return {**base, "equity": None, "final": None, "max_dd": None,
+        return {**base, "equity": None, "actual_equity": None, "final": None, "max_dd": None,
                 "prob_below_start": None, "actual_max_dd": None,
                 "actual_dd_percentile": None, "reason": f"{m} trades; needs at least 5"}
     rng = np.random.default_rng(seed)
@@ -451,6 +471,7 @@ def trade_monte_carlo(trades: list[Trade], n: int = 2000, skip: float = 0.10,
     return {**base,
             "equity": {"p5": bands[0].tolist(), "p50": bands[1].tolist(),
                        "p95": bands[2].tolist()},
+            "actual_equity": act.tolist(),
             "final": q(eq[:, -1]), "max_dd": q(dd),
             "prob_below_start": float((eq[:, -1] < 1.0).mean()),
             "actual_max_dd": act_dd,

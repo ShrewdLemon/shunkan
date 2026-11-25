@@ -45,7 +45,7 @@ from shunkan.data.provider import SyntheticProvider
 from shunkan.markets import canonical_symbol
 from shunkan.script import run_script
 from shunkan.script import settings as declared_settings
-from shunkan.script.engine import MAX_SOURCE_CHARS
+from shunkan.script.engine import MAX_SOURCE_CHARS, ScriptError
 from shunkan.store import HistoryArchive
 
 CFG = BacktestConfig(allow_short=False)
@@ -63,6 +63,7 @@ WF_IS_YEARS, WF_OOS_MONTHS, WF_DEFAULT = (2, 3, 4), (6, 12), (3, 12)
 JITTER_PCT, JITTER_N = 0.10, 50
 MIN_BUILD = 252
 ROBUST = "robustness"
+SETTING_KEYS = ("name", "default", "lo", "hi", "step", "values", "int")
 
 
 class UnknownModel(ValueError):
@@ -104,6 +105,17 @@ def _weekly(equity: pd.Series) -> list:
     return [[str(d.date()), round(float(v), 4)] for d, v in e.items()]
 
 
+def board_order(rows: list[dict]) -> list[dict]:
+    """DSR first, then test Sharpe, both descending, missing last. DSR is
+    compared at the two decimals the board shows: after a big search most
+    rows deflate to 0.00 (1e-11 against 0), and an order set by digits nobody
+    can see reads as no order at all."""
+    def key(r):
+        d, t = r.get("dsr"), r.get("test_sharpe")
+        return (d is None, -round(d, 2) if d is not None else 0.0, t is None, -(t or 0.0))
+    return sorted(rows, key=key)
+
+
 def _sharpe(metrics: dict | None):
     return metrics.get("sharpe") if metrics else None
 
@@ -141,8 +153,12 @@ class Lab:
 
     @staticmethod
     def _model(name: str, code: str) -> dict:
+        try:
+            declared = [{k: d[k] for k in SETTING_KEYS} for d in declared_settings(code)]
+        except ScriptError:
+            declared = []
         return {"name": name, "code": code, "code_sha256": _sha(code), "hypothesis": sb.hypothesis(code),
-                "params": sb.param_count(code), "lint": sb.lint(code)}
+                "params": sb.param_count(code), "lint": sb.lint(code), "settings": declared}
 
     def models(self) -> list[dict]:
         self._seed()
@@ -390,7 +406,7 @@ class Lab:
                 row.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
                            passes=v.passes, verdict=v.verdict())
             rows.append(clean(row))
-        rows.sort(key=lambda r: (r["dsr"] is None, -(r["dsr"] or 0.0)))
+        rows = board_order(rows)
 
         symbols = {}
         for sym, (t, tinfo) in trials.items():
@@ -581,8 +597,7 @@ class Lab:
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
             "model": name, "symbol": sym, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
-            "settings": [{k: d[k] for k in ("name", "default", "lo", "hi", "step", "values", "int")}
-                         for d in declared],
+            "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,
             "run": {"symbol": sym, **{k: run.get(k) for k in SUMMARY}},
             "grid": grid, "plateau": plateaus, "pbo": pbo, "walk_forward": wf,
@@ -598,7 +613,8 @@ class Lab:
     def _wf_view(w: dict) -> dict:
         d = w["default"]
         if d is not None:
-            d = {**d, "equity": _weekly(d["equity"])}
+            d = {**{k: v for k, v in d.items() if k != "hold"}, "equity": _weekly(d["equity"]),
+                 "hold_equity": _weekly(d["hold"])}
         return {"anchored": w["anchored"], "split": w["split"], "held": w["held"],
                 "cluster": w["cluster"], "default": d, "n_backtests": w["n_backtests"]}
 
@@ -629,12 +645,13 @@ class Lab:
             steps.append(("not an isolated peak", not d["isolated"],
                           f"as written ({fmt(d['settings'])}): {d['verdict']}. Build peak "
                           f"({fmt(k['settings'])}): {k['verdict']}"))
+        pb = f"PBO < {rb.PBO_PASS:g}"
         if pbo is None:
-            steps.append(("PBO < 0.5", None, na(why)))
+            steps.append((pb, None, na(why)))
         elif pbo["pbo"] is None:
-            steps.append(("PBO < 0.5", None, na(pbo["reason"])))
+            steps.append((pb, None, na(pbo["reason"])))
         else:
-            steps.append(("PBO < 0.5", pbo["pbo"] < 0.5, pbo["verdict"]))
+            steps.append((pb, pbo["pbo"] < rb.PBO_PASS, pbo["verdict"]))
         if wf is None:
             steps.append(("walk-forward efficiency >= 0.5", None, na(why)))
         else:
@@ -662,13 +679,16 @@ class Lab:
                           f"{t['share_positive']:.0%} of {jit['n']} versions nudged by up to "
                           f"{jit['pct']:.0%} are positive on test (median {t['median']:.2f}, "
                           f"min {t['min']:.2f})"))
+        cx = "positive test Sharpe on the other index"
         if cross is None:
-            steps.append(("works on the other index", None, na(cross_why)))
+            steps.append((cx, None, na(cross_why)))
         else:
             cs = cross.get("test_sharpe")
-            steps.append(("works on the other index", None if cs is None else cs > 0,
-                          f"{cross['symbol']} test Sharpe {num(cs)}, DSR {num(cross.get('dsr'))} "
-                          f"at {(cross.get('trials') or {}).get('n')} trials there"))
+            steps.append((cx, None if cs is None else cs > 0,
+                          f"{cross['symbol']} test Sharpe {num(cs)} (needs > 0); its own gate there "
+                          f"{'PASS' if cross.get('passes') else 'FAIL'}: DSR {num(cross.get('dsr'))} "
+                          f"at {(cross.get('trials') or {}).get('n')} trials, timing p "
+                          f"{num(cross.get('p_timing'), '{:.3f}')}"))
         return steps
 
     def _store_robust(self, result: dict, fps: dict) -> None:

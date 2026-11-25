@@ -714,4 +714,115 @@ function mountGlobe(host, exchanges) {
   };
 }
 
-window.Viz3D = { mountSurface, mountFan, mountSwarm, mountGlobe, mountScatter };
+
+/* ============================================================
+   PUBLIC: Sharpe surface over a two-setting map (Lab robustness)
+   cfg: { xs, zs, surfaces:[{grid[j over zs][i over xs], solid}],
+          xLabel, zLabel, marks:[{i, j, color, label}] }
+   Diverging colour centred on zero, translucent zero plane.
+   ============================================================ */
+
+const SR = { up: [0x23, 0xd1, 0x8b], down: [0xff, 0x5c, 0x5c], mid: [0x2a, 0x2d, 0x33] };
+function diverge(v, lim) {
+  const t = Math.max(-1, Math.min(1, v / (lim || 1)));
+  const a = SR.mid, b = t >= 0 ? SR.up : SR.down, u = Math.abs(t);
+  return a.map((x, k) => (x + (b[k] - x) * u) / 255);
+}
+
+function mountSharpeSurface(host, cfg) {
+  host.innerHTML = "";
+  const s3 = new Scene3D(host);
+  s3.camera.position.set(1.62, 1.28, 1.78);
+  s3.controls.target.set(0, 0.16, 0);
+  const flat = cfg.surfaces.flatMap((s) => s.grid.flat()).filter(Number.isFinite);
+  const lim = Math.max(...flat.map(Math.abs), 0.01);
+  const yMin = Math.min(0, ...flat), yMax = Math.max(0, ...flat);
+  const span = yMax - yMin || 1;
+  const mapY = (v) => ((v - yMin) / span) * 0.75;
+  const nx = cfg.xs.length, nz = cfg.zs.length;
+  const mapX = (i) => -0.9 + (1.8 * i) / Math.max(nx - 1, 1);
+  const mapZ = (j) => 0.9 - (1.8 * j) / Math.max(nz - 1, 1);
+
+  cfg.surfaces.forEach((sf) => {
+    const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3);
+    let p = 0;
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const v = sf.grid[j][i];
+      pos.set([mapX(i), mapY(v), mapZ(j)], p * 3);
+      col.set(diverge(v, lim), p * 3);
+      p++;
+    }
+    const idx = [];
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+      const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    if (sf.solid) {
+      s3.scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+        vertexColors: true, side: THREE.DoubleSide, roughness: 0.85, metalness: 0.05 })));
+      s3.scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        wireframe: true, transparent: true, opacity: 0.08, color: 0xffffff })));
+    } else {
+      s3.scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
+        wireframe: true, transparent: true, opacity: 0.55, color: 0x5fa8dc })));
+    }
+  });
+
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.8), new THREE.MeshBasicMaterial({
+    color: 0xe6e1d6, transparent: true, opacity: 0.13, side: THREE.DoubleSide, depthWrite: false }));
+  plane.rotation.x = -Math.PI / 2;
+  plane.position.y = mapY(0);
+  s3.scene.add(plane);
+  const edge = new THREE.LineSegments(new THREE.EdgesGeometry(plane.geometry),
+    new THREE.LineBasicMaterial({ color: 0xe6e1d6, transparent: true, opacity: 0.7 }));
+  edge.rotation.x = -Math.PI / 2; edge.position.y = mapY(0);
+  s3.scene.add(edge);
+  if (yMin < 0) {
+    const z0 = textSprite("SHARPE 0", { color: "#9b968c", scale: 0.00105 });
+    z0.position.set(-1.12, mapY(0), 0.9);
+    s3.scene.add(z0);
+  }
+  s3.scene.traverse((o) => { if (o.isAmbientLight) o.intensity = 0.5; if (o.isDirectionalLight) o.intensity = 0.9; });
+
+  const g = new THREE.Group(), step = (n) => Math.max(1, Math.ceil(n / 5));
+  for (let i = 0; i < nx; i += step(nx)) {
+    const sp = textSprite(String(cfg.xs[i]), { color: C.faint, scale: 0.00105 });
+    sp.position.set(mapX(i), 0.005, 1.04); g.add(sp);
+  }
+  for (let j = 0; j < nz; j += step(nz)) {
+    const sp = textSprite(String(cfg.zs[j]), { color: C.faint, scale: 0.00105 });
+    sp.position.set(1.06, 0.005, mapZ(j)); g.add(sp);
+  }
+  [yMin, 0, yMax].forEach((v) => {
+    const sp = textSprite(v.toFixed(2), { color: C.faint, scale: 0.00105 });
+    sp.position.set(-1.04, mapY(v), -0.95); g.add(sp);
+  });
+  const lx = textSprite(cfg.xLabel, { color: C.text, bold: true, scale: 0.0011 });
+  lx.position.set(0, 0.005, 1.22);
+  const lz = textSprite(cfg.zLabel, { color: C.text, bold: true, scale: 0.0011 });
+  lz.position.set(1.3, 0.005, 0);
+  const ly = textSprite("SHARPE", { color: C.text, bold: true, scale: 0.0011 });
+  ly.position.set(-1.04, 0.9, -0.95);
+  g.add(lx, lz, ly);
+  s3.scene.add(g);
+
+  (cfg.marks || []).forEach((m) => {
+    const v = cfg.surfaces[0].grid[m.j][m.i], y = mapY(v);
+    const pole = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(mapX(m.i), mapY(0), mapZ(m.j)), new THREE.Vector3(mapX(m.i), y + 0.07, mapZ(m.j))]),
+      new THREE.LineBasicMaterial({ color: m.color }));
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.018, 12, 8), new THREE.MeshBasicMaterial({ color: m.color }));
+    dot.position.set(mapX(m.i), y, mapZ(m.j));
+    const tag = textSprite(m.label, { color: "#" + m.color.toString(16).padStart(6, "0"), bold: true, scale: 0.0011 });
+    tag.position.set(mapX(m.i), y + 0.11, mapZ(m.j));
+    s3.scene.add(pole, dot, tag);
+  });
+  return { dispose: () => s3.dispose() };
+}
+
+window.Viz3D = { mountSharpeSurface, mountSurface, mountFan, mountSwarm, mountGlobe, mountScatter };

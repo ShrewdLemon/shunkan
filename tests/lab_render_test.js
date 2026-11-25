@@ -31,8 +31,11 @@ check(rows.length >= 2 && rows.every((r) => !("equity" in r)), "board rows shoul
 const lb = L.labBoardHtml(board, sel);
 const order = [...lb.matchAll(/data-m="([^"]+)" data-s="([^"]+)"/g)].map((m) => `${m[1]}|${m[2]}`);
 check(JSON.stringify(order) === JSON.stringify(rows.map((r) => `${r.model}|${r.symbol}`)), "leaderboard order is not the API's DSR order", order);
-const dsr = rows.map((r) => r.dsr).filter((d) => d !== null);
-check(JSON.stringify(dsr) === JSON.stringify([...dsr].sort((a, b) => b - a)), "API rows not ranked by DSR", dsr);
+const dsr = rows.map((r) => r.dsr).filter((d) => d !== null).map((d) => Math.round(d * 100) / 100);
+check(JSON.stringify(dsr) === JSON.stringify([...dsr].sort((a, b) => b - a)), "API rows not ranked by DSR as shown", dsr);
+rows.forEach((a, i) => { const b = rows[i + 1];
+  if (b && a.dsr !== null && b.dsr !== null && Math.round(a.dsr * 100) === Math.round(b.dsr * 100))
+    check((a.test_sharpe ?? -9) >= (b.test_sharpe ?? -9), "a DSR tie is not broken by test Sharpe", [a.model, b.model]); });
 check((lb.match(/<td/g) || []).length === rows.length * 8, "leaderboard needs 8 cells a row");
 check(lb.includes('class="on"') || lb.includes('class="on" '), "selected row not marked");
 check(lb.includes(`title="${L.LAB_TIMING_TIP}"`), "TIMING p cell lacks its tooltip");

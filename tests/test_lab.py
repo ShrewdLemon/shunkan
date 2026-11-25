@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from shunkan.backtest import robustness as rb
 from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.trials import TrialLedger
 from shunkan.data.provider import SyntheticProvider
@@ -58,6 +59,9 @@ def test_models_seed_from_examples(tmp_path):
     assert [m["name"] for m in ms] == ["01_trend_calm", "02_donchian", "03_rsi2_pullback",
                                        "04_tsmom_12m", "05_golden_cross", "06_three_down"]
     assert len(list((tmp_path / "lab" / "models").glob("*.shn"))) == 6
+    trend = next(m for m in ms if m["name"] == "01_trend_calm")
+    assert [(d["name"], len(d["values"])) for d in trend["settings"]] == [("trend", 9), ("volwin", 7)]
+    assert next(m for m in ms if m["name"] == "06_three_down")["settings"] == []
     for m in ms:
         assert m["hypothesis"] and "after the first real-data run" in m["code"].splitlines()[1]
         assert isinstance(m["params"], int) and isinstance(m["lint"], list)
@@ -184,6 +188,16 @@ def test_board_ranks_by_dsr_not_sharpe(tmp_path):
     assert sym["spread_used"] == pytest.approx(1.06066, abs=1e-4)
 
 
+def test_board_breaks_a_dsr_tie_by_test_sharpe():
+    from shunkan.lab.lab import board_order
+
+    rows = [{"model": "a", "dsr": 0.001, "test_sharpe": 0.2}, {"model": "b", "dsr": None, "test_sharpe": 2.0},
+            {"model": "c", "dsr": 0.0, "test_sharpe": 0.9}, {"model": "d", "dsr": 0.0, "test_sharpe": None},
+            {"model": "e", "dsr": 0.97, "test_sharpe": 0.1}, {"model": "f", "dsr": 1e-11, "test_sharpe": -0.3},
+            {"model": "g", "dsr": None, "test_sharpe": None}]
+    assert [r["model"] for r in board_order(rows)] == ["e", "c", "a", "f", "d", "b", "g"]
+
+
 def test_board_after_real_runs(tmp_path):
     lab = _lab(tmp_path)
     for name in ("01_trend_calm", "02_donchian", "04_tsmom_12m"):
@@ -196,8 +210,10 @@ def test_board_after_real_runs(tmp_path):
     json.dumps(b, allow_nan=False)
     assert len(b["rows"]) == 6
     dsrs = [r["dsr"] for r in b["rows"]]
-    finite = [d for d in dsrs if d is not None]
-    assert finite == sorted(finite, reverse=True) and dsrs[:len(finite)] == finite
+    finite = [round(d, 2) for d in dsrs if d is not None]
+    assert finite == sorted(finite, reverse=True) and dsrs.count(None) == len(dsrs) - len(finite)
+    from shunkan.lab.lab import board_order
+    assert [r["id"] for r in board_order(b["rows"])] == [r["id"] for r in b["rows"]]
     for r in b["rows"]:
         for k in ("dsr", "test_sharpe", "build_sharpe", "hold_sharpe", "p_timing", "passes",
                   "equity", "hold_equity"):
@@ -476,7 +492,21 @@ def test_robustness_shape_and_saved(robust):
     assert cross["symbol"] == "BANKNIFTY" and cross["test_sharpe"] is not None
     steps = [f["step"] for f in r["funnel"]]
     assert len(steps) == 10 and steps[0] == "written hypothesis"
-    assert steps[-1] == "works on the other index"
+    assert steps[-1] == "positive test Sharpe on the other index"
+    cx = r["funnel"][-1]
+    assert cx["passed"] == (cross["test_sharpe"] > 0)
+    assert ("gate there PASS" if cross["passes"] else "gate there FAIL") in cx["detail"]
+    assert "BANKNIFTY" in cx["detail"]
+    pb = next(f for f in r["funnel"] if f["step"] == "PBO < 0.3")
+    assert pb["passed"] == (r["pbo"]["pbo"] < 0.3)
+    band = rb.pbo_band(r["pbo"]["pbo"])
+    assert r["pbo"]["verdict"].startswith(band)
+    assert pb["passed"] == (band == "unlikely to be overfit")
+    d = r["walk_forward"]["rolling"]["default"]
+    assert [p[0] for p in d["hold_equity"]] == [p[0] for p in d["equity"]]
+    assert all(p[1] > 0 for p in d["hold_equity"])
+    mc = r["trade_mc"]
+    assert len(mc["actual_equity"]) == mc["n_trades"] + 1 and mc["actual_equity"][0] == 1.0
     alive = [f["survives"] for f in r["funnel"]]
     assert alive == sorted(alive, reverse=True)
     assert r["survived"] == sum(alive) and r["verdict"]
@@ -550,7 +580,7 @@ def test_robustness_without_settings_reports_what_it_cannot_measure(tmp_path):
     assert r["trade_mc"]["n_trades"] > 0 and r["random_entry"]["p"] is not None
     assert r["cross"]["symbol"] == "NIFTY"
     by = {f["step"]: f for f in r["funnel"]}
-    for step in ("not an isolated peak", "PBO < 0.5", "walk-forward efficiency >= 0.5",
+    for step in ("not an isolated peak", "PBO < 0.3", "walk-forward efficiency >= 0.5",
                  "jitter keeps test Sharpe positive"):
         assert by[step]["status"] == "n/a" and by[step]["survives"] is False
         assert "not measured" in by[step]["detail"] and "0 settings" in by[step]["detail"]
@@ -606,4 +636,15 @@ def test_robustness_with_one_setting_still_jitters(tmp_path):
     assert r["jitter"]["n"] == 50 and r["trials_added"]["NIFTY"]["jitter"] >= 1
     by = {f["step"]: f for f in r["funnel"]}
     assert by["jitter keeps test Sharpe positive"]["status"] in ("pass", "fail")
-    assert "1 setting;" in by["PBO < 0.5"]["detail"]
+    assert "1 setting;" in by["PBO < 0.3"]["detail"]
+
+
+def test_models_list_declared_settings_and_survive_a_bad_one(tmp_path):
+    lab = _lab(tmp_path)
+    m = lab.save("bad", "# hypothesis: x\n# setting: n = 50 range 70..30 step 10\n"
+                        "long_when(close > sma(close, 50))\nexit_when(close < sma(close, 50))\n")
+    assert m["settings"] == [] and any("setting" in w for w in m["lint"])
+    one = lab.save("one", "# hypothesis: x\n# setting: n = 50 range 30..70 step 10\n"
+                          "long_when(close > sma(close, n))\nexit_when(close < sma(close, n))\n")
+    assert one["settings"] == [{"name": "n", "default": 50, "lo": 30, "hi": 70, "step": 10,
+                                "values": [30, 40, 50, 60, 70], "int": True}]
