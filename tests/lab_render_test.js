@@ -18,7 +18,8 @@ const fmt = {
 };
 const L = new Function("esc", "fmt", `${src.slice(start, end)}
   return { labModelsHtml, labLedgerHtml, labBoardHtml, labKvHtml, labStressHtml, labYearsHtml,
-           labPipeHtml, labWhyHtml, labDataChip, labStatusText, labSynthetic, labRow, LAB_TIMING_TIP };`)(esc, fmt);
+           labPipeHtml, labWhyHtml, labDataChip, labStatusText, labSynthetic, labRow, LAB_TIMING_TIP,
+           labStale, LAB_STALE };`)(esc, fmt);
 
 const resp = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const board = resp.board, rows = board.rows;
@@ -75,6 +76,41 @@ check(L.labStatusText(board, false).includes("RUNS COUNTED"), "status bar credit
 check(L.labDataChip(board).includes("DAYS"), "data chip");
 check(L.labPipeHtml(r).includes("timing p") && L.labPipeHtml(r).includes("4 LIVE"), "path to live");
 clean(L.labModelsHtml(models, board, sel), "models");
+
+check(L.labWhyHtml({ ...r, passes: false, p_timing: 0.0543 }, r.symbol, false).includes("p 0.054"), "verdict p needs 3 decimals");
+check(L.LAB_STALE === "STALE — code changed since this run; RUN to score it", "stale wording");
+const fresh = { name: r.model, code_sha256: r.code_sha256 }, moved = { name: r.model, code_sha256: "f".repeat(64) };
+check(typeof r.code_sha256 === "string" && r.code_sha256.length === 64, "board rows carry code_sha256");
+check(L.labStale(fresh, r) === false && L.labStale(moved, r) === true && L.labStale(null, r) === false
+  && L.labStale({ name: r.model }, r) === false, "labStale compares the saved code's hash with the run's");
+const won = { ...r, passes: true, timing_significant: true, dsr: 0.99 };
+const sb = { ...board, rows: [won, ...rows.slice(1)] };
+for (const [what, html] of [["kv", L.labKvHtml(won, true)], ["pipe", L.labPipeHtml(won, true)],
+  ["why", L.labWhyHtml(won, r.symbol, false, true)]]) {
+  check(html.includes(L.LAB_STALE), `stale ${what} lacks the STALE mark`);
+  check(!/PASS|Passed/.test(html), `stale ${what} still says passed`, html);
+}
+check((L.labKvHtml(won, true).match(/<label>/g) || []).length === 12, "stale KV keeps its 12 cells");
+check(!L.labKvHtml(won, false).includes("STALE") && L.labWhyHtml(won, r.symbol, false, false).includes("Passed"), "fresh code is not stale");
+const slb = L.labBoardHtml(sb, sel, [moved]);
+const srow = slb.split("</tr>")[0];
+check(/class="[^"]*stale/.test(srow) && srow.includes("STALE") && !srow.includes("PASS"), "stale board row", srow);
+check((slb.match(/<td/g) || []).length === rows.length * 8, "stale board keeps 8 cells a row");
+check(L.labBoardHtml(sb, sel, [fresh]).split("</tr>")[0].includes("PASS"), "fresh passing row says PASS");
+check(!/st pass/.test(L.labModelsHtml([moved], sb, sel)), "stale model dot must not read as a pass");
+check(/st stale/.test(L.labModelsHtml([moved], sb, sel)), "stale model dot");
+const livePass = rows.slice(1).filter((x) => x.passes && x.model !== r.model).length;
+check(L.labLedgerHtml(sb, sel, [moved]).includes(`${livePass} / ${rows.length}</div>`), "ledger counts a stale pass");
+check(L.labStatusText(sb, false, [moved]).endsWith(` ${livePass} PASS`), "status bar counts a stale pass");
+check(L.labStatusText(sb, false, [fresh]).endsWith(` ${livePass + 1 + rows.slice(1).filter((x) => x.passes && x.model === r.model).length} PASS`), "status bar counts a fresh pass");
+const byRuns = { ...board, symbols: { ...board.symbols, [r.symbol]: { ...board.symbols[r.symbol],
+  trials: { ...board.symbols[r.symbol].trials, set_by: "runs" } } } };
+check(L.labLedgerHtml(byRuns, sel).includes("RUNS FILE"), "ledger shows the runs file set N");
+check(L.labLedgerHtml(board, sel).includes("· LEDGER"), "ledger shows the ledger set N");
+const curv = src.slice(src.indexOf("async function labCurves(r)"), src.indexOf("\nfunction labDraw("));
+const katch = curv.slice(curv.indexOf("catch"));
+check(curv.indexOf("labDraw(r, null") > -1 && curv.indexOf("labDraw(r, null") < curv.indexOf("getJSON"), "curves fetch must clear the old chart first");
+check(/labDraw\(r, null, "CURVES DID NOT LOAD"\)/.test(katch.slice(0, katch.indexOf("return"))), "a failed curves fetch must clear the chart and say so");
 
 const hollow = { id: "x", model: "m", symbol: "NIFTY", test: {}, hold: {}, trials: {}, sharpe_ci: [null, null],
   time_under_water: {}, top_trades: { share_top: null }, per_year: [{ year: 2020, model: null, hold: null }],

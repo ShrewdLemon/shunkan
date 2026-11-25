@@ -107,6 +107,29 @@ def test_lab_trials_count_with_app_backtests(client):
     assert board["symbols"]["NIFTY"]["trials"]["n"] == 2
 
 
+def test_index_spellings_count_once_across_the_app(client):
+    client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["NIFTY"]})
+    r = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["^NSEI"]}).json()
+    assert r["runs"][0]["symbol"] == "NIFTY" and r["runs"][0]["trials"]["n"] == 1
+    assert [x["symbol"] for x in r["board"]["rows"]] == ["NIFTY"]
+    names = {i["name"] for i in r["prov"]["inputs"]}
+    assert "NIFTY trials" in names and "^NSEI trials" not in names
+    v = client.post("/api/backtest", json={"symbol": "^NSEI", "mode": "validate"}).json()
+    assert v["trials"]["n"] == 2
+    v = client.post("/api/backtest", json={"symbol": "NIFTY50", "mode": "validate"}).json()
+    assert v["trials"]["n"] == 2
+    assert client.get("/api/lab/board").json()["board"]["symbols"]["NIFTY"]["trials"]["n"] == 2
+
+
+def test_models_api_carries_code_hash(client):
+    import hashlib
+
+    ms = client.get("/api/lab/models").json()["models"]
+    assert all(m["code_sha256"] == hashlib.sha256(m["code"].encode()).hexdigest() for m in ms)
+    saved = client.put("/api/lab/models/my_sma", json={"code": MODEL}).json()["model"]
+    assert saved["code_sha256"] == hashlib.sha256(MODEL.encode()).hexdigest()
+
+
 def test_run_all_returns_board_and_skips(client):
     client.put("/api/lab/models/blind", json={"code": NO_HYP})
     r = client.post("/api/lab/run_all")

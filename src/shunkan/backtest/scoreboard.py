@@ -261,12 +261,44 @@ def hypothesis(code: str) -> str | None:
     return text or None
 
 
-def _negative(node) -> bool:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        return node.value < 0
-    return (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
-            and isinstance(node.operand, ast.Constant)
-            and isinstance(node.operand.value, (int, float)) and node.operand.value > 0)
+LAGS = ("shift", "change", "momentum")
+_OPS = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+        ast.Mult: lambda a, b: a * b, ast.FloorDiv: lambda a, b: a // b}
+
+
+def _const(node, names: dict, depth: int = 0):
+    """A lag's value when the source fixes it: literals, arithmetic on them,
+    and names assigned exactly once. None when it is not known before a run."""
+    if depth > 20:
+        return None
+    if isinstance(node, ast.Constant):
+        v = node.value
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        v = _const(node.operand, names, depth + 1)
+        return None if v is None else -v if isinstance(node.op, ast.USub) else v
+    if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+        a, b = _const(node.left, names, depth + 1), _const(node.right, names, depth + 1)
+        try:
+            return None if a is None or b is None else _OPS[type(node.op)](a, b)
+        except ZeroDivisionError:
+            return None
+    if isinstance(node, ast.Name) and node.id in names:
+        return _const(names[node.id], names, depth + 1)
+    return None
+
+
+def _assigned_once(tree) -> dict:
+    seen: dict[str, list] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            for t in targets:
+                for x in ast.walk(t):
+                    if isinstance(x, ast.Name):
+                        seen.setdefault(x.id, []).append(
+                            n.value if isinstance(n, ast.Assign) and t is x else None)
+    return {k: v[0] for k, v in seen.items() if len(v) == 1 and v[0] is not None}
 
 
 def lint(code: str) -> list[str]:
@@ -280,15 +312,16 @@ def lint(code: str) -> list[str]:
         tree = ast.parse(code)
     except SyntaxError as exc:
         return [f"line {exc.lineno}: does not parse ({exc.msg})"]
-    warns, calls = [], set()
+    warns, calls, names = [], set(), _assigned_once(tree)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             continue
         calls.add(node.func.id)
-        if node.func.id == "shift":
+        if node.func.id in LAGS:
             n = node.args[1] if len(node.args) > 1 else next(
                 (k.value for k in node.keywords if k.arg == "n"), None)
-            if n is not None and _negative(n):
+            v = None if n is None else _const(n, names)
+            if v is not None and v < 0:
                 warns.append(f"line {node.lineno}: {ast.unparse(node)} reads a future bar "
                              "(look-ahead); the backtest will look far better than any "
                              "live run can")

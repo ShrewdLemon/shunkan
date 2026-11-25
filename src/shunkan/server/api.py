@@ -1946,9 +1946,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             tag = {"synthetic": any(r.get("data", {}).get("synthetic") for r in rows),
                    "data_note": "; ".join(f"{s} {n}" for s, n in notes.items())
                    or "No Lab runs yet. Runs read the local daily store first."}
-        syms = sorted({*symbols, *(r["symbol"] for r in rows)})
-        inputs = {f"{s} trials": (t.n_trials, t.source)
-                  for s, t in ((s, trials.trials(s)) for s in syms)}
+        from shunkan.markets import canonical_symbol
+
+        syms = sorted({canonical_symbol(s) for s in (*symbols, *(r["symbol"] for r in rows))})
+        floor = ((body.get("board") or {}).get("symbols") or {})
+        inputs = {f"{s} trials": ((floor[s]["trials"]["n"], floor[s]["trials"]["source"]) if s in floor
+                                  else (trials.trials(s).n_trials, trials.trials(s).source))
+                  for s in syms}
         inputs |= {"costs": f"{CFG.commission * 1e4:g} bps commission + "
                             f"{CFG.slippage * 1e4:g} bps slippage a side",
                    "positions": "long/flat, next-bar fills",
@@ -1960,7 +1964,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             "Lab runs: built before the split, scored after it",
             method="block permutation of the position series against the real bar returns, "
                    "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
-                   "configuration run on the symbol in this app; both must pass",
+                   "configuration run on the index in this app under any spelling (^NSEI is NIFTY), "
+                   "never fewer than the distinct model versions in the Lab's runs file; both must pass",
             caveat="the starter models were written after a real-data run, so the test "
                    "period is not unseen. The timing test cannot see how many models were "
                    "tried; the DSR and best-of-N do.",

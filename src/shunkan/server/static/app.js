@@ -6266,6 +6266,7 @@ const LAB_SPREAD_TIP = "Spread of the Lab models' test Sharpes, measured here, b
 const LAB_GAUGE_TIP = "QuantConnect research-guide bands: green likely fine, amber possibly "
   + "overfit, red probably overfit.";
 const LAB_P = `TIMING <span class="lc">p</span>`;
+const LAB_STALE = "STALE — code changed since this run; RUN to score it";
 
 const labName = (id) => String(id || "").replace(/^\d+_/, "").replace(/_/g, " ");
 const labNum = (v) => v !== null && v !== undefined && !isNaN(v);
@@ -6273,6 +6274,13 @@ const labF2 = (v) => (labNum(v) ? Number(v).toFixed(2) : "—");
 const labP = (v) => (labNum(v) ? Number(v).toFixed(3) : "—");
 const labPct = (v) => (labNum(v) ? fmt.pct(v, 1) : "—");
 const labIdx = (s) => (s === "BANKNIFTY" ? "BANK" : esc(s));
+
+function labStale(m, r) {
+  return !!(m && r && m.code_sha256 && r.code_sha256 && m.code_sha256 !== r.code_sha256);
+}
+
+const labStaleIn = (models, r) => labStale((models || []).find((m) => m.name === r.model), r);
+const labLive = (rows, models) => rows.filter((r) => r.passes && !labStaleIn(models, r));
 
 function labRow(board, model, sym) {
   return ((board && board.rows) || []).find((r) => r.model === model && r.symbol === sym) || null;
@@ -6287,10 +6295,11 @@ function labModelsHtml(models, board, sel, drafts = {}) {
   if (!models.length) return `<div class="empty">No models yet.</div>`;
   return models.map((m) => {
     const rs = LAB_SYMS.map((s) => labRow(board, m.name, s));
-    const ran = rs.some(Boolean), pass = rs.some((r) => r && r.passes);
+    const ran = rs.some(Boolean), stale = rs.some((r) => labStale(m, r));
+    const pass = rs.some((r) => r && r.passes && !labStale(m, r));
     const edited = m.draft || Object.hasOwn(drafts, m.name);
     return `<div class="mrow ${m.name === sel.model ? "on" : ""}" data-m="${esc(m.name)}">
-      <span class="st ${pass ? "pass" : ran ? "fail" : ""}"></span>
+      <span class="st ${stale ? "stale" : pass ? "pass" : ran ? "fail" : ""}"${stale ? ` title="${LAB_STALE}"` : ""}></span>
       <span class="nm" title="models/${esc(m.name)}.shn">${esc(labName(m.name))}${edited ? " *" : ""}</span>
       ${rs.map((r, i) => `<span class="sr" title="${LAB_SYMS[i]} test Sharpe">${labF2(r && r.test_sharpe)}</span>`).join("")}</div>`;
   }).join("");
@@ -6306,10 +6315,10 @@ function labGauge(label, g) {
     <div class="gz-t"><s class="green" style="width:${w(lo).toFixed(1)}%"></s><s class="amber" style="width:${(w(hi) - w(lo)).toFixed(1)}%"></s><s class="red"></s><i style="left:${w(g.value).toFixed(1)}%"></i></div></div>`;
 }
 
-function labLedgerHtml(board, sel) {
+function labLedgerHtml(board, sel, models = []) {
   const rows = (board && board.rows) || [], syms = (board && board.symbols) || {};
   const g = (board && board.gauges) || {}, gm = (g.models || {})[sel.model] || {};
-  const pass = rows.filter((r) => r.passes).length;
+  const pass = labLive(rows, models).length;
   const dsrs = rows.map((r) => r.dsr).filter(labNum);
   const best = dsrs.length ? Math.max(...dsrs) : null;
   const head = rows.length
@@ -6321,7 +6330,8 @@ function labLedgerHtml(board, sel) {
   const per = LAB_SYMS.filter((s) => syms[s]).map((s) => {
     const x = syms[s], t = x.trials || {}, b = x.best_of_n;
     return `<div class="lg-s"><div class="lg-h"><span>${labIdx(s)}</span>
-        <span title="${esc(t.source)}"><b>${labNum(t.n) ? t.n : "—"}</b> trials (N_eff ≈ ${labF2(x.n_eff)})</span></div>
+        <span title="${esc(t.source)}"><b>${labNum(t.n) ? t.n : "—"}</b> trials (N_eff ≈ ${labF2(x.n_eff)})${
+          t.set_by === "runs" ? ` · RUNS FILE` : t.set_by === "ledger" ? " · LEDGER" : ""}</span></div>
       <div class="lg-r" title="${LAB_SPREAD_TIP}"><span>SR SPREAD</span><span><b>${labF2(x.measured_spread)}</b> meas · ${labF2(x.spread_used)} used</span></div>
       <div class="lg-r" title="${LAB_BEST_TIP}"><span>BEST OF N vs NOISE</span><span>${b
         ? `p <b>${labP(b.p_value)}</b>` : "—"}</span></div>${b ? "" : x.best_of_n_note
@@ -6332,28 +6342,32 @@ function labLedgerHtml(board, sel) {
   return head + per + gz;
 }
 
-function labBoardHtml(board, sel) {
+function labBoardHtml(board, sel, models = []) {
   const rows = (board && board.rows) || [];
   if (!rows.length) return `<tr><td class="txt faint" colspan="8">No runs yet. RUN ALL fills the board.</td></tr>`;
   return rows.map((r) => {
     const t = r.test_sharpe, h = r.hold_sharpe, at = r.trials_at_run || {}, now = r.trials || {};
-    return `<tr class="${r.model === sel.model && r.symbol === sel.sym ? "on" : ""}" data-m="${esc(r.model)}" data-s="${esc(r.symbol)}">
+    const stale = labStaleIn(models, r);
+    const gate = stale ? `<td class="g stale" title="${LAB_STALE}">STALE</td>`
+      : `<td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td>`;
+    return `<tr class="${r.model === sel.model && r.symbol === sel.sym ? "on" : ""}${stale ? " stale" : ""}" data-m="${esc(r.model)}" data-s="${esc(r.symbol)}"${stale ? ` title="${LAB_STALE}"` : ""}>
       <td class="txt">${esc(labName(r.model))}</td><td class="txt">${labIdx(r.symbol)}</td>
       <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at today's N=${esc(now.n)}; at the run it was ${labF2(r.dsr_at_run)} with N=${esc(at.n ?? "—")}">${labF2(r.dsr)}</td>
       <td class="${t < 0 ? "neg" : labNum(t) && labNum(h) && t > h ? "beat" : ""}">${labF2(t)}</td>
       <td>${labF2(r.build_sharpe)}</td><td>${labF2(h)}</td>
       <td class="${r.timing_significant ? "beat" : ""}" title="${LAB_TIMING_TIP}">${labP(r.p_timing)}</td>
-      <td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td></tr>`;
+      ${gate}</tr>`;
   }).join("");
 }
 
-function labKvHtml(r) {
+function labKvHtml(r, stale = false) {
   if (!r) return "";
   const k = (l, v, c = "", sub = "", tip = "") => `<div${tip ? ` title="${esc(tip)}"` : ""}><label>${l}</label><b class="${c}">${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
   const t = r.test || {}, hd = r.hold || {}, ci = r.sharpe_ci || [], tw = r.time_under_water || {};
   const tt = r.top_trades || {}, yr = String(r.split || "").slice(0, 4);
   const ciOk = labNum(ci[0]) && labNum(ci[1]);
-  return k("TEST CAGR", labPct(t.cagr), t.cagr < 0 ? "down" : "", `hold ${labPct(hd.cagr)}`)
+  return (stale ? `<p class="stale">${LAB_STALE}. The numbers below score the previous code.</p>` : "")
+    + k("TEST CAGR", labPct(t.cagr), t.cagr < 0 ? "down" : "", `hold ${labPct(hd.cagr)}`)
     + k("TEST SR", labF2(t.sharpe), "", `hold ${labF2(hd.sharpe)}`)
     + k("BUILD SR", labF2(r.build_sharpe), "", yr ? `before ${esc(yr)}` : "")
     + k("MAX DD", labPct(t.max_drawdown), "down", `hold ${labPct(hd.max_drawdown)}`)
@@ -6394,8 +6408,14 @@ function labYearsHtml(r) {
     <tr><td class="txt">HOLD</td>${ys.map((y) => `<td>${labPct(y.hold)}</td>`).join("")}</tr></tbody></table>`;
 }
 
-function labPipeHtml(r) {
+function labPipeHtml(r, stale = false) {
   const st = (h, s, c, p) => `<div class="stage"><h4>${h}</h4><div class="s ${c}">${s}</div><p>${p}</p></div>`;
+  if (r && stale) {
+    return st("1 BACKTEST", "STALE", "stale", LAB_STALE)
+      + st("2 GATE", "NOT RUN", "lock", "the last run scored the previous code")
+      + st("3 PAPER", "LOCKED", "lock", "opens after the gate · signals logged daily, no broker")
+      + st("4 LIVE", "LOCKED", "lock", "opens after 60 paper days · risk limits · kill switch · you confirm each order");
+  }
   return (r ? st("1 BACKTEST", "DONE", "ok", `${labNum((r.test || {}).num_trades) ? fmt.i(r.test.num_trades) : "—"} test trades, costs in`)
             : st("1 BACKTEST", "NOT RUN", "lock", "RUN builds it before the split and tests it after"))
     + st("2 GATE", !r ? "—" : r.passes ? "PASS" : "FAIL", !r ? "lock" : r.passes ? "ok" : "no",
@@ -6404,9 +6424,13 @@ function labPipeHtml(r) {
     + st("4 LIVE", "LOCKED", "lock", "opens after 60 paper days · risk limits · kill switch · you confirm each order");
 }
 
-function labWhyHtml(r, sym, synthetic) {
+function labWhyHtml(r, sym, synthetic, stale = false) {
   if (!r) return `<b>Not run on ${esc(sym)}.</b> RUN builds it before the split and scores it after; the run is counted either way.`;
   const pre = synthetic ? `<b class="down">Synthetic prices.</b> Random-walk data: none of this says anything about ${esc(sym)}. ` : "";
+  if (stale) {
+    return pre + `<b class="stale">${LAB_STALE}.</b> The saved code has not been scored on ${esc(sym)}; `
+      + `what shows here belongs to the previous version.`;
+  }
   if (r.passes) {
     return pre + (synthetic ? `<b>Passed on noise.</b> That proves nothing; run it on real history.`
                             : `<b>Passed.</b> It can start paper trading tomorrow.`);
@@ -6414,7 +6438,7 @@ function labWhyHtml(r, sym, synthetic) {
   const n = (r.trials || {}).n;
   return pre + `<b>Not tradable yet.</b> Test Sharpe ${labF2(r.test_sharpe)} vs ${labF2(r.hold_sharpe)} for holding the index; `
     + (!labNum(r.p_timing) || r.p_timing >= 0.05
-      ? `the timing test can't tell its timing from random (p ${labF2(r.p_timing)}).`
+      ? `the timing test can't tell its timing from random (p ${labP(r.p_timing)}).`
       : `deflated for ${esc(n)} trials it falls short (DSR ${labF2(r.dsr)}).`)
     + ` Worst fall ${labPct((r.test || {}).max_drawdown)}, holding ${labPct((r.hold || {}).max_drawdown)}.`;
 }
@@ -6426,10 +6450,10 @@ function labDataChip(board) {
   return `NIFTY · BANKNIFTY · ${esc(r.data.first.slice(0, 4))}→${esc(r.data.last)} · ${fmt.i(r.data.days)} DAYS`;
 }
 
-function labStatusText(board, synthetic) {
+function labStatusText(board, synthetic, models = []) {
   const rows = (board && board.rows) || [];
   const n = (((board || {}).gauges || {}).backtests || {}).value;
-  return `${synthetic ? "LAB · SYNTHETIC PRICES" : "LAB · LOCAL DAILY STORE"} · ${labNum(n) ? fmt.i(n) : 0} RUNS COUNTED · ${rows.filter((r) => r.passes).length} PASS`;
+  return `${synthetic ? "LAB · SYNTHETIC PRICES" : "LAB · LOCAL DAILY STORE"} · ${labNum(n) ? fmt.i(n) : 0} RUNS COUNTED · ${labLive(rows, models).length} PASS`;
 }
 
 const LAB_LIFT_END = true;
@@ -6630,11 +6654,11 @@ function labPaint() {
     tag.title = LAB.tag.note;
   }
   const sb = $("#sb-lab");
-  if (sb) sb.textContent = labStatusText(b, synth);
+  if (sb) sb.textContent = labStatusText(b, synth, LAB.models);
   $("#lab-mcount").textContent = `${LAB.models.length} FILES`;
   $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, b, LAB.sel, LAB.drafts);
-  $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel);
-  $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel);
+  $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel, LAB.models);
+  $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel, LAB.models);
   const split = (((b || {}).rows || [])[0] || {}).split;
   $("#lab-lbt").textContent = `LEADERBOARD · TEST ${split ? split.slice(0, 4) : "2020"}→`;
   $("#lab-prov").innerHTML = iM(LAB.prov, "LAB GATE");
@@ -6662,40 +6686,42 @@ function labSelect(model, sym) {
   le.innerHTML = lint.map((w) => `<div>▸ ${esc(w)}</div>`).join("")
     + (lint.length && Object.hasOwn(LAB.drafts, model) ? `<div class="faint">checked on the saved version; SAVE to re-check</div>` : "");
   labPaint();
-  const r = labRow(LAB.board, model, sym);
-  $("#lab-kvs").innerHTML = labKvHtml(r);
+  const r = labRow(LAB.board, model, sym), stale = labStale(m, r);
+  $("#lab-kvs").innerHTML = labKvHtml(r, stale);
   $("#lab-sub").innerHTML = r ? labStressHtml(r) + labYearsHtml(r)
     : `<div class="empty">Not run on ${esc(sym)} yet.</div>`;
   $("#lab-pipe-m").textContent = model ? `${labName(model).toUpperCase()} · ${sym}` : "—";
-  $("#lab-pipe").innerHTML = labPipeHtml(r);
-  $("#lab-why").innerHTML = labWhyHtml(r, sym, LAB.tag.synthetic || !!(r && r.data && r.data.synthetic));
+  $("#lab-pipe").innerHTML = labPipeHtml(r, stale);
+  $("#lab-why").innerHTML = labWhyHtml(r, sym, LAB.tag.synthetic || !!(r && r.data && r.data.synthetic), stale);
   labCurves(r);
 }
 
 async function labCurves(r) {
   if (!r) return labDraw(null);
   let c = LAB.curves.get(r.id);
+  const still = () => { const now = labRow(LAB.board, LAB.sel.model, LAB.sel.sym); return now && now.id === r.id && $("#lab-chart"); };
   if (!c) {
-    $("#lab-range").textContent = "LOADING CURVES";
+    labDraw(r, null, "LOADING CURVES");
     try {
       c = await getJSON(`/api/lab/curves/${encodeURIComponent(r.id)}`);
     } catch (e) {
+      if (still()) labDraw(r, null, "CURVES DID NOT LOAD");
       labMsg(`the equity curve did not load: ${e.message}`, "bad");
       return;
     }
     LAB.curves.set(r.id, c);
     if (LAB.curves.size > 48) LAB.curves.delete(LAB.curves.keys().next().value);
   }
-  const now = labRow(LAB.board, LAB.sel.model, LAB.sel.sym);
-  if (now && now.id === r.id && $("#lab-chart")) labDraw(r, c);
+  if (still()) labDraw(r, c);
 }
 
-function labDraw(r, c) {
+function labDraw(r, c, note = "") {
   const host = $("#lab-chart");
   if (!host) return;
   const none = $("#lab-nochart");
-  none.hidden = !!r;
-  none.textContent = r ? "" : LAB.sel.model ? `NOT RUN ON ${LAB.sel.sym} · PRESS RUN` : "NO MODEL SELECTED";
+  const say = !r ? (LAB.sel.model ? `NOT RUN ON ${LAB.sel.sym} · PRESS RUN` : "NO MODEL SELECTED") : c ? "" : note || "NO CURVES";
+  none.hidden = !say;
+  none.textContent = say;
   if (!LAB.chart) {
     LAB.chart = mkChart(host, {
       rightPriceScale: { ...chartTheme.rightPriceScale, mode: 1 },
@@ -6716,7 +6742,7 @@ function labDraw(r, c) {
   if (eq.length) LAB.chart.timeScale().fitContent();
   const synth = LAB.tag.synthetic || !!(c && c.data && c.data.synthetic);
   $("#lab-range").innerHTML = eq.length ? `${esc(eq[0].time)} → ${esc(eq[eq.length - 1].time)} · LOG SCALE${
-    synth ? ` · <span class="down">SYNTHETIC</span>` : ""}` : "—";
+    synth ? ` · <span class="down">SYNTHETIC</span>` : ""}` : esc(note) || "—";
   requestAnimationFrame(labSplit);
 }
 

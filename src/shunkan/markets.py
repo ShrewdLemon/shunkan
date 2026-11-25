@@ -28,6 +28,23 @@ INDEX_ALIASES: dict[str, str] = {
     "USDINR": "INR=X",
 }
 
+_CANON: dict[str, str] = {}
+for _name, _ticker in INDEX_ALIASES.items():
+    _CANON.setdefault(_ticker, _name)
+    _CANON[_name] = _CANON[_ticker]
+_CANON |= {"NIFTY 50": "NIFTY", "NIFTY BANK": "BANKNIFTY", "BANK NIFTY": "BANKNIFTY"}
+
+
+def canonical_symbol(symbol: str) -> str:
+    """One name per instrument for counting: ^NSEI, NIFTY50 and NIFTY are one
+    index, RELIANCE.NS and RELIANCE one stock. Data lookups still resolve
+    through INDEX_ALIASES; this is only the key trials are counted under."""
+    s = str(symbol).strip().upper()
+    if s in _CANON:
+        return _CANON[s]
+    return s[:-3] if s.endswith(".NS") and len(s) > 3 else s
+
+
 # Pulse board: what a derivatives trader glances at before anything else.
 INDIA_PULSE: list[tuple[str, str]] = [
     ("NIFTY 50", "^NSEI"),

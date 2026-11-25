@@ -321,3 +321,62 @@ def test_curves_for_one_run(tmp_path):
     for bad in ("../runs", "20261125T121354-zzzzzzzz", "20991231T000000-0000abcd", None):
         with pytest.raises(UnknownRun):
             lab.curves(bad)
+
+
+def test_index_spellings_are_one_symbol(tmp_path):
+    lab = _lab(tmp_path)
+    lab.save("m", MODEL)
+    a = lab.run("m", symbols=("NIFTY",))[0]
+    b = lab.run("m", symbols=("^NSEI",))[0]
+    c = lab.run("m", symbols=("^nsebank",))[0]
+    assert (a["symbol"], b["symbol"], c["symbol"]) == ("NIFTY", "NIFTY", "BANKNIFTY")
+    assert lab.ledger.count("NIFTY") == 1 and lab.ledger.count("^NSEI") == 1
+    assert b["trials"]["n"] == 1
+    board = lab.board()
+    assert sorted((r["model"], r["symbol"]) for r in board["rows"]) == [("m", "BANKNIFTY"), ("m", "NIFTY")]
+    assert set(board["symbols"]) == {"NIFTY", "BANKNIFTY"}
+
+
+def test_old_runs_under_an_alias_join_the_board(tmp_path):
+    lab = _lab(tmp_path)
+    _planted(lab, "old", 1.5, 300, 3)
+    lines = (tmp_path / "lab" / "runs.jsonl").read_text().replace('"symbol":"NIFTY"', '"symbol":"^NSEI"')
+    (tmp_path / "lab" / "runs.jsonl").write_text(lines)
+    lab.save("m", MODEL)
+    lab.run("m", symbols=("NIFTY",))
+    b = lab.board()
+    assert {r["symbol"] for r in b["rows"]} == {"NIFTY"} and len(b["rows"]) == 2
+    assert set(b["symbols"]) == {"NIFTY"} and b["symbols"]["NIFTY"]["models"] == 2
+
+
+def test_board_never_counts_fewer_trials_than_the_runs_file(tmp_path):
+    lab = _lab(tmp_path)
+    for name in ("01_trend_calm", "02_donchian", "04_tsmom_12m"):
+        lab.run(name, symbols=("NIFTY",))
+    lab.run("02_donchian", symbols=("NIFTY",))
+    full = lab.board()
+    assert full["symbols"]["NIFTY"]["trials"]["set_by"] == "ledger"
+    fresh = Lab(lab.root, lab.provider, TrialLedger(), lab.archive)
+    b = fresh.board()
+    t = b["symbols"]["NIFTY"]["trials"]
+    assert t["n"] == 3 and t["ledger_n"] == 1 and t["runs_n"] == 3 and t["set_by"] == "runs"
+    assert "runs file" in t["source"]
+    before = {r["model"]: r for r in full["rows"]}
+    for r in b["rows"]:
+        assert r["trials"]["n"] == 3 and r["dsr"] == pytest.approx(before[r["model"]]["dsr"], abs=0.05)
+    run = fresh.run("05_golden_cross", symbols=("NIFTY",))[0]
+    assert run["trials"]["n"] == 4 and run["trials"]["set_by"] == "runs"
+
+
+def test_models_and_runs_carry_the_code_hash(tmp_path):
+    import hashlib
+
+    lab = _lab(tmp_path)
+    for m in lab.models():
+        assert m["code_sha256"] == hashlib.sha256(m["code"].encode()).hexdigest()
+    saved = lab.save("m", MODEL)
+    assert saved["code_sha256"] == hashlib.sha256(MODEL.encode()).hexdigest()
+    run = lab.run("m", symbols=("NIFTY",))[0]
+    assert run["code_sha256"] == saved["code_sha256"]
+    edited = lab.save("m", MODEL.replace("50", "60"))
+    assert edited["code_sha256"] != run["code_sha256"]

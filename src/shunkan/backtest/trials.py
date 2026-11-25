@@ -2,8 +2,10 @@
 
 The deflated Sharpe is only honest when it counts every look at the data, not
 just the one the user chose to validate. The ledger keeps one entry per
-distinct configuration per symbol, across sessions; re-running the same
-configuration does not add a trial. A file that cannot be read is moved aside
+distinct configuration per instrument, across sessions; re-running the same
+configuration does not add a trial. ^NSEI, NIFTY50 and NIFTY are one bucket:
+new entries go under the canonical name and entries an older version kept
+under another spelling are still counted. A file that cannot be read is moved aside
 and counting restarts, and every later count says so until acknowledged.
 """
 
@@ -19,6 +21,7 @@ from pathlib import Path
 
 from shunkan._lock import exclusive
 from shunkan.backtest.validate import SearchTrials
+from shunkan.markets import canonical_symbol
 
 
 def _norm(v):
@@ -136,25 +139,35 @@ class TrialLedger:
         tmp.write_text(json.dumps(self._runs, sort_keys=True))
         tmp.replace(self._path)
 
+    def _bucket(self, sym: str) -> dict[str, float | None]:
+        out: dict[str, float | None] = {}
+        for key, runs in self._runs.items():
+            if canonical_symbol(key) == sym:
+                for fp, v in runs.items():
+                    if out.get(fp) is None:
+                        out[fp] = v
+        return out
+
     def record(self, symbol: str, config: dict, sharpe: float | None = None) -> int:
-        sym = symbol.upper()
+        sym = canonical_symbol(symbol)
         fp = fingerprint(config)
         val = _sharpe(sharpe)
         with self._locked():
-            runs = self._runs.setdefault(sym, {})
-            if fp not in runs or (runs[fp] is None and val is not None):
-                runs[fp] = val
+            seen = self._bucket(sym)
+            if fp not in seen or (seen[fp] is None and val is not None):
+                self._runs.setdefault(sym, {})[fp] = val
                 self._save()
-            return len(runs)
+                seen[fp] = val
+            return len(seen)
 
     def count(self, symbol: str) -> int:
         with self._locked():
-            return len(self._runs.get(symbol.upper(), {}))
+            return len(self._bucket(canonical_symbol(symbol)))
 
     def trials(self, symbol: str) -> SearchTrials:
-        sym = symbol.upper()
+        sym = canonical_symbol(symbol)
         with self._locked():
-            runs = dict(self._runs.get(sym, {}))
+            runs = self._bucket(sym)
             note = self._note()
         n = max(len(runs), 1)
         sharpes = [s for s in runs.values() if s is not None]

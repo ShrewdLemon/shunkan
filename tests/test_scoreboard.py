@@ -315,6 +315,22 @@ def test_lint_flags_negative_shift_keyword():
     assert any("look-ahead" in w for w in sb.lint("long_when(close > shift(close, n=-2))"))
 
 
+@pytest.mark.parametrize("expr", ["change(close, -2)", "change(close, n=-1)", "momentum(close, -5)",
+                                  "momentum(close, n=-5)", "shift(close, 0 - 1)", "shift(close, -(2))",
+                                  "shift(close, k)"])
+def test_lint_flags_every_negative_lag(expr):
+    code = f"# hypothesis: x\nk = -3\nlong_when({expr} > 0)\nexit_when(close < 0)\n"
+    warns = [w for w in sb.lint(code) if "look-ahead" in w]
+    assert len(warns) == 1 and "line 3" in warns[0], warns
+
+
+@pytest.mark.parametrize("expr", ["change(close, 5)", "change(close)", "momentum(close)",
+                                  "momentum(close, 2 * 10)", "shift(close, k)", "shift(close, n)"])
+def test_lint_leaves_backward_lags_alone(expr):
+    code = f"# hypothesis: x\nk = 3\nlong_when({expr} > 0)\nexit_when(close < 0)\n"
+    assert sb.lint(code) == []
+
+
 def test_lint_flags_missing_entry_and_exit():
     warns = " ".join(sb.lint("# hypothesis: nothing\nx = sma(close, 10)\n"))
     assert "long_when" in warns and "exit_when" in warns

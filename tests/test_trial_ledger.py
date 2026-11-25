@@ -1,3 +1,4 @@
+import json
 import itertools
 import os
 import subprocess
@@ -294,3 +295,33 @@ def test_two_processes_on_one_ledger_lose_no_trial(tmp_path):
     for p in procs:
         assert p.wait(timeout=max(deadline - time.time(), 1)) == 0
     assert TrialLedger(path).count("NIFTY") == 5
+
+
+def test_index_spellings_are_one_bucket(tmp_path):
+    led = TrialLedger(tmp_path / "trials.json")
+    led.record("NIFTY", {"a": 1}, 0.5)
+    assert led.record("^NSEI", {"a": 1}, 0.5) == 1
+    led.record("^nsei", {"a": 2}, 0.7)
+    led.record("NIFTY50", {"a": 3}, 0.9)
+    led.record("^NSEBANK", {"b": 1}, 0.1)
+    for s in ("NIFTY", "^NSEI", "NIFTY50", "nifty"):
+        assert led.count(s) == 3 and led.trials(s).n_trials == 3
+    assert led.count("BANKNIFTY") == 1
+    assert "3 configurations run on NIFTY" in led.trials("^NSEI").source
+    assert set(json.loads((tmp_path / "trials.json").read_text())) == {"NIFTY", "BANKNIFTY"}
+
+
+def test_old_entries_under_an_alias_still_count(tmp_path):
+    p = tmp_path / "trials.json"
+    p.write_text(json.dumps({"^NSEI": {"f1": 0.5, "f2": None}, "NIFTY": {"f2": 1.5, "f3": 2.0},
+                             "^NSEBANK": {"g1": 0.3}}))
+    led = TrialLedger(p)
+    assert led.count("NIFTY") == 3 and led.count("^NSEI") == 3
+    t = led.trials("NIFTY")
+    assert t.n_trials == 3 and t.sharpe_std == pytest.approx(max(1.0, float(
+        __import__("numpy").std([0.5, 1.5, 2.0], ddof=1))))
+    assert led.count("BANKNIFTY") == 1
+    led.record("NIFTY", {"new": 1}, 0.1)
+    assert TrialLedger(p).count("^NSEI") == 4
+    disk = json.loads(p.read_text())
+    assert set(disk["^NSEI"]) == {"f1", "f2"}

@@ -26,8 +26,10 @@ from shunkan._lock import exclusive
 from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger
-from shunkan.backtest.validate import PermutationResult, Validation, deflated_sharpe, validate
+from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
+                                       validate)
 from shunkan.data.provider import SyntheticProvider
+from shunkan.markets import canonical_symbol
 from shunkan.script import run_script
 from shunkan.script.engine import MAX_SOURCE_CHARS
 from shunkan.store import HistoryArchive
@@ -86,6 +88,10 @@ def _sharpe(metrics: dict | None):
     return metrics.get("sharpe") if metrics else None
 
 
+def _sha(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
 class Lab:
     def __init__(self, root: Path, provider, ledger: TrialLedger, archive: HistoryArchive):
         self.root = Path(root)
@@ -115,7 +121,7 @@ class Lab:
 
     @staticmethod
     def _model(name: str, code: str) -> dict:
-        return {"name": name, "code": code, "hypothesis": sb.hypothesis(code),
+        return {"name": name, "code": code, "code_sha256": _sha(code), "hypothesis": sb.hypothesis(code),
                 "params": sb.param_count(code), "lint": sb.lint(code)}
 
     def models(self) -> list[dict]:
@@ -141,7 +147,7 @@ class Lab:
         sym = str(symbol).upper()
         if not SYMBOL.fullmatch(sym):
             raise ValueError(f"symbol {symbol!r} is not a ticker")
-        key = INDEX.get(sym, sym)
+        key = INDEX.get(canonical_symbol(sym), sym)
         stored = self._frame(self.archive.read(key))
         age = (date.today() - stored.index[-1].date()).days if stored is not None else None
         if stored is not None and age <= STALE_DAYS:
@@ -204,7 +210,7 @@ class Lab:
             if len(test) < 80:
                 raise ValueError(f"{symbol}: only {len(test)} days after {cut.date()}; "
                                  "the timing test needs 80")
-            prepared.append((str(symbol).upper(), px, note, sig, test))
+            prepared.append((canonical_symbol(symbol), px, note, sig, test))
         return [self._run_one(name, code, sym, px, note, sig, test, cut)
                 for sym, px, note, sig, test in prepared]
 
@@ -218,10 +224,10 @@ class Lab:
         bar = test["close"].pct_change().fillna(0.0)
 
         split = str(cut.date())
-        sha = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        sha = _sha(code)
         self.ledger.record(symbol, {"kind": "lab", "model": name, "code": sha,
                                     "split": split, "symbol": symbol}, m["sharpe"])
-        trials = self.ledger.trials(symbol)
+        trials, tinfo = self._count(symbol, self._runs(), {(sha, split)})
         v = validate(bt, search=trials, bar_returns=bar)
 
         full = run_backtest(px, sig, CFG)
@@ -244,8 +250,7 @@ class Lab:
             "turnover": sb.turnover(bt.positions), "exposure": m["exposure"],
             "cost_stress": sb.cost_stress(test, sig_t, base=CFG),
             "breakeven_bps": sb.breakeven_bps(test, sig_t, base=CFG),
-            "trials": {"n": trials.n_trials, "source": trials.source,
-                       "spread_used": trials.sharpe_std or 1.0},
+            "trials": tinfo,
             "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
             "p_timing": v.permutation.p_value, "timing_significant": v.permutation.significant,
             "timing_sharpe": v.permutation.observed_sharpe,
@@ -283,6 +288,22 @@ class Lab:
                 out.append(r)
         return out
 
+    def _count(self, sym: str, runs: list[dict], extra=()) -> tuple[SearchTrials, dict]:
+        """The ledger's count, floored at the distinct (code, split) pairs the
+        runs file holds for the symbol: a lost or restarted ledger must never
+        deflate a run at fewer trials than the Lab itself ran."""
+        t = self.ledger.trials(sym)
+        seen = {(r["code_sha256"], r.get("split")) for r in runs
+                if r.get("code_sha256") and canonical_symbol(r["symbol"]) == sym} | set(extra)
+        info = {"n": t.n_trials, "source": t.source, "spread_used": t.sharpe_std or 1.0,
+                "ledger_n": t.n_trials, "runs_n": len(seen), "set_by": "ledger"}
+        if len(seen) <= t.n_trials:
+            return t, info
+        src = (f"{len(seen)} distinct model versions run on {sym} in the Lab's runs file; "
+               f"the ledger has fewer ({t.source})")
+        info.update(n=len(seen), source=src, set_by="runs")
+        return SearchTrials(n_trials=len(seen), sharpe_std=t.sharpe_std, source=src), info
+
     def _returns(self, rid: str) -> pd.DataFrame | None:
         p = self.root / "returns" / f"{rid}.parquet"
         try:
@@ -311,19 +332,18 @@ class Lab:
         runs = self._runs()
         latest: dict[tuple[str, str], dict] = {}
         for r in runs:
-            latest[(r["model"], r["symbol"])] = r
+            sym = canonical_symbol(r["symbol"])
+            latest[(r["model"], sym)] = {**r, "symbol": sym}
 
         rows, frames = [], {}
-        trials = {s: self.ledger.trials(s) for s in sorted({s for _, s in latest})}
+        trials = {s: self._count(s, runs) for s in sorted({s for _, s in latest})}
         for (model, sym), r in latest.items():
-            t = trials[sym]
+            t, tinfo = trials[sym]
             f = self._returns(r["id"])
             row = {**r, **(self._curves(r["id"]) if curves else {}), "dsr_at_run": r.get("dsr"),
                    "trials_at_run": r.get("trials"), "verdict_at_run": r.get("verdict"),
                    "dsr": None, "expected_max_sharpe": None, "passes": False,
-                   "trials": {"n": t.n_trials, "source": t.source,
-                              "spread_used": t.sharpe_std or 1.0},
-                   "verdict": "no saved returns to deflate"}
+                   "trials": tinfo, "verdict": "no saved returns to deflate"}
             p = r.get("p_timing")
             if f is not None and len(f) >= 20 and p is not None:
                 frames[(model, sym)] = f
@@ -339,7 +359,7 @@ class Lab:
         rows.sort(key=lambda r: (r["dsr"] is None, -(r["dsr"] or 0.0)))
 
         symbols = {}
-        for sym, t in trials.items():
+        for sym, (t, tinfo) in trials.items():
             mine = [r for r in rows if r["symbol"] == sym]
             srs = [r["test_sharpe"] for r in mine if r.get("test_sharpe") is not None]
             fs = [frames[(r["model"], sym)] for r in mine if (r["model"], sym) in frames]
@@ -352,7 +372,7 @@ class Lab:
                 except ValueError as exc:
                     best_note = str(exc)
             symbols[sym] = {
-                "trials": {"n": t.n_trials, "source": t.source},
+                "trials": {k: tinfo[k] for k in ("n", "source", "ledger_n", "runs_n", "set_by")},
                 "measured_spread": float(np.std(srs, ddof=1)) if len(srs) > 1 else None,
                 "spread_used": t.sharpe_std or 1.0,
                 "n_eff": n_eff, "mean_corr": rho, "models": len(mine),
