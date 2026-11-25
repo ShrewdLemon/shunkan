@@ -121,6 +121,8 @@ class Signals:
                 self.computed += 1
             rows.append(self._rows[k])
         m = self._mats[keys] = np.vstack(rows)
+        for i, k in enumerate(keys):
+            self._rows[k] = m[i]
         return m
 
 
