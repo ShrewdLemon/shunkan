@@ -1,0 +1,4883 @@
+{
+ "market": "india",
+ "markets": [
+  "NSE",
+  "BSE",
+  "NFO",
+  "BFO"
+ ],
+ "about": "Dated rules from the Task C research rows (origin research) plus rows Task C added (origin task-c). Nothing dropped: unverified, secondary, duplicate and conflicting rows stay and are flagged. Machine fields: keys (the series a row belongs to; the latest row of a series on or before a date is the one in force), rate, unit, side, until, weekday (0 = Monday), regime.",
+ "rows": [
+  {
+   "id": "IN-180",
+   "family": "SEBI turnover fee",
+   "instrument": "All segments",
+   "rule": "SEBI fee on broker turnover",
+   "effective_from": "2017-04-01",
+   "value": "0.00015% (Rs 15/crore)",
+   "previous_value": null,
+   "note": "Taken from the previous_value of the research row for 1-Apr-2019, which cites this notification; not re-read",
+   "source_title": "NSE/FA/34501 dated 29-Mar-2017 (from IN-036's previous value)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA34501.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1.5e-06,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sebi_fee"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-181",
+   "family": "GST",
+   "instrument": "Brokerage, exchange charges, IPFT and SEBI fees",
+   "rule": "GST on the service charges",
+   "effective_from": "2017-07-01",
+   "value": "18%",
+   "previous_value": null,
+   "note": "Carried from the cite in backtest/costs.py; the research gaps say GST was not researched. Applied to brokerage + exchange + IPFT + SEBI fee",
+   "source_title": "Notification 8/2017-Integrated Tax (Rate), heading 9971 item (vii)",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "task-c",
+   "rate": 0.18,
+   "unit": "charges",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "gst"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-001",
+   "family": "STT",
+   "instrument": "Index futures",
+   "rule": "STT on sale of futures (seller), on traded price",
+   "effective_from": "2019-01-01",
+   "value": "0.01%",
+   "note": "Rate in force at period start. NSE/FATAX/56235 calls it the 'upto 31-Mar-2023' rate",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023 (Changes in rates of STT)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0001,
+   "unit": "value",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-005",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on sale of option (seller), on premium",
+   "effective_from": "2019-01-01",
+   "value": "0.05% of premium",
+   "note": "In force at period start; NSE/FATAX/56235 calls it the 'upto 31-Mar-2023' rate",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0005,
+   "unit": "premium",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-009",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on exercised option (purchaser): rate and base",
+   "effective_from": "2019-01-01",
+   "value": "0.125% of settlement price x qty",
+   "note": "FATAX41919: tax was levied on 'the settlement price as at present' until 31-Aug-2019",
+   "source_title": "NSE/FATAX/41919 dated 20-Aug-2019",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX41919.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.00125,
+   "unit": "settlement_value",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options_exercise"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-012",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "NSE transaction charge, slab-wise on the member's monthly turnover, each side",
+   "effective_from": "2019-01-01",
+   "value": "Rs 1.90/lakh up to Rs 2,500 cr; 1.85 (2,500-7,500 cr); 1.80 (7,500-15,000 cr); 1.75 above 15,000 cr (incremental)",
+   "note": "The Dec-2020 circular lists these as the 'existing' rates; their start date is before 2019 and was not found",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1.9e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab: member turnover up to Rs 2,500 cr a month",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-013",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "NSE transaction charge on premium, slab-wise, each side",
+   "effective_from": "2019-01-01",
+   "value": "Flat Rs 2,500/month up to Rs 3 cr premium; then Rs 50.00/lakh (3-100 cr), 47.50 (100-750 cr), 42.50 (750-1,500 cr), 37.50 (1,500-2,000 cr), 30.00 above 2,000 cr",
+   "note": "The Dec-2020 circular lists these as the 'existing' rates",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0005,
+   "unit": "premium",
+   "side": "both",
+   "slab": "Rs 3-100 cr premium slab; the Rs 2,500 flat monthly fee is not charged per trade",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-082",
+   "family": "holiday_rule",
+   "instrument": "ALL_NSE_INDEX",
+   "rule": "If the expiry day is a trading holiday, the contract expires on the previous trading day (weekly, monthly, quarterly, half-yearly)",
+   "effective_from": "2019-01-01",
+   "value": "previous trading day",
+   "previous_value": "same (rule pre-dates the period)",
+   "source_title": "NSE/FAOP/39675 (18-Dec-2018); restated in NSE/FAOP/57264 s.1.14, 65336, 68685, 68747; NSE 2026 holiday circular NSE/FAOP/71777 + NSE/FAOP/72262",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP39675.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. I checked the 2026 applications against NSE's holiday circulars (FAOP71777, and FAOP72262 for the added holiday on 15-Jan-2026) and against NSE UDiFF F&O bhavcopies. They are now primary-verified: 03-Mar to 02-Mar, 31-Mar to 30-Mar (all monthlies), 14-Apr to 13-Apr, 24-Nov to 23-Nov (all monthlies), and 26-Jan-2027 to 25-Jan-2027 (all monthlies). Other examples: 20-Mar-2019 (FAOP39894), 24-Dec-2024 (BANKNIFTY), 24-Dec-2025 (FAOP65336/68747). Bhavcopy: https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_20261120_F_0000.csv.zip",
+   "origin": "research",
+   "shift": "previous trading day",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "holiday_rule:NSE"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-087",
+   "family": "monthly_expiry_day",
+   "instrument": "NIFTY",
+   "rule": "NIFTY monthly, quarterly and half-yearly F&O expire on the last Thursday of the expiry month",
+   "effective_from": "2019-01-01",
+   "value": "last Thursday",
+   "previous_value": "same (pre-period baseline)",
+   "source_title": "NSE F&O Consolidated Circular NSE/FAOP/57264 (23-Jun-2023), s.1.14; NSE F&O bhavcopy 11-Feb-2019",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57264.zip",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The 2019 baseline is backed by https://nsearchives.nseindia.com/content/historical/DERIVATIVES/2019/FEB/fo11FEB2019bhav.csv.zip, which lists 28-Feb, 28-Mar, 25-Apr, 27-Jun, 26-Sep and 26-Dec-2019, all last Thursdays. The last Thursday monthly was 28-Aug-2025.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:NIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-092",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY weekly options expire on Thursday of the week",
+   "effective_from": "2019-01-01",
+   "value": "Thursday",
+   "previous_value": "same (weeklies introduced 2016, NSE/FAOP/32329)",
+   "source_title": "NSE/FAOP/57264 (23-Jun-2023), s.1.14; NSE F&O bhavcopy 11-Feb-2019",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57264.zip",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The fo11FEB2019 bhavcopy shows BANKNIFTY weeklies on 14-Feb, 21-Feb, 07-Mar and 14-Mar-2019 (Thu) and 20-Mar (Wed, holiday). NSE/FAOP/50740 cut the weeklies from 7 to 4 from 21-Jan-2022, with no weekday change.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-093",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY monthly and quarterly contracts expire on the last Thursday of the month",
+   "effective_from": "2019-01-01",
+   "value": "last Thursday",
+   "previous_value": "same (pre-period baseline)",
+   "source_title": "NSE/FAOP/57264 (23-Jun-2023), s.1.14",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57264.zip",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. This was the baseline until the 29-Feb-2024 expiry.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-116",
+   "family": "weekly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX weekly, monthly and long-dated F&O expire on Thursday (weekly) / last Thursday (monthly)",
+   "effective_from": "2019-01-01",
+   "value": "Thursday (weekly) / last Thursday (monthly)",
+   "previous_value": "unknown",
+   "source_title": "BSE notice 20230327-65 ('Existing specification: Thursday'); BSE EQD bhavcopies 2019-2020",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Upgraded to verified for the WEEKDAY. I sampled about 530 BSE derivative bhavcopies from 2019 to May-2023, e.g. https://www.bseindia.com/download/Bhavcopy/Derivative/bhavcopy03-02-20.zip. Every SENSEX (symbol BSX) expiry was a Thursday: weeklies on 07-Mar-2019, 09-Jan-2020 and 23-Jan-2020, and monthlies from 28-Mar-2019 to 30-Jul-2020. These files list only traded contracts, and SENSEX barely traded in 2021-23, so continuous weekly listing over 2019-2023 is NOT proven.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:SENSEX",
+    "expiry:monthly:SENSEX"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-125",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKEX",
+   "rule": "BANKEX weekly and monthly F&O expire on Thursday (weekly) / last Thursday (monthly)",
+   "effective_from": "2019-01-01",
+   "value": "Thursday (weekly) / last Thursday (monthly)",
+   "previous_value": "unknown",
+   "source_title": "BSE notice 20230327-65 ('Existing specification: Thursday'); BSE EQD bhavcopies 2019",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": false,
+   "note": "The weekday was in force in Mar-2023 per the primary notice. Only one traded BANKEX contract (symbol BKX) shows up in the 2019-May-2023 bhavcopy sample: a weekly expiring Thu 07-Mar-2019. That is not enough to prove continuous listing or the weekday for the whole of 2019-2023.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKEX",
+    "expiry:monthly:BANKEX"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-133",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "lot_size_in_force_at_period_start",
+   "effective_from": "2019-01-01",
+   "value": "75",
+   "note": "Confirmed. NSE/FAOP/44039 shows 75 as the present lot. NSE's full circular list (nseindia.in API, Jan-2019 to Nov-2026, pulled month by month) has no index-lot circular before 44039. The 2019 stock reviews (40600, 42266) have no index rows in their annexures. 2019-01-01 is the start of the study period, not a change date.",
+   "source_title": "NSE/FAOP/44039 (Circular 35/2020), 31-Mar-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP44039.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 75,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-134",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size_in_force_at_period_start",
+   "effective_from": "2019-01-01",
+   "value": "20",
+   "note": "Confirmed. 44039 shows 20 as the present lot, and NSE issued no index-lot circular between Jan-2019 and Mar-2020 (full listing checked).",
+   "source_title": "NSE/FAOP/44039 (Circular 35/2020), 31-Mar-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP44039.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 20,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-135",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "lot_size_in_force_at_period_start",
+   "effective_from": "2019-01-01",
+   "value": "25",
+   "note": "NOT CONFIRMED. Primary text I read: BSE 20180928-57 (Sep-2018 index review) revised only BANKEX, so SENSEX was unchanged then. The Mar-2019 (20190329-44) and Sep-2019 (20190930-44) reviews are titled 'Individual Stocks' only. Sep-2020 (20200930-65) says 'no change in lot size of Index Derivatives'. Mar-2020 (20200331-19) includes index upward revisions, but its annexure cannot be downloaded: BSE Attach.aspx now redirects to the SPA home page. The 25 rests on the earlier researcher's reading of the Mar-2021 annexure, which I could not get.",
+   "source_title": "BSE Notice 20180928-57 Revision in Market lot of Derivatives contracts on Indices, 28-Sep-2018 (context); value from BSE 20210331-59 Annexure III (not read)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20180928-57",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-136",
+   "family": "lot_size",
+   "instrument": "BANKEX",
+   "rule": "lot_size_in_force_at_period_start",
+   "effective_from": "2019-01-01",
+   "value": "20",
+   "previous_value": "35",
+   "note": "CORRECTED from 25 to 20. BSE 20180928-57 revised S&P BSE BANKEX from 35 to 20 'with effect from October 26, 2018 only for January 2019 and subsequent expiries'. The Nov and Dec 2018 contracts kept 35 and expired by end-Dec-2018, so every BANKEX contract trading on 2019-01-01 had a lot of 20. CONFLICT: the 25 'existing' lot the researcher read in the Sep-2021 annexure needs a 20-to-25 increase somewhere in 2019 to 2021. I found no notice text showing one (Mar-2020 annexure unreadable). See the 2021-10-29 row.",
+   "source_title": "BSE Notice 20180928-57 Revision in Market lot of Derivatives contracts on Indices, 28-Sep-2018",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20180928-57",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 20,
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [
+    "lot:BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-178",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index futures (NSE)",
+   "rule": "Member contribution to NSE IPFT",
+   "effective_from": "2019-01-01",
+   "value": "Rs 0.01/crore",
+   "previous_value": null,
+   "note": "FA56129 calls Rs 0.01/cr the existing level before 1-Apr-2023; dated to the period start",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1e-09,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-179",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index options (NSE)",
+   "rule": "Member contribution to NSE IPFT",
+   "effective_from": "2019-01-01",
+   "value": "Rs 0.01/crore of premium",
+   "previous_value": null,
+   "note": "FA56129 calls Rs 0.01/cr the existing level before 1-Apr-2023; dated to the period start",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1e-09,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-182",
+   "family": "STT",
+   "instrument": "Equity delivery",
+   "rule": "STT on purchase and on sale of equity settled by delivery",
+   "effective_from": "2019-01-01",
+   "value": "0.1% buyer, 0.1% seller",
+   "previous_value": null,
+   "note": "Both circulars list it unchanged before and after 1-Apr-2023 and 1-Apr-2026 (in force since Finance Act 2013); dated to the period start",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023; NSE/FATAX/73524 dated 31-Mar-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 0.001,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:equity_delivery"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-183",
+   "family": "STT",
+   "instrument": "Equity intraday",
+   "rule": "STT on sale of equity settled otherwise than by delivery",
+   "effective_from": "2019-01-01",
+   "value": "0.025% seller",
+   "previous_value": null,
+   "note": "Unchanged in both circulars; dated to the period start",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023; NSE/FATAX/73524 dated 31-Mar-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 0.00025,
+   "unit": "value",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:equity_intraday"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-184",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2019-01-01",
+   "value": "Rs 3.25/lakh each side",
+   "previous_value": null,
+   "note": "FA46730 lists Rs 3.25/lakh as the existing first slab; FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 3.25e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-190",
+   "family": "NSE IPFT contribution",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "Member contribution to NSE IPFT, on traded value",
+   "effective_from": "2019-01-01",
+   "value": "Rs 0.01/crore",
+   "previous_value": null,
+   "note": "existing level before Apr-2023",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1e-09,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-086",
+   "family": "weekly_expiry_day",
+   "instrument": "NIFTY",
+   "rule": "NIFTY weekly options introduced; expire on Thursday of the week (7 serial weeklies, excluding the monthly-expiry week)",
+   "effective_from": "2019-02-11",
+   "value": "Thursday",
+   "previous_value": "none (no NIFTY weekly options)",
+   "source_title": "NSE/FAOP/39675 (18-Dec-2018) and NSE/FAOP/39894 (07-Jan-2019)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP39894.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first expiry was 14-Feb-2019. 20-Mar-2019 was a Wednesday because of a holiday. The fo11FEB2019 bhavcopy matches. NSE/FAOP/54334 cut the weeklies from 7 to 4 from 09-Dec-2022, with 4 weeklies from 06-Jan-2023. The weekday did not change.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:NIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-036",
+   "family": "SEBI turnover fee",
+   "instrument": "Index futures and options",
+   "rule": "SEBI fee on broker turnover; for options, turnover = premium, plus notional value of exercised or assigned contracts",
+   "effective_from": "2019-04-01",
+   "value": "0.0001% (Rs 10/crore)",
+   "previous_value": "0.00015% (Rs 15/crore), in force from 1-Apr-2017 per SEBI notification SEBI/LAD/NRO/GN/2016-17/037 (NSE/FA/34501)",
+   "note": "SEBI (Payment of Fees) (Amendment) Regulations 2019, cl.2: in force from 1-Apr-2019",
+   "source_title": "NSE/FA/40632 dated 2-Apr-2019, annexing SEBI/L.A.D.-N.R.O./G.N./2019/03; NSE/FA/34501 dated 29-Mar-2017",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA40632.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1e-06,
+   "unit": "value",
+   "side": "both",
+   "segments": "all broker turnover (the fee regulation is not segment-specific)",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sebi_fee"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-010",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on exercised option (purchaser): base changed to intrinsic value (settlement price minus strike)",
+   "effective_from": "2019-09-03",
+   "value": "0.125% of intrinsic value",
+   "previous_value": "0.125% of settlement price",
+   "note": "Finance (No.2) Act 2019; statutory date 1-Sep-2019 (Sunday). 2-Sep-2019 was a trading holiday (Ganesh Chaturthi), so the first trading day was 3-Sep-2019; the holiday is from memory, not re-read. The 0.125% rate is shown unchanged in the 2023 and 2024 FATAX circulars",
+   "source_title": "NSE/FATAX/41919 dated 20-Aug-2019",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX41919.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.00125,
+   "unit": "intrinsic",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options_exercise"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-137",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2020-05-04",
+   "value": "25",
+   "previous_value": "20",
+   "note": "Confirmed: 'w.e.f May 04, 2020'. Only the July-2020 far month and later carry 25; May and Jun 2020 keep 20. First monthly expiry at 25: 30-Jul-2020. The circular says nothing about weeklies; Zerodha (secondary) says the Jul-2020 weeklies stayed at 20. NIFTY unchanged at 75. NIFTYIT (50, unchanged) was discontinued by NSE/FAOP/44100 (Apr-2020).",
+   "source_title": "NSE/FAOP/44039 (Circular 35/2020), 31-Mar-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP44039.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-037",
+   "family": "SEBI turnover fee",
+   "instrument": "Index futures and options",
+   "rule": "Covid relief: brokers pay 50% of the turnover fee",
+   "effective_from": "2020-06-01",
+   "value": "Rs 5/crore effective (50% of Rs 10/cr), until 31-Mar-2021",
+   "previous_value": "Rs 10/crore",
+   "note": "Whether brokers passed the 50% cut on to clients varied by broker",
+   "source_title": "NSE/FA/44514 dated 29-May-2020, annexing SEBI/LAD-NRO/GN/2020/011",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA44514.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 5e-07,
+   "unit": "value",
+   "side": "both",
+   "until": "2021-03-31",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sebi_fee"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-034",
+   "family": "Stamp duty",
+   "instrument": "Index futures",
+   "rule": "Uniform stamp duty under the Indian Stamp Act as amended by Finance Act 2019 s.21, levied on one side (buyer), collected by the exchange or clearing corporation",
+   "effective_from": "2020-07-01",
+   "value": "0.002% of traded value, buyer",
+   "previous_value": "state-wise rates, levied on both buyer and seller",
+   "note": "PIB confirms the start date: 9-Jan-2020 was deferred to 1-Apr-2020, then to 1-Jul-2020. It also says the duty is now levied on one side only, where before both buyer and seller paid. The rate is from the text of Finance Act 2019 s.21 (Schedule I, '(d) derivatives (i) futures (equity and commodity) 0.002%'), read on the Indian Kanoon mirror",
+   "source_title": "PIB release 30-Jun-2020 (PRID 1635399); Finance Act 2019 s.21",
+   "source_url": "https://pib.gov.in/PressReleasePage.aspx?PRID=1635399",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2e-05,
+   "unit": "value",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stamp:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-035",
+   "family": "Stamp duty",
+   "instrument": "Index options",
+   "rule": "Uniform stamp duty, buyer only",
+   "effective_from": "2020-07-01",
+   "value": "0.003% of premium, buyer",
+   "previous_value": "state-wise rates, levied on both buyer and seller",
+   "note": "The 0.003% rate is from the text of Finance Act 2019 s.21 ('(ii) options (equity and commodity) 0.003%'). That the base is the premium comes from NSE's levies page; it was not confirmed in the statute or rules text",
+   "source_title": "PIB release 30-Jun-2020 (PRID 1635399); Finance Act 2019 s.21 (Indian Kanoon mirror)",
+   "source_url": "https://indiankanoon.org/doc/92563018/",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 3e-05,
+   "unit": "premium",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stamp:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-193",
+   "family": "Stamp duty",
+   "instrument": "Equity delivery",
+   "rule": "Uniform stamp duty, buyer only",
+   "effective_from": "2020-07-01",
+   "value": "0.015% of traded value, buyer",
+   "previous_value": null,
+   "note": "The PIB release confirms the date and one-side levy but not the rate; the rate is the widely published 0.015%, not read in the Act text",
+   "source_title": "Finance Act 2019 s.21 (Indian Stamp Act Sch. I art. 56A); PIB PRID 1635399",
+   "source_url": "https://pib.gov.in/PressReleasePage.aspx?PRID=1635399",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "task-c",
+   "rate": 0.00015,
+   "unit": "value",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stamp:equity_delivery"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-194",
+   "family": "Stamp duty",
+   "instrument": "Equity intraday",
+   "rule": "Uniform stamp duty, buyer only",
+   "effective_from": "2020-07-01",
+   "value": "0.003% of traded value, buyer",
+   "previous_value": null,
+   "note": "As for delivery: rate not read in the Act text",
+   "source_title": "Finance Act 2019 s.21 (Indian Stamp Act Sch. I art. 56A); PIB PRID 1635399",
+   "source_url": "https://pib.gov.in/PressReleasePage.aspx?PRID=1635399",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "task-c",
+   "rate": 3e-05,
+   "unit": "value",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stamp:equity_intraday"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-014",
+   "family": "Exchange transaction charges",
+   "instrument": "BANKNIFTY quarterly options (NSE)",
+   "rule": "Transaction charges waived on the new quarterly options product",
+   "effective_from": "2020-10-30",
+   "value": "Nil from 30-Oct-2020 to 31-Mar-2021, extended to 30-Sep-2021",
+   "previous_value": "n/a (new product)",
+   "note": "Any extension beyond 30-Sep-2021 was not found",
+   "source_title": "NSE/FA/46179 dated 28-Oct-2020; NSE/FA/47845 dated 31-Mar-2021",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA47845.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "until": "2021-09-30",
+   "scope": "quarterly options only",
+   "keys": [
+    "txn:waiver:BANKNIFTY:quarterly_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-015",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "Slab charges raised (IPFT corpus top-up)",
+   "effective_from": "2021-01-01",
+   "value": "Rs 2.00/1.95/1.90/1.85 per lakh by slab, each side",
+   "previous_value": "Rs 1.90/1.85/1.80/1.75 per lakh",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-016",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "Slab charges on premium raised",
+   "effective_from": "2021-01-01",
+   "value": "Flat Rs 2,500 up to Rs 3 cr; then Rs 53.00/50.50/45.50/40.50/33.00 per lakh premium by slab",
+   "previous_value": "Rs 50.00/47.50/42.50/37.50/30.00 per lakh",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.00053,
+   "unit": "premium",
+   "side": "both",
+   "slab": "Rs 3-100 cr premium slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-185",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2021-01-01",
+   "value": "Rs 3.45/lakh each side",
+   "previous_value": "Rs 3.25",
+   "note": "FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/46730 dated 18-Dec-2020",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA46730.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 3.45e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-017",
+   "family": "Exchange transaction charges",
+   "instrument": "FINNIFTY futures and options (NSE)",
+   "rule": "Transaction charges waived on the new index product",
+   "effective_from": "2021-01-11",
+   "value": "Nil from 11-Jan-2021, extended in steps to 31-Dec-2022",
+   "previous_value": "n/a (new product)",
+   "note": "Chain: FA46833 (to 30-Jun-2021), FA48756 (to 31-Dec-2021), FA52844 (to 30-Sep-2022, not read, cited in FA53912), FA53912 (to 31-Dec-2022). FA53912 is a scanned image and was read by OCR",
+   "source_title": "NSE/FA/46833 dated 30-Dec-2020; NSE/FA/48756 dated 28-Jun-2021; NSE/FA/53912 dated 30-Sep-2022",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA53912.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "until": "2022-12-31",
+   "keys": [
+    "txn:waiver:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-100",
+   "family": "weekly_expiry_day",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY F&O launched (7 weekly futures and options plus 3 monthlies); weekly expiry Thursday, monthly expiry last Thursday",
+   "effective_from": "2021-01-11",
+   "value": "Thursday (weekly) / last Thursday (monthly)",
+   "previous_value": "none (not listed)",
+   "source_title": "NSE/FAOP/46603 (10-Dec-2020) and NSE/FAOP/46924 (06-Jan-2021)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP46924.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first weekly expiry was 14-Jan-2021, now verified by https://nsearchives.nseindia.com/content/historical/DERIVATIVES/2021/JAN/fo11JAN2021bhav.csv.zip. That bhavcopy also shows FUTIDX and OPTIDX weeklies 14-Jan to 18-Feb and the monthly 28-Jan-2021.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:FINNIFTY",
+    "expiry:monthly:FINNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-138",
+   "family": "lot_size",
+   "instrument": "FINNIFTY",
+   "rule": "contract_launch_lot_size",
+   "effective_from": "2021-01-11",
+   "value": "40",
+   "previous_value": "n/a (new contract)",
+   "note": "Confirmed. Launched w.e.f. 11-Jan-2021 with a lot of 40 (Annexure 1). The symbol was changed from FINANCIALS to FINNIFTY by NSE/FAOP/46924 (Circular 01/2021, 06-Jan-2021).",
+   "source_title": "NSE/FAOP/46603 (Circular 108/2020), 10-Dec-2020; NSE/FAOP/46924, 06-Jan-2021",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP46603.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 40,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-038",
+   "family": "SEBI turnover fee",
+   "instrument": "Index futures and options",
+   "rule": "Covid 50% concession lapses",
+   "effective_from": "2021-04-01",
+   "value": "Rs 10/crore",
+   "previous_value": "Rs 5/crore effective",
+   "note": "The concession period is stated as 1-Jun-2020 to 31-Mar-2021 in the regulation",
+   "source_title": "NSE/FA/44514 (SEBI/LAD-NRO/GN/2020/011, cl.3(1A))",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA44514.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1e-06,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sebi_fee"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-139",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "lot_size",
+   "effective_from": "2021-04-30",
+   "value": "50",
+   "previous_value": "75",
+   "note": "Confirmed. In force 30-Apr-2021. Jul-2021 monthly and later carry 50; May and Jun 2021 keep 75. Weeklies: 'August 2021 Weekly expiry & beyond', so the first weekly at 50 is Thu 05-Aug-2021 (calendar inference). BANKNIFTY 25 and FINNIFTY 40 unchanged.",
+   "source_title": "NSE/FAOP/47854 (Circular 28/2021), 31-Mar-2021",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP47854.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 50,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-141",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "lot_size",
+   "effective_from": "2021-04-30",
+   "value": "15",
+   "previous_value": "25",
+   "note": "The date and rule are confirmed from the notice text: Annexure III items (stocks and indices) revised 'with effect from April 30,2021 only for July 2021 and subsequent expiries'; May and Jun 2021 keep the old lot. The VALUES are not confirmed, because the annexure cannot be downloaded (BSE Attach.aspx redirects to the SPA). Indirect support: BSE 20230327-65 shows SENSEX at an existing 15 in Mar-2023, and the Mar-2022, Sep-2022 and Mar-2023 reviews show all 3 indices 'No Change'. Researcher's reading: SENSEX 50 went 75 to 50 in the same notice.",
+   "source_title": "BSE Notice 20210331-59 Revision in Market lot of Derivatives contracts on Individual Stocks and Index, 31-Mar-2021",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20210331-59",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "research",
+   "lot": 15,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-140",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "existing_long_term_options_lot_conversion",
+   "effective_from": "2021-06-25",
+   "value": "50",
+   "previous_value": "75",
+   "note": "Confirmed: existing NIFTY long-term options (expiry more than 3 months away) went from 75 to 50 'after expiry of June 2021 contracts (i.e. June 25, 2021)'. The Jun-2021 expiry was 24-Jun, so 25-Jun is the first trading day at 50.",
+   "source_title": "NSE/FAOP/47854 (Circular 28/2021), 31-Mar-2021",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP47854.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-019",
+   "family": "Exchange transaction charges",
+   "instrument": "BANKNIFTY futures and options (NSE)",
+   "rule": "Concessional charges for non-intraday turnover in non-near contracts (futures with more than 7 calendar days to expiry; options not in the nearest expiry)",
+   "effective_from": "2021-08-02",
+   "value": "Futures Rs 0.04/lakh up to Rs 2,500 cr, Rs 0.02 above; options Rs 0.50/lakh premium up to Rs 250 cr, Rs 0.30 above; each side; until 29-Oct-2021",
+   "previous_value": "Normal slabs per NSE/FA/46730",
+   "note": "Intraday and near-expiry trades stayed on the normal slabs. For most backtests (intraday or near-expiry trading) this changes nothing",
+   "source_title": "NSE/FA/49088 dated 28-Jul-2021",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA49088.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 4e-07,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "until": "2021-10-29",
+   "scope": "non-near contracts, non-intraday turnover only",
+   "keys": [
+    "txn:waiver:BANKNIFTY:non_near"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-101",
+   "family": "weekly_expiry_day",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY weekly expiry moved from Thursday to Tuesday",
+   "effective_from": "2021-10-18",
+   "value": "Tuesday",
+   "previous_value": "Thursday",
+   "source_title": "NSE/FAOP/49595 (15-Sep-2021)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP49595.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed (image PDF, OCR). Re-dated at 14-Oct-2021 EOD (e.g. 21-Oct to 19-Oct). Revised contracts traded from 18-Oct-2021; 15-Oct-2021 was a holiday. The fo18OCT2021 bhavcopy shows 19-Oct, 02-Nov, 09-Nov (Tue).",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:FINNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-102",
+   "family": "monthly_expiry_day",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY monthly contracts moved from the last Thursday to the last Tuesday",
+   "effective_from": "2021-10-18",
+   "value": "last Tuesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/49595 (15-Sep-2021)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP49595.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first last-Tuesday monthly was 26-Oct-2021, now verified in the fo18OCT2021 bhavcopy (26-Oct, 30-Nov, 28-Dec-2021).",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:FINNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-103",
+   "family": "weekly_series_status",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY weekly index FUTURES discontinued; no new weekly futures after 14-Oct-2021 EOD (weekly options continue)",
+   "effective_from": "2021-10-18",
+   "value": "no new weekly futures",
+   "previous_value": "weekly futures listed",
+   "source_title": "NSE/FAOP/49595 (15-Sep-2021)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP49595.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED date. It was 2021-10-15, but 15-Oct-2021 was a trading holiday, so the first trading day was 18-Oct-2021. Weekly futures already created traded until they expired: the fo18OCT2021 bhavcopy still lists FUTIDX 19-Oct, 02-Nov, 09-Nov, 16-Nov and 23-Nov-2021.",
+   "origin": "research",
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-142",
+   "family": "lot_size",
+   "instrument": "BANKEX",
+   "rule": "lot_size",
+   "effective_from": "2021-10-29",
+   "value": "20",
+   "previous_value": "25",
+   "note": "DOUBTFUL. The notice text confirms that Annexure III items (stocks and indices) were revised 'with effect from October 29,2021 only for January 2022 and subsequent expiries'. Whether BANKEX is in that annexure, and the 25-to-20 values, could not be read. BSE 20180928-57 shows BANKEX at 20 from Jan-2019, and I found no primary increase to 25 before Sep-2021. Either a 20-to-25 increase is missing from the table, or this row is spurious and BANKEX stayed at 20 from Jan-2019 to May-2023. BSE 20230327-65 shows BANKEX at an existing 20 in Mar-2023. A backtest should check BANKEX lot values in BSE contract-master or bhavcopy files for 2019 to 2022.",
+   "source_title": "BSE Notice 20210930-50, 30-Sep-2021",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20210930-50",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "research",
+   "lot": 20,
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [
+    "lot:BANKEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-020",
+   "family": "Exchange transaction charges",
+   "instrument": "MIDCPNIFTY futures and options (NSE)",
+   "rule": "Transaction charges waived on the new index product",
+   "effective_from": "2022-01-24",
+   "value": "Nil from 24-Jan-2022, extended in steps to 30-Sep-2023",
+   "previous_value": "n/a (new product)",
+   "note": "Chain: FA52847 (to 30-Sep-2022, not read), FA53911 (to 31-Mar-2023; scanned, read by OCR), FA56181 (to 30-Sep-2023). No circular found on whether the waiver continued after 30-Sep-2023",
+   "source_title": "NSE/FA/53911 dated 30-Sep-2022; NSE/FA/56181 dated 28-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56181.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "until": "2023-09-30",
+   "keys": [
+    "txn:waiver:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-107",
+   "family": "weekly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY F&O launched (7 weekly futures and options plus 3 monthlies); weekly expiry Tuesday, monthly expiry last Tuesday",
+   "effective_from": "2022-01-24",
+   "value": "Tuesday (weekly) / last Tuesday (monthly)",
+   "previous_value": "none (not listed)",
+   "source_title": "NSE/FAOP/50968 (10-Jan-2022)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP50968.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed (Annexure 1 via OCR). The fo24JAN2022 bhavcopy shows a first expiry of 25-Jan-2022 (monthly) and weeklies from 01-Feb-2022, with weekly futures too. NSE/FAOP/54335 cut the weeklies from 7 to 4 from 07-Dec-2022.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:MIDCPNIFTY",
+    "expiry:monthly:MIDCPNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-143",
+   "family": "lot_size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "contract_launch_lot_size",
+   "effective_from": "2022-01-24",
+   "value": "75",
+   "previous_value": "n/a (new contract)",
+   "note": "Confirmed. Launched w.e.f. 24-Jan-2022 with a contract size of 75.",
+   "source_title": "NSE/FAOP/50968 (Circular 05/2022), 10-Jan-2022",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP50968.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 75,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-018",
+   "family": "Exchange transaction charges",
+   "instrument": "FINNIFTY futures and options (NSE)",
+   "rule": "Waiver ends; normal NSE slab charges apply",
+   "effective_from": "2023-01-02",
+   "value": "Normal NSE index F&O slabs (then Rs 2.00/lakh futures, Rs 53.00/lakh premium top slab)",
+   "previous_value": "Nil",
+   "note": "The waiver end date of 31-Dec-2022 comes from FA53912. That no further extension followed rests on a Zerodha bulletin (4-Jan-2023, citing FA53912), which says charges apply from 2-Jan-2023",
+   "source_title": "NSE/FA/53912 dated 30-Sep-2022; Zerodha bulletin 341062",
+   "source_url": "https://zerodha.com/marketintel/bulletin/341062/exchange-transaction-charges-on-nifty-financial-services-index-finnifty",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "rate": null,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "scope": "waiver ends; general index rows apply",
+   "keys": [
+    "txn:waiver:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ]
+  },
+  {
+   "id": "IN-002",
+   "family": "STT",
+   "instrument": "Index futures",
+   "rule": "STT on sale of futures (seller)",
+   "effective_from": "2023-04-03",
+   "value": "0.0125%",
+   "previous_value": "0.01%",
+   "note": "Finance Act 2023 (assent 31-Mar-2023), in force from 1-Apr-2023 (Saturday); first trading day 3-Apr-2023",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000125,
+   "unit": "value",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_futures"
+   ],
+   "regime": "STT on F&O raised (Finance Act 2023)",
+   "flags": []
+  },
+  {
+   "id": "IN-006",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on sale of option (seller), on premium",
+   "effective_from": "2023-04-03",
+   "value": "0.0625% of premium",
+   "previous_value": "0.05%",
+   "note": "Finance Act 2023; statutory date 1-Apr-2023 (Saturday)",
+   "source_title": "NSE/FATAX/56235 dated 1-Apr-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX56235.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000625,
+   "unit": "premium",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-021",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "Jan-2021 increase rolled back",
+   "effective_from": "2023-04-03",
+   "value": "Rs 1.90/1.85/1.80/1.75 per lakh by slab, each side",
+   "previous_value": "Rs 2.00/1.95/1.90/1.85 per lakh",
+   "note": "Circular effective 1-Apr-2023 (Saturday); first trading day 3-Apr-2023. Paired with the IPFT increase in the rows below",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1.9e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-022",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "Jan-2021 increase rolled back",
+   "effective_from": "2023-04-03",
+   "value": "Flat Rs 2,500 up to Rs 3 cr; then Rs 50.00/47.50/42.50/37.50/30.00 per lakh premium",
+   "previous_value": "Rs 53.00/50.50/45.50/40.50/33.00 per lakh",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0005,
+   "unit": "premium",
+   "side": "both",
+   "slab": "Rs 3-100 cr premium slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-023",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index futures (NSE)",
+   "rule": "Member contribution to NSE IPFT, on traded value",
+   "effective_from": "2023-04-03",
+   "value": "Rs 10/crore",
+   "previous_value": "Rs 0.01/crore",
+   "note": "Billed with the transaction charges. FA73061 confirms the net effect: futures outflow fell by Rs 0.01/cr",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1e-06,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-024",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index options (NSE)",
+   "rule": "Member contribution to NSE IPFT, on premium",
+   "effective_from": "2023-04-03",
+   "value": "Rs 50/crore of premium",
+   "previous_value": "Rs 0.01/crore",
+   "note": "FA73061 gives the net effect with the rollback: options outflow fell by Rs 250.01/cr premium",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 5e-06,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-186",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2023-04-03",
+   "value": "Rs 3.25/lakh each side",
+   "previous_value": "Rs 3.45",
+   "note": "effective 1-Apr-2023, a Saturday; first trading day 3-Apr-2023; FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 3.25e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-191",
+   "family": "NSE IPFT contribution",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "Member contribution to NSE IPFT, on traded value",
+   "effective_from": "2023-04-03",
+   "value": "Rs 10/crore",
+   "previous_value": null,
+   "note": "effective 1-Apr-2023, a Saturday; first trading day 3-Apr-2023",
+   "source_title": "NSE/FA/56129 dated 24-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA56129.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1e-06,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-108",
+   "family": "weekly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY weekly expiry moved from Tuesday to Wednesday",
+   "effective_from": "2023-04-26",
+   "value": "Wednesday",
+   "previous_value": "Tuesday",
+   "source_title": "NSE/FAOP/56128 (24-Mar-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP56128.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed (OCR). Re-dated at 25-Apr-2023 EOD (02-May to 03-May-2023).",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:MIDCPNIFTY"
+   ],
+   "weekday": 2,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-109",
+   "family": "monthly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY monthly contracts moved from the last Tuesday to the last Wednesday",
+   "effective_from": "2023-04-26",
+   "value": "last Wednesday",
+   "previous_value": "last Tuesday",
+   "source_title": "NSE/FAOP/56128 (24-Mar-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP56128.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed (OCR).",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:MIDCPNIFTY"
+   ],
+   "weekday": 2,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-110",
+   "family": "weekly_series_status",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY weekly index FUTURES discontinued; no new weekly futures after 25-Apr-2023 EOD (weekly options continue)",
+   "effective_from": "2023-04-26",
+   "value": "no new weekly futures",
+   "previous_value": "weekly futures listed",
+   "source_title": "NSE/FAOP/56128 (24-Mar-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP56128.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The fo17AUG2023 bhavcopy shows only monthly MIDCPNIFTY futures.",
+   "origin": "research",
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-144",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2023-04-28",
+   "value": "15",
+   "previous_value": "25",
+   "note": "Confirmed. In force 28-Apr-2023. Jul-2023 monthly and later carry 15; Apr, May and Jun 2023 keep 25. Weeklies: 'August 2023 Weekly expiry & beyond', so the first weekly at 15 is Thu 03-Aug-2023 (calendar inference; the move to Wednesday weekly expiry came later). NIFTY 50, FINNIFTY 40 and MIDCPNIFTY 75 unchanged.",
+   "source_title": "NSE/FAOP/56233 (Circular 62/2023), 31-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP56233.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 15,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-083",
+   "family": "holiday_rule",
+   "instrument": "ALL_BSE_INDEX",
+   "rule": "If the expiry day is a trading holiday, the expiry day is the previous trading (working) day",
+   "effective_from": "2023-05-15",
+   "value": "previous trading day",
+   "previous_value": "not printed in primary text before 2023 (very likely the same)",
+   "source_title": "BSE notice 20230327-65 (27-Mar-2023); restated in BSE notices 20230830-8, 20241128-70, 20250623-59",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The text is confirmed. 2023-05-15 is only the earliest primary wording I found. BSE UDiFF bhavcopies show the rule applied: 01-Oct-2025 (Wed, for 02-Oct), 24-Dec-2025, 14-Jan-2026 (for 15-Jan), 25-Mar-2026 (for 26-Mar), 27-May-2026 (for 28-May). The 2026 BSE cases are no longer secondary-only.",
+   "origin": "research",
+   "shift": "previous trading day",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "holiday_rule:BSE"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-117",
+   "family": "weekly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX derivatives relaunched: weekly expiry moved from Thursday to Friday (lot size 15 to 10)",
+   "effective_from": "2023-05-15",
+   "value": "Friday",
+   "previous_value": "Thursday",
+   "source_title": "BSE notice 20230327-65 (27-Mar-2023)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. All Thursday contracts were force-expired at 12-May-2023 EOD. The first Friday weekly was 19-May-2023, verified in BSE bhavcopy15-05-23 (IF and IO SENSEX 19-May-2023). Weekly FUTURES also existed from relaunch.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:SENSEX"
+   ],
+   "weekday": 4,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-118",
+   "family": "monthly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX monthly and long-dated contracts expire on the last Friday of the month",
+   "effective_from": "2023-05-15",
+   "value": "last Friday",
+   "previous_value": "last Thursday",
+   "source_title": "BSE notice 20230327-65 (27-Mar-2023)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The forced expiry was on 12-May-2023.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:SENSEX"
+   ],
+   "weekday": 4,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-126",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKEX",
+   "rule": "BANKEX relaunched: weekly and monthly expiry moved from Thursday to Friday / last Friday (lot size 20 to 15)",
+   "effective_from": "2023-05-15",
+   "value": "Friday (weekly) / last Friday (monthly)",
+   "previous_value": "Thursday / last Thursday",
+   "source_title": "BSE notice 20230327-65 (27-Mar-2023)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first Friday expiry was 19-May-2023 (BSE bhavcopy15-05-23).",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKEX",
+    "expiry:monthly:BANKEX"
+   ],
+   "weekday": 4,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-146",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "lot_size",
+   "effective_from": "2023-05-15",
+   "value": "10",
+   "previous_value": "15",
+   "note": "Confirmed from the notice text. Existing lot 15, revised to 10 w.e.f. Mon 15-May-2023. Expiry moved from Thursday to Friday. All Thursday-expiry contracts (weekly, monthly and long-dated) expired on 12-May-2023 EOD; new contracts were generated on 12-May EOD.",
+   "source_title": "BSE Notice 20230327-65, 27-Mar-2023",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 10,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-147",
+   "family": "lot_size",
+   "instrument": "BANKEX",
+   "rule": "lot_size",
+   "effective_from": "2023-05-15",
+   "value": "15",
+   "previous_value": "20",
+   "note": "Confirmed. Existing lot 20, revised to 15 w.e.f. 15-May-2023. Friday expiry, strikes 7-1-7 widened to 20-1-20. Existing contracts expired 12-May-2023 EOD.",
+   "source_title": "BSE Notice 20230327-65, 27-Mar-2023",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230327-65",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 15,
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [
+    "lot:BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-145",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "existing_long_term_options_lot_conversion",
+   "effective_from": "2023-06-30",
+   "value": "15",
+   "previous_value": "25",
+   "note": "Confirmed: 'after expiry of June 2023 contracts (i.e. June 30, 2023)'.",
+   "source_title": "NSE/FAOP/56233 (Circular 62/2023), 31-Mar-2023",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP56233.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-094",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "PROPOSED move of BANKNIFTY F&O expiry from Thursday to Friday from 07-Jul-2023. Withdrawn 27-Jun-2023.",
+   "effective_from": "2023-07-07",
+   "value": "NOT IMPLEMENTED (Friday proposal withdrawn)",
+   "previous_value": "Thursday",
+   "source_title": "NSE/FAOP/56967 (06-Jun-2023), withdrawn by NSE/FAOP/57312 (27-Jun-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57312.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. Do not apply this in a backtest. The first Friday expiry would have been 14-Jul-2023.",
+   "origin": "research",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "not implemented"
+   ]
+  },
+  {
+   "id": "IN-111",
+   "family": "weekly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY weekly expiry moved from Wednesday to Monday",
+   "effective_from": "2023-08-17",
+   "value": "Monday",
+   "previous_value": "Wednesday",
+   "source_title": "NSE/FAOP/57538 (12-Jul-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57538.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. 16-Aug-2023 stayed on Wednesday, and the first Monday expiry was 21-Aug-2023. The fo17AUG2023 bhavcopy shows 21-Aug, 28-Aug, 04-Sep, 11-Sep and 18-Sep (Mon).",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:MIDCPNIFTY"
+   ],
+   "weekday": 0,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-112",
+   "family": "monthly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY monthly contracts moved from the last Wednesday to the last Monday",
+   "effective_from": "2023-08-17",
+   "value": "last Monday",
+   "previous_value": "last Wednesday",
+   "source_title": "NSE/FAOP/57538 (12-Jul-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57538.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The Aug-2023 monthly of 28-Aug-2023 is now verified in https://nsearchives.nseindia.com/content/historical/DERIVATIVES/2023/AUG/fo17AUG2023bhav.csv.zip, along with 25-Sep and 30-Oct-2023.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:MIDCPNIFTY"
+   ],
+   "weekday": 0,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-095",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY weekly options expiry moved from Thursday to Wednesday (the monthly-expiry week stays on the monthly's last Thursday)",
+   "effective_from": "2023-09-04",
+   "value": "Wednesday",
+   "previous_value": "Thursday",
+   "source_title": "NSE/FAOP/57540 (12-Jul-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP57540.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed, including the annexure (OCR). Weeklies were re-dated at 01-Sep-2023 EOD: 07-Sep to 06-Sep, 14-Sep to 13-Sep, 21-Sep to 20-Sep, 05-Oct to 04-Oct. The monthlies (28-Sep, 26-Oct, 30-Nov) and quarterlies were unchanged.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKNIFTY"
+   ],
+   "weekday": 2,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-127",
+   "family": "weekly_expiry_day",
+   "instrument": "BANKEX",
+   "rule": "BANKEX weekly and monthly expiry moved from Friday to Monday / last Monday",
+   "effective_from": "2023-10-16",
+   "value": "Monday (weekly) / last Monday (monthly)",
+   "previous_value": "Friday / last Friday",
+   "source_title": "BSE notice 20230830-8 (30-Aug-2023)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20230830-8",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. All Friday contracts were force-expired at 13-Oct-2023 EOD. Gap RESOLVED: the first Monday expiry was 16-Oct-2023 itself, a contract listed and expiring on its first trading day. It appears in https://www.bseindia.com/download/Bhavcopy/Derivative/bhavcopy16-10-23.zip.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKEX",
+    "expiry:monthly:BANKEX"
+   ],
+   "weekday": 0,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-096",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY monthly and quarterly contracts moved from the last Thursday to the last Wednesday",
+   "effective_from": "2024-03-01",
+   "value": "last Wednesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/60011 (28-Dec-2023)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP60011.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed (annexure via OCR). Contracts were re-dated at 29-Feb-2024 EOD: 28-Mar to 27-Mar, 25-Apr to 24-Apr, 30-May to 29-May, 27-Jun to 26-Jun, 26-Sep to 25-Sep, 26-Dec to 24-Dec-2024. The fo01MAR2024 bhavcopy matches.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKNIFTY"
+   ],
+   "weekday": 2,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-176",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "Slab charges cut by Rs 0.02/lakh",
+   "effective_from": "2024-04-01",
+   "value": "Rs 1.88/1.83/1.78/1.73 per lakh by slab, each side",
+   "previous_value": "Rs 1.90/1.85/1.80/1.75",
+   "note": "Read by Task C; the research rows went from the Apr-2023 rollback straight to Oct-2024",
+   "source_title": "NSE/FA/61137 dated 14-Mar-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA61137.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1.88e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-177",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "Slab charges on premium cut",
+   "effective_from": "2024-04-01",
+   "value": "Flat Rs 2,500 up to Rs 3 cr; then Rs 49.50/47.00/42.00/37.00/29.50 per lakh",
+   "previous_value": "Rs 50.00/47.50/42.50/37.50/30.00",
+   "note": "Read by Task C",
+   "source_title": "NSE/FA/61137 dated 14-Mar-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA61137.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 0.000495,
+   "unit": "premium",
+   "side": "both",
+   "slab": "Rs 3-100 cr premium slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-187",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2024-04-01",
+   "value": "Rs 3.22/lakh each side",
+   "previous_value": "Rs 3.25",
+   "note": "FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/61137 dated 14-Mar-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA61137.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 3.22e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": "first slab",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-025",
+   "family": "Exchange transaction charges",
+   "instrument": "NIFTYNXT50 futures and options (NSE)",
+   "rule": "Transaction charges waived on the new index product",
+   "effective_from": "2024-04-24",
+   "value": "Nil from 24-Apr-2024 to 31-Oct-2024",
+   "previous_value": "n/a (new product)",
+   "note": "Business Standard reports NSE circular dated 23-Apr-2024; circular number not found and primary text not read",
+   "source_title": "Business Standard: NSE to waive fees for Nifty Next 50 F&O trading in first 6 months (23-Apr-2024)",
+   "source_url": "https://www.business-standard.com/markets/capital-market-news/nse-to-waive-fees-for-nifty-next-50-f-o-trading-in-first-6-months-124042300795_1.html",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "NIFTYNXT50"
+   ],
+   "until": "2024-10-31",
+   "keys": [
+    "txn:waiver:NIFTYNXT50"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ]
+  },
+  {
+   "id": "IN-151",
+   "family": "lot_size",
+   "instrument": "NIFTYNXT50",
+   "rule": "contract_launch_lot_size",
+   "effective_from": "2024-04-24",
+   "value": "10",
+   "previous_value": "n/a (new contract)",
+   "note": "ADDED. F&O on Nifty Next 50 launched w.e.f. 24-Apr-2024, monthly contracts only, contract size 10.",
+   "source_title": "NSE/FAOP/61629 (Circular 44/2024) Introduction of F&O on Nifty Next 50 Index, 18-Apr-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP61629.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 10,
+   "symbols": [
+    "NIFTYNXT50"
+   ],
+   "keys": [
+    "lot:NIFTYNXT50"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-195",
+   "family": "monthly_expiry_day",
+   "instrument": "NIFTYNXT50",
+   "rule": "NIFTYNXT50 monthly contracts expire on the last Friday",
+   "effective_from": "2024-04-24",
+   "value": "last Friday",
+   "previous_value": null,
+   "note": "From the previous_value of the 2-Jan-2025 research row; dated from the launch day",
+   "source_title": "NSE consolidated (from IN-055's previous value)",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "task-c",
+   "keys": [
+    "expiry:monthly:NIFTYNXT50"
+   ],
+   "weekday": 4,
+   "symbols": [
+    "NIFTYNXT50"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-148",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-04-26",
+   "value": "25",
+   "previous_value": "50",
+   "note": "Confirmed. Only the Apr-2024 monthly (expiring 25-Apr-2024) kept 50. Every contract trading from 26-Apr-2024 (weekly, monthly, quarterly, half-yearly) carries 25. First weekly at 25: 02-May-2024. First monthly at 25: 30-May-2024. BANKNIFTY unchanged at 15.",
+   "source_title": "NSE/FAOP/61415 (Circular 37/2024), 02-Apr-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP61415.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-149",
+   "family": "lot_size",
+   "instrument": "FINNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-04-26",
+   "value": "25",
+   "previous_value": "40",
+   "note": "Confirmed. Monthlies expiring 30-Apr, 28-May and 25-Jun-2024, and weeklies up to 23-Jul-2024, keep 40. First monthly at 25: 30-Jul-2024. First weekly at 25: 06-Aug-2024.",
+   "source_title": "NSE/FAOP/61415 (Circular 37/2024), 02-Apr-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP61415.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-150",
+   "family": "lot_size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-04-26",
+   "value": "50",
+   "previous_value": "75",
+   "note": "Confirmed. Monthlies expiring 29-Apr, 27-May and 24-Jun-2024, and weeklies up to 22-Jul-2024, keep 75. First monthly at 50: 29-Jul-2024. First weekly at 50: 05-Aug-2024.",
+   "source_title": "NSE/FAOP/61415 (Circular 37/2024), 02-Apr-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP61415.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 50,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-003",
+   "family": "STT",
+   "instrument": "Index futures",
+   "rule": "STT on sale of futures (seller)",
+   "effective_from": "2024-10-01",
+   "value": "0.02%",
+   "previous_value": "0.0125%",
+   "note": "Finance (No.2) Act 2024, assent 16-Aug-2024",
+   "source_title": "NSE/FATAX/63809 dated 9-Sep-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX63809.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0002,
+   "unit": "value",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_futures"
+   ],
+   "regime": "STT on F&O raised (Finance (No. 2) Act 2024)",
+   "flags": []
+  },
+  {
+   "id": "IN-007",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on sale of option (seller), on premium",
+   "effective_from": "2024-10-01",
+   "value": "0.10% of premium",
+   "previous_value": "0.0625%",
+   "source_title": "NSE/FATAX/63809 dated 9-Sep-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX63809.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.001,
+   "unit": "premium",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-026",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "Flat, uniform rate for all members (SEBI 'true to label' circular SEBI/HO/MRD/TPD-1/P/CIR/2024/92 of 1-Jul-2024)",
+   "effective_from": "2024-10-01",
+   "value": "Rs 1.73/lakh each side (0.00173%) + IPFT Rs 10/cr",
+   "previous_value": "slabs Rs 1.90-1.75/lakh",
+   "note": "FA64232 gives the transaction charge only; FA73061 confirms that the Rs 10/cr IPFT contribution continued alongside it (Rs 183/cr total outflow)",
+   "source_title": "NSE/FA/64232 dated 27-Sep-2024; NSE/FA/73061",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA64232.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1.73e-05,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-027",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "Flat, uniform rate on premium for all members",
+   "effective_from": "2024-10-01",
+   "value": "Rs 35.03/lakh premium each side (0.03503%) + IPFT Rs 50/cr",
+   "previous_value": "slabs Rs 50.00-30.00/lakh + Rs 2,500 flat",
+   "note": "IPFT continuation confirmed in FA73061 (Rs 3,553/cr total)",
+   "source_title": "NSE/FA/64232 dated 27-Sep-2024; NSE/FA/73061",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA64232.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0003503,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-028",
+   "family": "Exchange transaction charges",
+   "instrument": "SENSEX and BANKEX options (BSE)",
+   "rule": "Flat true-to-label charge on premium",
+   "effective_from": "2024-10-01",
+   "value": "Rs 3,250/crore of premium (0.0325%)",
+   "note": "Source is BSE's own Q2FY25 earnings-call transcript filed with NSE, not the BSE notice. Press reports say SENSEX50 and stock options stayed at Rs 500/cr premium and futures at nil; previous SENSEX/BANKEX rate not verified",
+   "source_title": "BSE Q2FY25 earnings call transcript (filed 19-Nov-2024)",
+   "source_url": "https://nsearchives.nseindia.com/corporate/BSE_19112024165318_NSEIntimation.pdf",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "rate": 0.000325,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "SENSEX",
+    "BANKEX"
+   ],
+   "keys": [
+    "txn:bse_index_options"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ]
+  },
+  {
+   "id": "IN-188",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2024-10-01",
+   "value": "Rs 2.97/lakh each side",
+   "previous_value": "slabs Rs 3.22-2.97",
+   "note": "uniform true-to-label rate; FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/64232 dated 27-Sep-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA64232.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 2.97e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": null,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-060",
+   "family": "Position limits",
+   "instrument": "Index futures and index options (trading member, prop + clients)",
+   "rule": "Trading member position limit per index, gross notional",
+   "effective_from": "2024-10-15",
+   "value": "Higher of 15% of OI or Rs 7,500 cr (futures and options separately)",
+   "previous_value": "Not verified; reportedly higher of 15% of OI or Rs 500 cr",
+   "note": "Text read in the Annexure of SEBI circular 2025/79; the Oct-2024 originating instrument was not read",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2025/79, Annexure-1 clauses 1.3.2.3.1 and 2.3.2.3.1",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748521484014.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-040",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "BANKNIFTY options (NSE)",
+   "rule": "Weekly options discontinued",
+   "effective_from": "2024-11-14",
+   "value": "Last weekly expiry 13-Nov-2024; monthly only after that",
+   "source_title": "NSE/FAOP/64506 dated 10-Oct-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-097",
+   "family": "weekly_series_status",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY weekly options discontinued (SEBI one-weekly-benchmark rule)",
+   "effective_from": "2024-11-14",
+   "value": "no weekly series (monthly/quarterly only)",
+   "previous_value": "weekly options expiring Wednesday",
+   "source_title": "NSE/FAOP/64506 (10-Oct-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The last weekly expiry was 13-Nov-2024.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKNIFTY"
+   ],
+   "weekday": null,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-043",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "SENSEX50 options (BSE)",
+   "rule": "Weekly options discontinued from 14-Nov-2024 EOD; SENSEX keeps weekly",
+   "effective_from": "2024-11-15",
+   "value": "Last weekly expiry 14-Nov-2024; no new weeklies generated",
+   "note": "Was a combined SENSEX50/BANKEX row (2024-11-15) from a Zerodha bulletin; now split and read in the BSE notice",
+   "source_title": "BSE notice 20241003-42 dated 3-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241003-42",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "SENSEX50"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-041",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "MIDCPNIFTY options (NSE)",
+   "rule": "Weekly options discontinued",
+   "effective_from": "2024-11-19",
+   "value": "Last weekly expiry 18-Nov-2024",
+   "source_title": "NSE/FAOP/64506 dated 10-Oct-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-044",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "BANKEX options (BSE)",
+   "rule": "Weekly options discontinued from 18-Nov-2024 EOD",
+   "effective_from": "2024-11-19",
+   "value": "Last weekly expiry 18-Nov-2024; no new weeklies generated",
+   "note": "Corrected: the date was 2024-11-15 in the combined row",
+   "source_title": "BSE notice 20241003-42 dated 3-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241003-42",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-113",
+   "family": "weekly_series_status",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY weekly options discontinued (SEBI one-weekly-benchmark rule)",
+   "effective_from": "2024-11-19",
+   "value": "no weekly series (monthly only)",
+   "previous_value": "weekly options expiring Monday",
+   "source_title": "NSE/FAOP/64506 (10-Oct-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The last weekly expiry was 18-Nov-2024.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:MIDCPNIFTY"
+   ],
+   "weekday": null,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-128",
+   "family": "weekly_series_status",
+   "instrument": "BANKEX",
+   "rule": "BANKEX weekly derivatives discontinued (SEBI one-weekly-benchmark rule)",
+   "effective_from": "2024-11-19",
+   "value": "no weekly series (monthly only)",
+   "previous_value": "weekly expiring Monday",
+   "source_title": "BSE notice 20241003-42 (03-Oct-2024)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241003-42",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The notice discontinues weeklies from 18-Nov-2024 EOD. The BSE bhavcopies show BANKEX 18-Nov-2024 as the last weekly; the 19-Nov file lists only the monthlies 25-Nov-2024 and 27-Jan-2025. SENSEX50 weeklies ended 14-Nov-2024.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:BANKEX"
+   ],
+   "weekday": null,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-084",
+   "family": "weekly_series_status",
+   "instrument": "ALL",
+   "rule": "SEBI: each exchange may offer weekly-expiry derivatives on only ONE of its benchmark indices",
+   "effective_from": "2024-11-20",
+   "value": "one weekly benchmark per exchange",
+   "previous_value": "multiple weekly index series per exchange",
+   "source_title": "SEBI circular SEBI/HO/MRD/TPD-1/P/CIR/2024/132 dated 01-Oct-2024, para 5.5",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: paras 5.5.2-5.5.3 are effective 20-Nov-2024. Para 5.6 adds a 2% ELM on short options on their expiry day, also from 20-Nov-2024.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": "SEBI F&O measures: one weekly index per exchange, larger lots",
+   "flags": []
+  },
+  {
+   "id": "IN-091",
+   "family": "weekly_series_status",
+   "instrument": "NIFTY",
+   "rule": "NIFTY is NSE's single retained weekly-expiry index under SEBI's one-benchmark rule",
+   "effective_from": "2024-11-20",
+   "value": "weekly options retained",
+   "previous_value": "weekly options (one of four NSE weekly indices)",
+   "source_title": "NSE/FAOP/64506 (10-Oct-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The NSE bhavcopy of 20-Nov-2026 shows Tuesday weeklies only for NIFTY; BANKNIFTY, FINNIFTY and MIDCPNIFTY are monthly only.",
+   "origin": "research",
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-104",
+   "family": "weekly_series_status",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY weekly options discontinued (SEBI one-weekly-benchmark rule)",
+   "effective_from": "2024-11-20",
+   "value": "no weekly series (monthly only)",
+   "previous_value": "weekly options expiring Tuesday",
+   "source_title": "NSE/FAOP/64506 (10-Oct-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The last weekly expiry was 19-Nov-2024.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:FINNIFTY"
+   ],
+   "weekday": null,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-119",
+   "family": "weekly_series_status",
+   "instrument": "SENSEX",
+   "rule": "SENSEX is BSE's single retained weekly index (BANKEX and SENSEX50 weeklies dropped)",
+   "effective_from": "2024-11-20",
+   "value": "weekly retained",
+   "previous_value": "weekly (one of three BSE weekly indices)",
+   "source_title": "BSE notice 20241003-42 (03-Oct-2024)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241003-42",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed by implication. The BSE bhavcopy of 19-Nov-2024 shows SENSEX Friday weeklies continuing.",
+   "origin": "research",
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-039",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index options (all exchanges)",
+   "rule": "Weekly expiry rationalisation: one benchmark index per exchange may have weekly expiry",
+   "effective_from": "2024-11-21",
+   "value": "NSE: weekly only on NIFTY",
+   "note": "SEBI's date of 20-Nov-2024 was a trading holiday (Maharashtra election), per NSE/FAOP/64990",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132 dated 1-Oct-2024, para 5.5",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-042",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "FINNIFTY options (NSE)",
+   "rule": "Weekly options discontinued",
+   "effective_from": "2024-11-21",
+   "value": "Last weekly expiry 19-Nov-2024",
+   "note": "20-Nov-2024 was a holiday",
+   "source_title": "NSE/FAOP/64506 dated 10-Oct-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64506.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-045",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index options",
+   "rule": "Additional ELM of 2% on short options expiring that day (both those open at the start of the day and those opened intraday)",
+   "effective_from": "2024-11-21",
+   "value": "+2% ELM on expiry day",
+   "previous_value": "none",
+   "note": "SEBI's date of 20-Nov-2024 was a holiday",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132, para 5.6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-046",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index futures and options",
+   "rule": "Minimum contract value at introduction; review band",
+   "effective_from": "2024-11-21",
+   "value": "At least Rs 15 lakh at introduction; Rs 15-20 lakh at review",
+   "previous_value": "Rs 5-10 lakh (set in 2015)",
+   "note": "Applies to new contracts introduced after 20-Nov-2024",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132, para 5.4",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-047",
+   "family": "Lot size",
+   "instrument": "NIFTY",
+   "rule": "Lot revision under the Rs 15 lakh minimum",
+   "effective_from": "2024-11-21",
+   "value": "75",
+   "previous_value": "25",
+   "note": "Applies to new contracts from 21-Nov-2024. Last weekly on lot 25: 19-Dec-2024; first weekly on lot 75: 2-Jan-2025. Last monthly on lot 25: 30-Jan-2025; first on lot 75: 27-Feb-2025. Existing quarterly and half-yearly contracts moved to lot 75 at 26-Dec-2024 EOD",
+   "source_title": "NSE/FAOP/64625 dated 18-Oct-2024; NSE/FAOP/64990 dated 8-Nov-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 75,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-153"
+   ]
+  },
+  {
+   "id": "IN-048",
+   "family": "Lot size",
+   "instrument": "BANKNIFTY",
+   "rule": "Lot revision",
+   "effective_from": "2024-11-21",
+   "value": "30",
+   "previous_value": "15",
+   "note": "Corrected expiry dates: FAOP64625 listed the last monthly on lot 15 as 29-Jan-2025 and the first on lot 30 as 26-Feb-2025. NSE/FAOP/65336 then moved BANKNIFTY monthlies to the last Thursday, so the real dates are 30-Jan-2025 (last on 15) and 27-Feb-2025 (first on 30). Quarterly contracts were revised at 24-Dec-2024 EOD",
+   "source_title": "NSE/FAOP/64625; NSE/FAOP/64990; NSE/FAOP/65336",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-155"
+   ]
+  },
+  {
+   "id": "IN-049",
+   "family": "Lot size",
+   "instrument": "FINNIFTY",
+   "rule": "Lot revision",
+   "effective_from": "2024-11-21",
+   "value": "65",
+   "previous_value": "25",
+   "note": "Corrected: the first monthly on lot 65 is 27-Feb-2025, not 25-Feb-2025, because FAOP65336 re-dated it to the last Thursday. The last monthly on lot 25 was 30-Jan-2025",
+   "source_title": "NSE/FAOP/64625; NSE/FAOP/64990; NSE/FAOP/65336",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 65,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-157"
+   ]
+  },
+  {
+   "id": "IN-050",
+   "family": "Lot size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "Lot revision",
+   "effective_from": "2024-11-21",
+   "value": "120",
+   "previous_value": "50",
+   "note": "Corrected: the first monthly on lot 120 is 27-Feb-2025, not 24-Feb-2025 (re-dated by FAOP65336). The last monthly on lot 50 was 30-Jan-2025",
+   "source_title": "NSE/FAOP/64625; NSE/FAOP/64990; NSE/FAOP/65336",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 120,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-158"
+   ]
+  },
+  {
+   "id": "IN-051",
+   "family": "Lot size",
+   "instrument": "NIFTYNXT50",
+   "rule": "Lot revision",
+   "effective_from": "2024-11-21",
+   "value": "25",
+   "previous_value": "10",
+   "note": "Corrected: the first monthly on lot 25 is 27-Feb-2025, not 28-Feb-2025 (re-dated by FAOP65336). The last monthly on lot 10 was 30-Jan-2025",
+   "source_title": "NSE/FAOP/64625; NSE/FAOP/64990; NSE/FAOP/65336",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "NIFTYNXT50"
+   ],
+   "keys": [
+    "lot:NIFTYNXT50"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-159"
+   ]
+  },
+  {
+   "id": "IN-053",
+   "family": "Lot size",
+   "instrument": "BANKEX (BSE)",
+   "rule": "Lot revision for contracts introduced after 20-Nov-2024",
+   "effective_from": "2024-11-21",
+   "value": "30",
+   "previous_value": "15",
+   "note": "Existing Nov-2024 to Jan-2025 monthlies keep 15. Exact first trading date for new monthlies not stated beyond 'after November 2024 monthly expiry'",
+   "source_title": "BSE notice 20241021-13 dated 21-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [
+    "lot:BANKEX"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-162",
+    "conflict with IN-162: 2024-11-21 here, 2024-11-26 there"
+   ]
+  },
+  {
+   "id": "IN-054",
+   "family": "Lot size",
+   "instrument": "SENSEX50 (BSE)",
+   "rule": "Lot revision for contracts introduced after 20-Nov-2024",
+   "effective_from": "2024-11-21",
+   "value": "60",
+   "previous_value": "25",
+   "note": "Existing Nov-2024 to Jan-2025 monthlies keep 25",
+   "source_title": "BSE notice 20241021-13 dated 21-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 60,
+   "symbols": [
+    "SENSEX50"
+   ],
+   "keys": [
+    "lot:SENSEX50"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-163"
+   ]
+  },
+  {
+   "id": "IN-152",
+   "family": "contract_value",
+   "instrument": "ALL_INDEX_DERIVATIVES",
+   "rule": "minimum_contract_value",
+   "effective_from": "2024-11-21",
+   "value": "Min Rs 15 lakh at introduction; lot set so that value on the review day is Rs 15-20 lakh",
+   "previous_value": "Rs 5-10 lakh (last set in 2015)",
+   "note": "Confirmed from SEBI 5.4.1 and 5.4.3: applies to 'new index derivatives contracts introduced after November 20, 2024'. 20-Nov-2024 was a holiday, so the first trade date was 21-Nov (NSE/FAOP/64990). SEBI/HO/MRD-PoD2/CIR/P/2024/00181 (30-Dec-2024), which NSE cites for later reviews, is the SEBI Master Circular for Stock Exchanges and Clearing Corporations. It consolidates these rules and is not a new lot rule; I read only its cover.",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132 Measures to strengthen equity index derivatives framework, 01-Oct-2024",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-153",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "75",
+   "previous_value": "25",
+   "note": "Confirmed. Applies to new contracts from trade date 21-Nov-2024 (64990); existing weeklies and monthlies keep 25 until expiry. Last weekly at 25: 19-Dec-2024; first weekly at 75: 02-Jan-2025. Last monthly at 25: 30-Jan-2025; first monthly at 75: 27-Feb-2025.",
+   "source_title": "NSE/FAOP/64625 (Circular 128/2024), 18-Oct-2024; NSE/FAOP/64672, 22-Oct-2024; NSE/FAOP/64990, 08-Nov-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 75,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-155",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "30",
+   "previous_value": "15",
+   "note": "Confirmed. Last monthly at 15: 29-Jan-2025; first monthly at 30: 26-Feb-2025. BANKNIFTY weeklies were discontinued; the last weekly expiry was 13-Nov-2024 (NSE/FAOP/64506).",
+   "source_title": "NSE/FAOP/64625 / 64672 / 64990",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-157",
+   "family": "lot_size",
+   "instrument": "FINNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "65",
+   "previous_value": "25",
+   "note": "Confirmed. Last monthly at 25: 28-Jan-2025; first monthly at 65: 25-Feb-2025. The last weekly expiry was 19-Nov-2024 (64506).",
+   "source_title": "NSE/FAOP/64625 / 64672 / 64990",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 65,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-158",
+   "family": "lot_size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "120",
+   "previous_value": "50",
+   "note": "Confirmed. Last monthly at 50: 27-Jan-2025; first monthly at 120: 24-Feb-2025. The last weekly expiry was 18-Nov-2024 (64506).",
+   "source_title": "NSE/FAOP/64625 / 64672 / 64990",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 120,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-159",
+   "family": "lot_size",
+   "instrument": "NIFTYNXT50",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "25",
+   "previous_value": "10",
+   "note": "ADDED. Applies to new contracts from 21-Nov-2024. Last monthly at 10: 31-Jan-2025; first monthly at 25: 28-Feb-2025. Unchanged at 25 in the 67372 and 70616 reviews.",
+   "source_title": "NSE/FAOP/64625 / 64672 / 64990",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64625.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "NIFTYNXT50"
+   ],
+   "keys": [
+    "lot:NIFTYNXT50"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-163",
+   "family": "lot_size",
+   "instrument": "SENSEX50",
+   "rule": "lot_size",
+   "effective_from": "2024-11-21",
+   "value": "60",
+   "previous_value": "25",
+   "note": "ADDED. The BSE table lists BSE Sensex 50 at an existing 25, revised to 60, for contracts introduced after 20-Nov-2024. Nov-2024, Dec-2024 and Jan-2025 monthlies keep 25; new monthlies are generated after the Nov-2024 monthly expiry (last Thursday, 28-Nov-2024), so the first trade at 60 would be 29-Nov-2024 (inference). The Jan-2025 monthly expiry moved to 28-Jan-2025 (20241128-70).",
+   "source_title": "BSE Notice 20241021-13, 21-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 60,
+   "symbols": [
+    "SENSEX50"
+   ],
+   "keys": [
+    "lot:SENSEX50"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-052",
+   "family": "Lot size",
+   "instrument": "SENSEX (BSE)",
+   "rule": "Lot revision for contracts introduced after 20-Nov-2024",
+   "effective_from": "2024-11-25",
+   "value": "20",
+   "previous_value": "10",
+   "note": "Date corrected from 2024-11-21. New weekly contracts were generated at 22-Nov-2024 EOD, so the first trading day was 25-Nov-2024. Weeklies up to 3-Jan-2025 keep lot 10, and weeklies from 10-Jan-2025 use lot 20. The Nov-2024, Dec-2024 and Jan-2025 monthlies keep lot 10. All long-dated contracts moved to lot 20 at 27-Dec-2024 EOD",
+   "source_title": "BSE notice 20241021-13 dated 21-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 20,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-160"
+   ]
+  },
+  {
+   "id": "IN-160",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "lot_size",
+   "effective_from": "2024-11-25",
+   "value": "20",
+   "previous_value": "10",
+   "note": "DATE CORRECTED from 2024-11-21. The notice applies the lot to contracts introduced after 20-Nov, but the first SENSEX contracts at 20 were 'New weekly contracts generated after November 20, 2024 (i.e. end of day on November 22, 2024)', so they first traded Mon 25-Nov-2024. New monthlies were generated after the Nov-2024 monthly expiry (Fri 29-Nov), so they first traded 02-Dec-2024. EXPIRY DATES CORRECTED for BSE 20241128-70, which moved SENSEX expiry to Tuesday for contracts expiring after 03-Jan-2025. Last weekly at 10: 03-Jan-2025. First weekly at 20: Tue 07-Jan-2025 (listed as 10-Jan, moved). Last monthly at 10: 28-Jan-2025 (was 31-Jan). First monthly at 20: Feb-2025, last Tuesday = 25-Feb-2025 (calendar), NOT Zerodha's 28-Feb. SENSEX 50 went 25 to 60 (see added row).",
+   "source_title": "BSE Notice 20241021-13 Changes in Market Lot for Index Derivatives Contracts, 21-Oct-2024; BSE Notice 20241128-70 Change in expiry day of Index derivatives contracts",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 20,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-162",
+   "family": "lot_size",
+   "instrument": "BANKEX",
+   "rule": "lot_size",
+   "effective_from": "2024-11-26",
+   "value": "30",
+   "previous_value": "15",
+   "note": "DATE CORRECTED from 2024-11-21. Only new monthlies 'generated after November 20, 2024 (post-November 2024 monthly expiry)' carry 30. The BANKEX Nov-2024 monthly expired on the last Monday, 25-Nov-2024, so the first contract at 30 (Feb-2025) traded from 26-Nov-2024. The BANKEX weekly was discontinued; its last expiry was 18-Nov-2024. EXPIRY DATES CORRECTED for 20241128-70 (monthly expiry moved to the last Tuesday): last monthly at 15 = 28-Jan-2025 (BSE's own illustration, was 27-Jan); first monthly at 30 = 25-Feb-2025 (calendar), not Zerodha's 24-Feb.",
+   "source_title": "BSE Notice 20241021-13, 21-Oct-2024; BSE Notice 20241128-70",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKEX"
+   ],
+   "keys": [
+    "lot:BANKEX"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with IN-053: 2024-11-26 here, 2024-11-21 there"
+   ]
+  },
+  {
+   "id": "IN-156",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "existing_quarterly_lot_conversion",
+   "effective_from": "2024-12-26",
+   "value": "30",
+   "previous_value": "15",
+   "note": "Confirmed: converted 'December 24, 2024, EOD'. 25-Dec was a holiday, so 26-Dec-2024 is the first trading day at 30.",
+   "source_title": "NSE/FAOP/64625 annexure / NSE/FAOP/64672",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64672.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-154",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "existing_quarterly_halfyearly_lot_conversion",
+   "effective_from": "2024-12-27",
+   "value": "75",
+   "previous_value": "25",
+   "note": "Confirmed: existing quarterly and half-yearly contracts 'revised from December 26, 2024, EOD'. The 64672 corrigendum fixed the far-month note to Dec-2024.",
+   "source_title": "NSE/FAOP/64625 annexure, corrected by NSE/FAOP/64672",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP64672.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-161",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "existing_long_dated_lot_conversion",
+   "effective_from": "2024-12-30",
+   "value": "20",
+   "previous_value": "10",
+   "note": "Confirmed: 'On December 27, 2024, End of Day, the market lot for all long-dated BSE SENSEX contracts shall change'. Mon 30-Dec-2024 is the first trading day at 20. Expiry days of these contracts moved to Tuesday at 31-Dec-2024 EOD (20241128-70).",
+   "source_title": "BSE Notice 20241021-13, 21-Oct-2024",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241021-13",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-056",
+   "family": "Expiry day",
+   "instrument": "BSE SENSEX, BANKEX, SENSEX50",
+   "rule": "BSE expiry days revised (SENSEX weekly Friday to Tuesday)",
+   "effective_from": "2025-01-01",
+   "value": "Tuesday",
+   "previous_value": "SENSEX Friday; BANKEX Monday; SENSEX50 Thursday",
+   "note": "Missing from the original table. Secondary only; the BSE notice was not found",
+   "source_title": "Business Standard: Sensex, Bankex, Sensex 50 expiry days to change from 1 January (28-Nov-2024)",
+   "source_url": "https://www.business-standard.com/markets/stock-market-news/sensex-bankex-sensex-50-expiry-days-to-change-from-january-1-bse-124112801317_1.html",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "symbols": [
+    "SENSEX50",
+    "BANKEX",
+    "SENSEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source",
+    "duplicate of IN-120",
+    "duplicate of IN-121",
+    "duplicate of IN-129"
+   ]
+  },
+  {
+   "id": "IN-120",
+   "family": "weekly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX weekly expiry moved from Friday to Tuesday",
+   "effective_from": "2025-01-01",
+   "value": "Tuesday",
+   "previous_value": "Friday",
+   "source_title": "BSE notice 20241128-70 (28-Nov-2024)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241128-70",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. Re-dated at 31-Dec-2024 EOD; 03-Jan-2025 (Fri) was unchanged and was the last Friday weekly. 10-Jan was moved to 07-Jan-2025. The BSE bhavcopy of 01-Jan-2025 shows 03-Jan (Fri) and then 07, 14 and 21-Jan (Tue), including weekly futures.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:SENSEX"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-121",
+   "family": "monthly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX monthly, quarterly and semi-annual contracts moved from the last Friday to the last Tuesday",
+   "effective_from": "2025-01-01",
+   "value": "last Tuesday",
+   "previous_value": "last Friday",
+   "source_title": "BSE notice 20241128-70 (28-Nov-2024)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241128-70",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: Jan-2025 moved from 31-Jan to 28-Jan-25.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:SENSEX"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-129",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKEX",
+   "rule": "BANKEX monthly contracts moved from the last Monday to the last Tuesday",
+   "effective_from": "2025-01-01",
+   "value": "last Tuesday",
+   "previous_value": "last Monday",
+   "source_title": "BSE notice 20241128-70 (28-Nov-2024)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20241128-70",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: 27-Jan to 28-Jan-25 (BSE bhavcopy of 01-Jan-2025 shows 28-Jan and 25-Feb).",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKEX"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-055",
+   "family": "Expiry day",
+   "instrument": "BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50 monthly (NSE)",
+   "rule": "All non-NIFTY index monthly contracts expire on the last Thursday",
+   "effective_from": "2025-01-02",
+   "value": "Last Thursday of month",
+   "previous_value": "BANKNIFTY last Wed; FINNIFTY last Tue; MIDCPNIFTY last Mon; NIFTYNXT50 last Fri",
+   "note": "Effective EOD 1-Jan-2025. Existing contracts were re-dated, e.g. BANKNIFTY 29-Jan-25 became 30-Jan-25 and BANKNIFTY quarterly 31-Dec-25 became 24-Dec-25. NIFTY unchanged (Thursday)",
+   "source_title": "NSE/FAOP/65336 dated 29-Nov-2024",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP65336.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:NIFTYNXT50"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "NIFTYNXT50",
+    "MIDCPNIFTY",
+    "FINNIFTY",
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-098",
+    "duplicate of IN-105",
+    "duplicate of IN-114"
+   ]
+  },
+  {
+   "id": "IN-098",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY monthly and quarterly contracts moved from the last Wednesday to the last Thursday",
+   "effective_from": "2025-01-02",
+   "value": "last Thursday",
+   "previous_value": "last Wednesday",
+   "source_title": "NSE/FAOP/65336 (29-Nov-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP65336.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED note. The Dec-2025 quarterly moved from 31-Dec-25 to 24-Dec-25 (25-Dec holiday); the original note had the direction reversed. Re-dated at 01-Jan-2025 EOD: 29-Jan to 30-Jan, 26-Feb to 27-Feb, 26-Mar to 27-Mar, 25-Jun to 26-Jun, 24-Sep to 25-Sep-25. The 2025-01-02 bhavcopy matches.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-105",
+   "family": "monthly_expiry_day",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY monthly contracts moved from the last Tuesday to the last Thursday",
+   "effective_from": "2025-01-02",
+   "value": "last Thursday",
+   "previous_value": "last Tuesday",
+   "source_title": "NSE/FAOP/65336 (29-Nov-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP65336.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: 28-Jan to 30-Jan, 25-Feb to 27-Feb, 25-Mar to 27-Mar-25.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:FINNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-114",
+   "family": "monthly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY monthly contracts moved from the last Monday to the last Thursday",
+   "effective_from": "2025-01-02",
+   "value": "last Thursday",
+   "previous_value": "last Monday",
+   "source_title": "NSE/FAOP/65336 (29-Nov-2024)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP65336.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: 27-Jan to 30-Jan, 24-Feb to 27-Feb, 31-Mar to 27-Mar-25 (moved earlier).",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:MIDCPNIFTY"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-057",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index options (buyers)",
+   "rule": "Upfront collection of net option premium from buyers, included in upfront margin snapshots",
+   "effective_from": "2025-02-01",
+   "value": "Premium collected upfront",
+   "note": "Applies to the whole equity derivatives segment. 1-Feb-2025 was a Saturday with a special Budget-day session",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132, para 5.1",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": "Option premium collected upfront; no calendar-spread benefit on expiry day",
+   "flags": []
+  },
+  {
+   "id": "IN-058",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index futures and options",
+   "rule": "No calendar-spread margin benefit on expiry day for legs expiring that day; worst-scenario loss computed separately; ELM on futures spreads computed without offset",
+   "effective_from": "2025-02-01",
+   "value": "Calendar-spread benefit removed for the expiring leg",
+   "note": "Equity index derivatives only (para 5.2.4). Spreads between two non-expiring expiries keep the benefit",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2024/132, para 5.2",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2024/1727786261636.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-059",
+   "family": "SEBI F&O measures 2024",
+   "instrument": "Index futures and options",
+   "rule": "Intraday monitoring of existing position limits, at least 4 random snapshots a day",
+   "effective_from": "2025-04-01",
+   "value": "At least 4 intraday snapshots; NO penalty for intraday breaches, which are not treated as violations 'until further directions'",
+   "previous_value": "EOD monitoring only",
+   "note": "CORRECTED. Para 5.3.3 of SEBI 2024/132 extended EOD breach penalties to intraday breaches. SEBI 2025/41 of 28-Mar-2025 (para 3.2) reversed that before the 1-Apr-2025 start, and the 2025/79 Annexure (cl. 1.3.4.3) repeats the no-penalty rule",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2025/41 dated 28-Mar-2025",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/mar-2025/1743161645941.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-061",
+   "family": "Expiry day",
+   "instrument": "NSE index and stock derivatives",
+   "rule": "Announced move of all expiries to Monday (NIFTY weekly Thursday to Monday; monthlies last Thursday to last Monday)",
+   "effective_from": "2025-04-04",
+   "value": "NOT IMPLEMENTED: deferred on 27-Mar-2025",
+   "note": "Proposed in NSE/FAOP/66938 (4-Mar-2025). NSE/FAOP/67338 deferred it 'until further notice' pending the SEBI consultation of 27-Mar-2025. Do not apply in a backtest",
+   "source_title": "NSE/FAOP/66938 dated 4-Mar-2025; NSE/FAOP/67338 dated 27-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67338.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "not implemented"
+   ]
+  },
+  {
+   "id": "IN-088",
+   "family": "weekly_expiry_day",
+   "instrument": "ALL_NSE_INDEX",
+   "rule": "PROPOSED move of all NSE expiries to Monday / last Monday from 04-Apr-2025. Deferred 27-Mar-2025 and never implemented.",
+   "effective_from": "2025-04-04",
+   "value": "NOT IMPLEMENTED (Monday proposal deferred)",
+   "previous_value": "Thursday / last Thursday",
+   "source_title": "NSE/FAOP/66938 (04-Mar-2025); deferred by NSE/FAOP/67338 (27-Mar-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67338.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. Do not apply this in a backtest. The 2025-01-02 bhavcopy and the later 68747 circular show Thursday continuing to 28-Aug-2025.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "not implemented"
+   ]
+  },
+  {
+   "id": "IN-167",
+   "family": "lot_size",
+   "instrument": "SENSEX50",
+   "rule": "lot_size",
+   "effective_from": "2025-04-11",
+   "value": "75",
+   "previous_value": "60",
+   "note": "ADDED, values NOT confirmed. The BSE notice text says 1 index is in Annexure IV, revised 'with effect from April 11, 2025 only for July 2025 and subsequent expiries'; 2 indices are unchanged. Naming the index as SENSEX 50 and the values 60 to 75 comes from the earlier researcher's reading of the annexure, which I could not download.",
+   "source_title": "BSE Notice 20250401-8 Revision in Market lot of Derivatives contracts on Individual Stocks & Index",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250401-8",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "research",
+   "lot": 75,
+   "symbols": [
+    "SENSEX50"
+   ],
+   "keys": [
+    "lot:SENSEX50"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-062",
+   "family": "Lot size",
+   "instrument": "BANKNIFTY",
+   "rule": "Periodic lot review (March 2025 average)",
+   "effective_from": "2025-04-25",
+   "value": "35",
+   "previous_value": "30",
+   "note": "Applies to new contracts from 25-Apr-2025. The Apr, May and Jun-2025 monthlies stay on 30; the first monthly on 35 is 31-Jul-2025. All quarterly contracts trade on 35 from 25-Apr-2025. NIFTY 75, FINNIFTY 65 and NIFTYNXT50 25 unchanged",
+   "source_title": "NSE/FAOP/67372 dated 28-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67372.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 35,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-164"
+   ]
+  },
+  {
+   "id": "IN-063",
+   "family": "Lot size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "Periodic lot review",
+   "effective_from": "2025-04-25",
+   "value": "140",
+   "previous_value": "120",
+   "note": "First monthly on 140: 31-Jul-2025",
+   "source_title": "NSE/FAOP/67372 dated 28-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67372.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 140,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-166"
+   ]
+  },
+  {
+   "id": "IN-164",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-04-25",
+   "value": "35",
+   "previous_value": "30",
+   "note": "Confirmed. In force 25-Apr-2025. Monthlies expiring 24-Apr, 29-May and 26-Jun-2025 keep 30; first monthly at 35: 31-Jul-2025. New contracts generated from 24-Apr-2025 EOD carry 35. NIFTY 75, FINNIFTY 65 and NIFTYNXT50 25 unchanged.",
+   "source_title": "NSE/FAOP/67372 (Circular 50/2025), 28-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67372.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 35,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-165",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "existing_quarterly_lot_conversion",
+   "effective_from": "2025-04-25",
+   "value": "35",
+   "previous_value": "30",
+   "note": "ADDED as its own row. 67372 item 3: 'All quarterly contracts available for trading from trade date of April 25, 2025, onwards will be with the revised market lot size', so existing BANKNIFTY quarterlies converted to 35 from 25-Apr-2025.",
+   "source_title": "NSE/FAOP/67372 (Circular 50/2025), 28-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67372.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-166",
+   "family": "lot_size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-04-25",
+   "value": "140",
+   "previous_value": "120",
+   "note": "Confirmed. Monthlies expiring 24-Apr, 29-May and 26-Jun-2025 keep 120; first monthly at 140: 31-Jul-2025.",
+   "source_title": "NSE/FAOP/67372 (Circular 50/2025), 28-Mar-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP67372.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 140,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-064",
+   "family": "Expiry day",
+   "instrument": "All equity derivatives (all exchanges)",
+   "rule": "Expiries limited to Tuesday or Thursday per exchange; one weekly benchmark index option; all other contracts monthly at minimum, expiring in the last week; SEBI approval needed to change expiry day",
+   "effective_from": "2025-05-26",
+   "value": "Tuesday or Thursday",
+   "note": "This is the circular date. Exchange proposals were due 15-Jun-2025; the exchange rows below give the operative dates",
+   "source_title": "SEBI/HO/MRD/MRD-TPD-1/P/CIR/2025/76 dated 26-May-2025",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748266377271.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-065",
+   "family": "Position limits",
+   "instrument": "Index futures",
+   "rule": "Entity position limits per index, gross notional: FPI Cat I/MF/TM prop/clients = higher of 15% of futures OI or Rs 500 cr; FPI Cat II (non-individual) = higher of 10% or Rs 500 cr; FPI Cat II (individuals/family offices/corporates) = higher of 5% or Rs 500 cr; checked against previous day's market OI, with passive breaches excused",
+   "effective_from": "2025-07-01",
+   "value": "15% / 10% / 5% of OI or Rs 500 cr",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2025/79 dated 29-May-2025, para 5.5.2 and para 6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748521484014.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-066",
+   "family": "Position limits",
+   "instrument": "Index options",
+   "rule": "PAN-level delta-based (FutEq) EOD limits per index, with a glide path: breach intimated by 9 pm on T, reduce by end of T+1",
+   "effective_from": "2025-07-01",
+   "value": "Net FutEq Rs 1,500 cr; gross long or gross short FutEq Rs 10,000 cr each",
+   "previous_value": "notional-based limits (not verified)",
+   "note": "Glide path from 1-Jul-2025 to 5-Dec-2025. Extra exposure allowed if covered by stock holdings (shorts) or cash/G-secs (longs)",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2025/79, para 5.5.1, 5.5.4",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748521484014.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-124",
+   "family": "weekly_series_status",
+   "instrument": "SENSEX",
+   "rule": "SENSEX weekly FUTURES discontinued; none generated from 01-Jul-2025; weekly OPTIONS continue",
+   "effective_from": "2025-08-13",
+   "value": "no weekly futures",
+   "previous_value": "weekly futures listed",
+   "source_title": "BSE notice 20250623-59, para 5; SEBI letter in BSE 20250617-11",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250623-59",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The BSE bhavcopy of 11-Aug-2025 shows SENSEX IDF 12-Aug and then only 26-Aug and 25-Sep monthlies.",
+   "origin": "research",
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-067",
+   "family": "Expiry day",
+   "instrument": "NSE index (NIFTY weekly/monthly/quarterly/half-yearly; BANKNIFTY, FINNIFTY, MIDCPNIFTY, NIFTYNXT50 monthly) and stock derivatives",
+   "rule": "Expiry moved from Thursday to Tuesday (weekly: Tuesday; monthly: last Tuesday)",
+   "effective_from": "2025-09-01",
+   "value": "Tuesday; first Tuesday weekly expiry 2-Sep-2025",
+   "previous_value": "Thursday / last Thursday",
+   "note": "Contracts expiring on or before 31-Aug-2025 kept Thursday. New Tuesday contracts were generated from 26-Jun-2025 EOD. Long-dated NIFTY and BANKNIFTY options were re-dated at 31-Jul-2025 EOD. FAOP68747 replaced the 28-Aug-2025 re-dating of existing contracts that FAOP68685 had announced",
+   "source_title": "NSE/FAOP/68589 (17-Jun-2025), 68685 (23-Jun-2025), 68747 (25-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:NIFTYNXT50"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "NIFTYNXT50",
+    "MIDCPNIFTY",
+    "FINNIFTY",
+    "BANKNIFTY",
+    "NIFTY"
+   ],
+   "regime": "NSE expiries move to Tuesday",
+   "flags": [
+    "duplicate of IN-089",
+    "duplicate of IN-090",
+    "duplicate of IN-099",
+    "duplicate of IN-106",
+    "duplicate of IN-115"
+   ]
+  },
+  {
+   "id": "IN-068",
+   "family": "Expiry day",
+   "instrument": "BSE SENSEX and other BSE equity derivatives",
+   "rule": "BSE expiry moved to Thursday (weekly SENSEX Thursday; monthlies last Thursday)",
+   "effective_from": "2025-09-01",
+   "value": "Thursday",
+   "previous_value": "Tuesday",
+   "note": "From secondary sources only; BSE notice not read",
+   "source_title": "Business Standard: SEBI nod for Thursday expiry on BSE (17-Jun-2025)",
+   "source_url": "https://www.business-standard.com/amp/markets/news/bse-gets-sebi-approval-for-thursday-expiry-of-derivatives-contracts-125061700795_1.html",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source",
+    "duplicate of IN-122",
+    "duplicate of IN-123",
+    "duplicate of IN-130"
+   ]
+  },
+  {
+   "id": "IN-085",
+   "family": "regulatory_expiry_day_rule",
+   "instrument": "ALL",
+   "rule": "SEBI: all equity derivatives of an exchange expire only on Tuesday OR Thursday. One weekly benchmark index options contract is allowed on that day. All other contracts, including all benchmark index futures, have a minimum tenor of 1 month and expire on the last chosen weekday of the month. Changing the expiry day needs SEBI's prior approval.",
+   "effective_from": "2025-09-01",
+   "value": "NSE=Tuesday, BSE=Thursday",
+   "previous_value": "exchange free to choose any day",
+   "source_title": "SEBI circular SEBI/HO/MRD/MRD-TPD-1/P/CIR/2025/76 dated 26-May-2025 (paras 3.1-3.4); SEBI approvals quoted in NSE/FAOP/68589 and BSE 20250617-11 (17-Jun-2025)",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748266377271.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The circular itself has no effective date. 01-Sep-2025 comes from the SEBI approval letters, which say contracts expiring on or after 01-Sep-2025 use the new day. BSE's letter also bars fresh weekly index futures from 01-Jul-2025.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-089",
+   "family": "weekly_expiry_day",
+   "instrument": "NIFTY",
+   "rule": "NIFTY weekly options expire on Tuesday of the week (contracts expiring on or after 01-Sep-2025)",
+   "effective_from": "2025-09-01",
+   "value": "Tuesday",
+   "previous_value": "Thursday",
+   "source_title": "NSE/FAOP/68747 (25-Jun-2025), modifying 68685 (23-Jun-2025); based on 68589 (17-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The last Thursday weekly was 21-Aug-2025. The first Tuesday weekly was 02-Sep-2025, generated 24-Jul-2025 EOD. The 01-Sep-2025 UDiFF bhavcopy shows 02, 09, 16 and 23-Sep (Tue). 68747 overrides the re-dating of all contracts that 68685 had planned for 28-Aug-2025.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:NIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-090",
+   "family": "monthly_expiry_day",
+   "instrument": "NIFTY",
+   "rule": "NIFTY monthly, quarterly and half-yearly contracts expire on the last Tuesday of the expiry month",
+   "effective_from": "2025-09-01",
+   "value": "last Tuesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/68747 (25-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first Tuesday monthly was 30-Sep-2025. Long-dated contracts were re-dated at 31-Jul-2025 EOD: 25-Sep to 30-Sep-25, 24-Dec to 30-Dec-25, 26-Mar to 31-Mar-26 (later 30-Mar for a holiday), 31-Dec to 29-Dec-26. The first new Tuesday monthly was 28-Oct-25.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:NIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-099",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKNIFTY",
+   "rule": "BANKNIFTY monthly and quarterly contracts expire on the last Tuesday of the month",
+   "effective_from": "2025-09-01",
+   "value": "last Tuesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/68747 (25-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first was 30-Sep-2025. Quarterlies were re-dated at 31-Jul-2025 EOD (25-Sep to 30-Sep, 24-Dec to 30-Dec-25, 26-Mar to 31-Mar-26). 31-Mar-2026 then became 30-Mar-2026 for the holiday; this is verified in the 27-Feb-2026 bhavcopy and FAOP71777.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-106",
+   "family": "monthly_expiry_day",
+   "instrument": "FINNIFTY",
+   "rule": "FINNIFTY monthly contracts expire on the last Tuesday of the month",
+   "effective_from": "2025-09-01",
+   "value": "last Tuesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/68747 (25-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The Jun, Jul and Aug-2025 monthlies stayed on Thursday. The first Tuesday monthly was 30-Sep-2025, generated 26-Jun-2025 EOD.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:FINNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-115",
+   "family": "monthly_expiry_day",
+   "instrument": "MIDCPNIFTY",
+   "rule": "MIDCPNIFTY monthly contracts expire on the last Tuesday of the month",
+   "effective_from": "2025-09-01",
+   "value": "last Tuesday",
+   "previous_value": "last Thursday",
+   "source_title": "NSE/FAOP/68747 (25-Jun-2025)",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP68747.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. The first was 30-Sep-2025, which the 01-Sep-2025 bhavcopy shows.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:MIDCPNIFTY"
+   ],
+   "weekday": 1,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-122",
+   "family": "weekly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX weekly options expire on Thursday of the expiry week (contracts expiring on or after 01-Sep-2025)",
+   "effective_from": "2025-09-01",
+   "value": "Thursday",
+   "previous_value": "Tuesday",
+   "source_title": "BSE notices 20250617-11 (17-Jun-2025) and 20250623-59 (23-Jun-2025)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250623-59",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Gap RESOLVED from the raw HTML table. The 02-Sep-25 entry is the 'current cycle' date that was REPLACED by 04-Sep-25, generated 15-Jul-2025 EOD for trading from 16-Jul. No Tuesday weekly expired on 02-Sep-2025. The last Tuesday weekly was 19-Aug-2025 and the last Tuesday expiry was the 26-Aug-2025 monthly. The BSE bhavcopy of 01-Sep-2025 lists 04, 11 and 18-Sep (Thu) and no 02-Sep contract.",
+   "origin": "research",
+   "keys": [
+    "expiry:weekly:SENSEX"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-123",
+   "family": "monthly_expiry_day",
+   "instrument": "SENSEX",
+   "rule": "SENSEX monthly and long-dated contracts expire on the last Thursday of the month",
+   "effective_from": "2025-09-01",
+   "value": "last Thursday",
+   "previous_value": "last Tuesday",
+   "source_title": "BSE notice 20250623-59 (23-Jun-2025)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250623-59",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED note. '2nd Thursday' is not garbled text: it is the CURRENT expiry day of BSE single-stock monthlies (10-Jul, 14-Aug, 11-Sep-25), not of the indices. Re-dated at 24-Jun-2025 EOD: 30-Sep to 25-Sep-25, 30-Dec to 24-Dec-25, 31-Mar to 26-Mar-26 (later 25-Mar for a holiday, verified in the BSE bhavcopy of 13-Jan-2026), 29-Dec to 31-Dec-26.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:SENSEX"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "SENSEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-130",
+   "family": "monthly_expiry_day",
+   "instrument": "BANKEX",
+   "rule": "BANKEX monthly contracts expire on the last Thursday of the month",
+   "effective_from": "2025-09-01",
+   "value": "last Thursday",
+   "previous_value": "last Tuesday",
+   "source_title": "BSE notice 20250623-59 (23-Jun-2025)",
+   "source_url": "https://www.bseindia.com/markets/MarketInfo/DispNewNoticesCirculars.aspx?page=20250623-59",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed: 30-Sep to 25-Sep-25. The BSE bhavcopy of 25-Nov-2026 shows 26-Nov and 31-Dec-2026.",
+   "origin": "research",
+   "keys": [
+    "expiry:monthly:BANKEX"
+   ],
+   "weekday": 3,
+   "symbols": [
+    "BANKEX"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-069",
+   "family": "Position limits",
+   "instrument": "Index options",
+   "rule": "Entity-level intraday FutEq limits, checked with at least 4 random snapshots including one between 14:45 and 15:30, using the underlying price at the time of the snapshot",
+   "effective_from": "2025-10-01",
+   "value": "Intraday net FutEq Rs 5,000 cr; intraday gross FutEq Rs 10,000 cr per side",
+   "previous_value": "No intraday limit defined; EOD limits checked through snapshots for surveillance only",
+   "note": "Missing from the original table. Breaches lead to exchange examination; penalties apply only to expiry-day breaches (see the 2025-12-08 row). Index options only",
+   "source_title": "SEBI/HO/MRD/TPD/CIR/P/2025/122 dated 1-Sep-2025, paras 4.1-4.6, 4.10, 6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/sep-2025/1756745625835.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-073",
+   "family": "Lot size",
+   "instrument": "NIFTY",
+   "rule": "Periodic lot review (September 2025 average)",
+   "effective_from": "2025-10-29",
+   "value": "65",
+   "previous_value": "75",
+   "note": "Circular effective 28-Oct-2025 EOD. Weekly and monthly contracts on 75 run to 30-Dec-2025; the first weekly on 65 is 6-Jan-2026 and the first monthly 27-Jan-2026. Quarterly and half-yearly contracts were revised at 30-Dec-2025 EOD",
+   "source_title": "NSE/FAOP/70616 dated 3-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 65,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-168"
+   ]
+  },
+  {
+   "id": "IN-074",
+   "family": "Lot size",
+   "instrument": "BANKNIFTY",
+   "rule": "Periodic lot review",
+   "effective_from": "2025-10-29",
+   "value": "30",
+   "previous_value": "35",
+   "note": "First monthly on 30: 27-Jan-2026; quarterlies revised 30-Dec-2025 EOD",
+   "source_title": "NSE/FAOP/70616 dated 3-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-170"
+   ]
+  },
+  {
+   "id": "IN-075",
+   "family": "Lot size",
+   "instrument": "FINNIFTY",
+   "rule": "Periodic lot review",
+   "effective_from": "2025-10-29",
+   "value": "60",
+   "previous_value": "65",
+   "note": "First monthly on 60: 27-Jan-2026",
+   "source_title": "NSE/FAOP/70616 dated 3-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 60,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-172"
+   ]
+  },
+  {
+   "id": "IN-076",
+   "family": "Lot size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "Periodic lot review",
+   "effective_from": "2025-10-29",
+   "value": "120",
+   "previous_value": "140",
+   "note": "First monthly on 120: 27-Jan-2026. NIFTYNXT50 unchanged at 25",
+   "source_title": "NSE/FAOP/70616 dated 3-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 120,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": [
+    "duplicate of IN-173"
+   ]
+  },
+  {
+   "id": "IN-168",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-10-29",
+   "value": "65",
+   "previous_value": "75",
+   "note": "Confirmed. 'come into effect from October28, 2025 (EOD)', so new contracts trade from 29-Oct-2025. Weeklies and monthlies keep 75 up to the 30-Dec-2025 expiry. Last weekly at 75: 23-Dec-2025; first weekly at 65: 06-Jan-2026. Last monthly at 75: 30-Dec-2025; first monthly at 65: 27-Jan-2026. NIFTYNXT50 unchanged at 25.",
+   "source_title": "NSE/FAOP/70616 (Circular 176/2025), 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 65,
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [
+    "lot:NIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-170",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-10-29",
+   "value": "30",
+   "previous_value": "35",
+   "note": "Confirmed. Last monthly at 35: 30-Dec-2025; first monthly at 30: 27-Jan-2026.",
+   "source_title": "NSE/FAOP/70616 (Circular 176/2025), 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 30,
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [
+    "lot:BANKNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-172",
+   "family": "lot_size",
+   "instrument": "FINNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-10-29",
+   "value": "60",
+   "previous_value": "65",
+   "note": "Confirmed. Last monthly at 65: 30-Dec-2025; first monthly at 60: 27-Jan-2026.",
+   "source_title": "NSE/FAOP/70616 (Circular 176/2025), 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 60,
+   "symbols": [
+    "FINNIFTY"
+   ],
+   "keys": [
+    "lot:FINNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-173",
+   "family": "lot_size",
+   "instrument": "MIDCPNIFTY",
+   "rule": "lot_size",
+   "effective_from": "2025-10-29",
+   "value": "120",
+   "previous_value": "140",
+   "note": "Confirmed. Last monthly at 140: 30-Dec-2025; first monthly at 120: 27-Jan-2026.",
+   "source_title": "NSE/FAOP/70616 (Circular 176/2025), 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 120,
+   "symbols": [
+    "MIDCPNIFTY"
+   ],
+   "keys": [
+    "lot:MIDCPNIFTY"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-070",
+   "family": "Position limits",
+   "instrument": "Index options",
+   "rule": "FutEq EOD limits fully enforced: EOD excess checked the same day against holdings or cash; excess attracts additional surveillance deposit or penalty",
+   "effective_from": "2025-12-08",
+   "value": "Net Rs 1,500 cr / gross Rs 10,000 cr FutEq, no T+1 grace",
+   "note": "SEBI date 6-Dec-2025 (Saturday); first trading day 8-Dec-2025",
+   "source_title": "SEBI/HO/MRD/TPD-1/P/CIR/2025/79, para 5.5.4.7 and para 6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/may-2025/1748521484014.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-071",
+   "family": "Position limits",
+   "instrument": "Index options",
+   "rule": "Breach of the intraday FutEq limits on an expiry day attracts a penalty or additional surveillance deposit",
+   "effective_from": "2025-12-08",
+   "value": "Penalty/ASD for expiry-day breaches of the Rs 5,000 cr net / Rs 10,000 cr gross intraday limits",
+   "previous_value": "No penalty (examination only)",
+   "note": "Missing from the original table. Para 4.7 took effect on 6-Dec-2025 (Saturday); first trading day 8-Dec-2025",
+   "source_title": "SEBI/HO/MRD/TPD/CIR/P/2025/122 dated 1-Sep-2025, paras 4.7 and 6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/sep-2025/1756745625835.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-072",
+   "family": "Market structure",
+   "instrument": "Index and stock futures (current month; next month as well in the last 5 trading days before expiry)",
+   "rule": "Pre-open call auction session for F&O futures, 9:00-9:15 am (order entry 9:00 to 9:07-9:08 random close; matching to 9:12; buffer to 9:15). Not applicable to options or spreads",
+   "effective_from": "2025-12-08",
+   "value": "Pre-open call auction for futures",
+   "note": "Now verified in NSE/FAOP/71092, which says trading in the pre-open session commences 8-Dec-2025",
+   "source_title": "NSE/FAOP/71092 dated 3-Nov-2025; SEBI/HO/MRD/TPD-1/P/CIR/2025/79 para 5.6",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP71092.zip",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-169",
+   "family": "lot_size",
+   "instrument": "NIFTY",
+   "rule": "existing_quarterly_halfyearly_lot_conversion",
+   "effective_from": "2025-12-31",
+   "value": "65",
+   "previous_value": "75",
+   "note": "Confirmed: revised on 30-Dec-2025 EOD.",
+   "source_title": "NSE/FAOP/70616 annexure, 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "NIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-171",
+   "family": "lot_size",
+   "instrument": "BANKNIFTY",
+   "rule": "existing_quarterly_lot_conversion",
+   "effective_from": "2025-12-31",
+   "value": "30",
+   "previous_value": "35",
+   "note": "Confirmed: existing quarterlies revised on 30-Dec-2025 EOD.",
+   "source_title": "NSE/FAOP/70616 annexure, 03-Oct-2025",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP70616.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "scope": "conversion of existing long-dated contracts",
+   "symbols": [
+    "BANKNIFTY"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-029",
+   "family": "Exchange transaction charges",
+   "instrument": "Index futures (NSE)",
+   "rule": "IPFT increase rolled back and transaction charge raised by the same amount; total outflow unchanged",
+   "effective_from": "2026-03-02",
+   "value": "Rs 182.99/cr txn + Rs 0.01/cr IPFT = Rs 183/cr each side",
+   "previous_value": "Rs 173/cr txn + Rs 10/cr IPFT = Rs 183/cr",
+   "note": "Circular effective 1-Mar-2026 (Sunday); first trading day assumed to be 2-Mar-2026. Total cost unchanged",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1.8299e-05,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-030",
+   "family": "Exchange transaction charges",
+   "instrument": "Index options (NSE)",
+   "rule": "IPFT increase rolled back and transaction charge raised by the same amount; total outflow unchanged",
+   "effective_from": "2026-03-02",
+   "value": "Rs 3,552.99/cr premium txn + Rs 0.01/cr IPFT = Rs 3,553/cr each side",
+   "previous_value": "Rs 3,503 + Rs 50 = Rs 3,553/cr",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000355299,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-031",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index futures (NSE)",
+   "rule": "IPFT contribution back to its pre-April-2023 level",
+   "effective_from": "2026-03-02",
+   "value": "Rs 0.01/crore",
+   "previous_value": "Rs 10/crore",
+   "note": "Offset by a higher transaction charge (see row above)",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1e-09,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-032",
+   "family": "NSE IPFT contribution",
+   "instrument": "Index options (NSE)",
+   "rule": "IPFT contribution back to its pre-April-2023 level",
+   "effective_from": "2026-03-02",
+   "value": "Rs 0.01/crore of premium",
+   "previous_value": "Rs 50/crore of premium",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1e-09,
+   "unit": "premium",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-189",
+   "family": "Exchange transaction charges",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "NSE transaction charge on traded value, each side",
+   "effective_from": "2026-03-02",
+   "value": "Rs 3.07/lakh each side",
+   "previous_value": "Rs 297/cr txn + Rs 10/cr IPFT",
+   "note": "Rs 306.99/cr txn + Rs 0.01/cr IPFT = Rs 307/cr; effective 1-Mar-2026 (Sunday); FA46730 keeps concessional charges for EQ stocks outside NIFTY 50 / NEXT 50; not modelled",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 3.0699e-05,
+   "unit": "value",
+   "side": "both",
+   "slab": null,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "txn:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-192",
+   "family": "NSE IPFT contribution",
+   "instrument": "Equity cash market (NSE)",
+   "rule": "Member contribution to NSE IPFT, on traded value",
+   "effective_from": "2026-03-02",
+   "value": "Rs 0.01/crore",
+   "previous_value": null,
+   "note": "rolled back",
+   "source_title": "NSE/FA/73061 dated 27-Feb-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "rate": 1e-09,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "ipft:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-004",
+   "family": "STT",
+   "instrument": "Index futures",
+   "rule": "STT on sale of futures (seller)",
+   "effective_from": "2026-04-01",
+   "value": "0.05%",
+   "previous_value": "0.02%",
+   "note": "Finance Act 2026, assent 30-Mar-2026; applies to trades on or after 1-Apr-2026",
+   "source_title": "NSE/FATAX/73524 dated 31-Mar-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0005,
+   "unit": "value",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_futures"
+   ],
+   "regime": "STT on F&O raised (Finance Act 2026)",
+   "flags": []
+  },
+  {
+   "id": "IN-008",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on sale of option (seller), on premium",
+   "effective_from": "2026-04-01",
+   "value": "0.15% of premium",
+   "previous_value": "0.10%",
+   "source_title": "NSE/FATAX/73524 dated 31-Mar-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0015,
+   "unit": "premium",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-011",
+   "family": "STT",
+   "instrument": "Index options",
+   "rule": "STT on exercised option (purchaser), on intrinsic value",
+   "effective_from": "2026-04-01",
+   "value": "0.15% of intrinsic value",
+   "previous_value": "0.125%",
+   "source_title": "NSE/FATAX/73524 dated 31-Mar-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0015,
+   "unit": "intrinsic",
+   "side": "buy",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "stt:index_options_exercise"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-078",
+   "family": "Settlement / market timings",
+   "instrument": "Index derivatives (all exchanges)",
+   "rule": "Closing Auction Session (CAS) 3:15-3:35 pm in the cash segment for F&O stocks; the derivatives segment trades until 3:40 pm; index expiry settlement = closing index value built from the constituents' CAS closing prices",
+   "effective_from": "2026-08-03",
+   "value": "F&O close 3:40 pm; settlement on the CAS-based index close",
+   "previous_value": "F&O close 3:30 pm; settlement on the index closing value, with constituent closes = VWAP of the last 30 min of continuous trading (para 1 of the same circular)",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/2765/2026 dated 16-Jan-2026, paras 1, 4.2, 4.9, 6.1",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/jan-2026/1768576287344.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-079",
+   "family": "Position limits",
+   "instrument": "Index options (NSE)",
+   "rule": "Intraday FutEq snapshots adjusted for CAS: none from the start of CAS until the index equilibrium price is found; a fifth snapshot window from then to 15:40; same-day-expiry contracts included; delta time-to-expiry uses the 15:40 close on expiry day",
+   "effective_from": "2026-08-03",
+   "value": "5 snapshot windows; no 15-min cure period for snapshots after 14:45",
+   "note": "Missing from the original table. The circular is dated 31-Jul-2026 and gives no explicit start date; it is assumed to run with CAS from 3-Aug-2026",
+   "source_title": "NSE/SURV/75524 dated 31-Jul-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/SURV75524.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-131",
+   "family": "expiry_day_session",
+   "instrument": "ALL",
+   "rule": "Closing Auction Session (CAS) phase 1: the equity derivatives segment trades until 15:40 on all days. On expiry day, the settlement price is the closing price of the underlying index, built from the CAS closing prices of its constituents. The daily F&O close price uses the VWAP of 15:10-15:40.",
+   "effective_from": "2026-08-03",
+   "value": "F&O close 15:40; expiry settlement = index close based on constituents' CAS closing prices",
+   "previous_value": "F&O close 15:30; final settlement = index closing value on the expiry day",
+   "source_title": "SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/2765/2026 dated 16-Jan-2026 (paras 4.2.3, 4.9.1, 6.1); NSE/FAOP/74467 (29-May-2026)",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/jan-2026/1768576287344.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "NEW row that the table missed (it was only listed as a gap). NSE implementation: https://nsearchives.nseindia.com/content/circulars/FAOP74467.zip, effective 03-Aug-2026. NSE's FAQ points to NSE Clearing (NCL) for the exact settlement-price computation. The baseline 'index closing value' wording is from NSE/FAOP/46603.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": "Closing auction session: F&O close 3:40 pm, CAS-based settlement",
+   "flags": []
+  },
+  {
+   "id": "IN-033",
+   "family": "Exchange transaction charges",
+   "instrument": "NIFTYFPI (Nifty India FPI 150) futures and options",
+   "rule": "Transaction charges waived on the new index product",
+   "effective_from": "2026-08-12",
+   "value": "Nil until 28-Feb-2027",
+   "note": "Product launched 12-Aug-2026",
+   "source_title": "NSE/FA/75961 dated 25-Aug-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FA75961.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "value",
+   "side": "both",
+   "symbols": [
+    "NIFTYFPI"
+   ],
+   "until": "2027-02-28",
+   "keys": [
+    "txn:waiver:NIFTYFPI"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-174",
+   "family": "lot_size",
+   "instrument": "NIFTYFPI",
+   "rule": "contract_launch_lot_size",
+   "effective_from": "2026-08-12",
+   "value": "1100",
+   "previous_value": "n/a (new contract)",
+   "note": "ADDED. F&O on the Nifty India FPI 150 index (symbol NIFTYFPI) launched w.e.f. 12-Aug-2026 with a lot of 1100. Contracts are monthly only, expiring on the last Tuesday. The circular is dated 16-Jul-2026.",
+   "source_title": "NSE/FAOP/75239 (Circular 103/2026) Introduction of F&O on Nifty India FPI 150 Index, 16-Jul-2026",
+   "source_url": "https://nsearchives.nseindia.com/content/circulars/FAOP75239.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "lot": 1100,
+   "symbols": [
+    "NIFTYFPI"
+   ],
+   "keys": [
+    "lot:NIFTYFPI"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-080",
+   "family": "Market structure",
+   "instrument": "Index and stock futures (pre-open eligible)",
+   "rule": "Pre-open session aligned with CAS: order entry 9:00-9:10 with random close 9:08-9:10, matching 9:10-9:12, transition 9:12-9:15; market orders get priority",
+   "effective_from": "2026-09-07",
+   "value": "Revised pre-open timings",
+   "previous_value": "Order entry 9:00 to 9:07-9:08; matching to 9:12",
+   "note": "Missing from the original table. Para 5 covers both the cash segment and the derivatives segment",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/2765/2026 dated 16-Jan-2026, paras 5 and 6.2",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/jan-2026/1768576287344.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-077",
+   "family": "Lot size",
+   "instrument": "SENSEX (BSE)",
+   "rule": "Periodic lot review (BSE notice 20260930-58 as cited by FYERS)",
+   "effective_from": "2026-10-30",
+   "value": "25 (January 2027 expiry onwards)",
+   "previous_value": "20",
+   "note": "The Nov and Dec-2026 expiries stay on 20. The BSE notice page for 20260930-58 returned no content, so the number may be wrong. NSE/FAOP/76657, which FYERS also cites, was read: it covers single stocks only (effective 28-Oct-2026) and says nothing about index lots",
+   "source_title": "FYERS notice citing BSE Notice 20260930-58",
+   "source_url": "https://fyers.in/notice-board/revision-in-market-lot-sizes-for-stock-and-index-derivative-contracts-on-nse-and-bse",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source",
+    "duplicate of IN-175"
+   ]
+  },
+  {
+   "id": "IN-175",
+   "family": "lot_size",
+   "instrument": "SENSEX",
+   "rule": "lot_size",
+   "effective_from": "2026-10-30",
+   "value": "25",
+   "previous_value": "20",
+   "note": "Announced change; the index is not confirmed. I read the BSE notice PDF: 3 indices 'No Change' and 1 index 'Revised Upwards' (Annexure IV), in force 30-Oct-2026 'only for January 2027 and subsequent expiries'; Nov and Dec 2026 keep the existing lot. That makes 4 BSE index underlyings, against 3 in Mar-2026 (20260330-61: 3 indices unchanged), so a 4th index has been added. The upward index may therefore not be SENSEX. That it is SENSEX and the values are 20 to 25 comes only from secondary sources (Zerodha 460276, Fyers, Navia). Nothing seen on converting existing long-dated contracts.",
+   "source_title": "BSE Notice 20260930-58 Revision in Market lot of Derivatives contracts on Individual Stocks & Index, 30-Sep-2026",
+   "source_url": "https://www.bseindia.com/downloads/UploadDocs/Notices/20260930-58/20260930-58.pdf",
+   "source_kind": "primary",
+   "verified": false,
+   "origin": "research",
+   "lot": 25,
+   "symbols": [
+    "SENSEX"
+   ],
+   "keys": [
+    "lot:SENSEX"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "IN-081",
+   "family": "Settlement / market timings",
+   "instrument": "Index derivatives (all exchanges)",
+   "rule": "CAS moved to 3:30-3:40 pm; index derivatives trade until 3:45 pm, but expiring contracts stop at 3:30 pm on expiry day; expiry settlement = index value from the constituents' VWAP over the last 30 minutes of continuous trading (3:00-3:30 pm), with a live indicative value",
+   "effective_from": "2026-12-07",
+   "value": "Expiry settlement on the last-30-min constituent VWAP; non-expiring index F&O close 3:45 pm",
+   "previous_value": "CAS-based close; F&O close 3:40 pm",
+   "note": "Announced future change. Para 4.8 (carry-forward of limit and iceberg orders into CAS) takes effect 8-Feb-2027",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 dated 15-Oct-2026, paras 4.2.4, 4.9, 6",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2026/1792079571420.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "IN-132",
+   "family": "expiry_day_session",
+   "instrument": "ALL",
+   "rule": "From 07-Dec-2026, trading in EXPIRING index derivatives stops at 15:30 on expiry day (other index and all stock derivatives trade to 15:45). Expiring index contracts settle on the index value computed from constituent VWAPs over 15:00-15:30.",
+   "effective_from": "2026-12-07",
+   "value": "expiring index contracts close 15:30; final settlement = 15:00-15:30 VWAP-based index",
+   "previous_value": "F&O close 15:40; settlement = index close from CAS closing prices (from 03-Aug-2026)",
+   "source_title": "SEBI circular HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 dated 15-Oct-2026 (paras 4.2.4, 4.9.1, 6.1); NSE/FAOP/77356 (06-Nov-2026)",
+   "source_url": "https://www.sebi.gov.in/sebi_data/attachdocs/oct-2026/1792079571420.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed. NSE/FAOP/77356 is now read on nsearchives: https://nsearchives.nseindia.com/content/circulars/FAOP77356.zip. It sets non-expiring index derivatives to 15:45 and stops expiring index contracts at 15:30. Para 5.1 sets final settlement from the 15:00-15:30 VWAP. It is an announced future change. Para 4.8 (iceberg order handling) applies only from 08-Feb-2027.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  }
+ ],
+ "gaps": [
+  {
+   "topic": "verify:costs_measures",
+   "gap": "Pre-2019 NSE transaction-charge start dates were not found. The 1.90-1.75/lakh futures slabs and the Rs 2,500 + 50-30/lakh options slabs are shown as 'existing' in NSE/FA/46730 (Dec-2020) and are assumed to be in force from 1-Jan-2019. No NSE index-F&O charge revision for 2019-2020 turned up."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "Product-launch waivers: no circular was found on whether the BANKNIFTY quarterly options waiver continued after 30-Sep-2021, or the MIDCPNIFTY waiver after 30-Sep-2023. The intermediate circulars NSE/FA/52844 (FINNIFTY) and NSE/FA/52847 and 53911 (MIDCPNIFTY) are cited but only partly read; 53911 and 53912 are scanned and were read by OCR. The NIFTYNXT50 waiver (24-Apr to 31-Oct-2024) is from press reports only; its circular number was not found."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "BSE transaction charges are not verified from a BSE notice. The SENSEX/BANKEX options rate of Rs 3,250/cr premium from 1-Oct-2024 comes only from BSE's own earnings-call transcript. The earlier rates, including the May-2024 and Oct-2023 SENSEX/BANKEX revisions, the SENSEX50 rate (Rs 500/cr) and futures at nil, are unverified."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "The stamp-duty rates were read in the text of Finance Act 2019 s.21 on the Indian Kanoon mirror, not on egazette or India Code. That the options duty is charged on the premium, and the futures duty on traded value, rests on NSE's levies page; the Stamp Rules 2019 text was not read."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "GST (18% on brokerage, exchange charges and SEBI fees) and clearing charges were not researched. Brokerage is out of scope."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "The first trading day for NSE/FA/73061 (effective 1-Mar-2026, a Sunday) is assumed to be 2-Mar-2026. The 2-Sep-2019 holiday (Ganesh Chaturthi) behind the 3-Sep-2019 STT date was taken from memory, not checked against an NSE holiday circular."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "The trading-member limit before 15-Oct-2024 (believed to be the higher of Rs 500 cr or 15% of OI) and client-level index options limits before 1-Jul-2025 (notional basis) were not verified. The originating instrument for the Rs 7,500 cr TM limit was not read; the limit is stated in the SEBI 2025/79 Annexure."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "The FutEq OI formulation is marked 'already implemented' in SEBI 2025/79 para 6; its start date was not found. NSE's SOPs for the FutEq limits (NSE/SURV/68845, 69971, 70553, 71673) were not read in full."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "BSE expiry-day history comes from press reports only: SENSEX weekly Friday to Tuesday from 1-Jan-2025, then Thursday from 1-Sep-2025. The BSE page for notice 20260930-58 (SENSEX lot 20 to 25) returned no content, so that row remains secondary."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "No NSE circular revising index lot sizes in the Mar-2026 or Sep-2026 reviews was found. NSE/FAOP/76657 (30-Sep-2026) covers single stocks only. The index lots set by NSE/FAOP/70616 (NIFTY 65, BANKNIFTY 30, FINNIFTY 60, MIDCPNIFTY 120, NIFTYNXT50 25) are assumed to still be in force; that is not confirmed."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "SEBI circular SEBI/HO/MRD-PoD2/CIR/P/2024/00181 (30-Dec-2024) sets the periodic lot-review method that the 2025 lot circulars cite. It was not read, so its review calendar and rounding rules are not captured."
+  },
+  {
+   "topic": "verify:costs_measures",
+   "gap": "Finance Act 2023, 2024 and 2026 STT rates were verified through the NSE FATAX circulars, which quote the Acts and their assent dates, not through the text of the Acts themselves."
+  },
+  {
+   "topic": "verify:expiry",
+   "gap": "BSE pre-May-2023: BSE derivative bhavcopies list only traded contracts, and SENSEX/BANKEX barely traded in 2021-23. The Thursday weekday is proven for SENSEX in 2019-2020 and in the Mar-2023 notice, but continuous weekly listing over 2019-2023 is not. BANKEX has only one traded weekly (07-Mar-2019) in my sample, so its baseline row stays verified=false. I did not find the BSE notice that first introduced SENSEX/BANKEX weeklies."
+  },
+  {
+   "topic": "verify:expiry",
+   "gap": "SENSEX50 (out of the table's scope) had its own weekly history: launched 26-Oct-2018 per secondary sources. Bhavcopies show Friday weeklies around Feb-2021 and Thursday weeklies in 2022-23. It was moved to Friday/Tuesday/Thursday alongside SENSEX and its weeklies ended 14-Nov-2024. There are no rows for it."
+  },
+  {
+   "topic": "verify:expiry",
+   "gap": "Interim expiry settlement from 03-Aug-2026 to 06-Dec-2026: the SEBI and NSE texts say the settlement is based on CAS closing prices. The exact NSE Clearing computation of the index settlement value was not read."
+  },
+  {
+   "topic": "verify:expiry",
+   "gap": "NIFTYNXT50 histories are not covered: last Friday monthly until Dec-2024, then last Thursday, then last Tuesday from Sep-2025 per 65336/68747. Also not covered: the Nifty India FPI 150 contract and weekly-count changes, which did not change any weekday."
+  },
+  {
+   "topic": "verify:expiry",
+   "gap": "As of the 20-Nov-2026 NSE bhavcopy and the 25-Nov-2026 BSE bhavcopy, no expiry-weekday change beyond Tuesday (NSE) and Thursday (BSE) is visible or announced. Holiday-shifted dates ahead: NSE 26-Jan-2027 to 25-Jan-2027; BSE 25-Dec-2026 is a Friday, so no shift."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "BSE annexures cannot be downloaded. Notice pages still render text, but every Attach.aspx?id=...&attachedId=... link now 301-redirects to the BSE SPA home page. So the index names and values in the annexures of 20200331-19, 20210331-59, 20210930-50, 20250401-8 and 20260930-58 are unverified. The earlier researcher's 'verified' flags on the 2021 BSE rows rested on annexure contents that cannot be re-read now."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "BANKEX conflict: BSE 20180928-57 (primary) set BANKEX to 20 for Jan-2019 and later expiries, and BSE 20230327-65 shows 20 in Mar-2023. The claimed 25-to-20 change effective 29-Oct-2021 needs a 20-to-25 increase in 2019-2021 that no readable primary text shows. The Mar-2020 annexure (20200331-19, 'Upward Revision (Stock and Index Underlying)') is the only candidate. Resolve this with BANKEX lot values from BSE bhavcopy or contract-master files for 2019-2022."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "The SENSEX lot on 2019-01-01 is still unconfirmed. Sep-2018 BSE index review (20180928-57) touched only BANKEX; the Mar-2019 and Sep-2019 reviews are stock-only by title; Sep-2020 says no index change. The Mar-2020 annexure and any earlier SENSEX history were not readable."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "BSE 20260930-58 has 4 index underlyings (3 unchanged, 1 upward), but Mar-2026 had 3, so a new BSE index derivative was added between Apr and Sep 2026. Its launch notice and lot are not captured, and the upward index may not be SENSEX."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "BSE SENSEX/BANKEX/SENSEX50 expiry days changed (Friday/Monday/Thursday to Tuesday from 01-Jan-2025, BSE 20241128-70; later to Thursday from Sep-2025, not read here). Secondary sources' expiry dates for the Nov-2024 lot transition (Zerodha 393605: 28-Feb, 27-Jan, 24-Feb-2025) are therefore wrong; corrected dates are in the rows."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "First-weekly-at-new-lot dates for NIFTY (05-Aug-2021), BANKNIFTY (03-Aug-2023) and SENSEX50 first trade at 60 (29-Nov-2024) are calendar inferences. The NSE/BSE text gives only the expiry month."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "No NSE index-lot circular is missing: the full NSE circular listing (nseindia.in /api/circulars, every month from Jan-2019 to Nov-2026) has index-lot circulars only at 44039, 47854, 56233, 61415, 64625/64672/64990, 67372 and 70616. Mar-2026 (73549) and Sep-2026 (76657) cover stocks only; I read their annexure xlsx and found no index rows."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "BSE index 'No Change' confirmed from notice text I read: Sep-2020 (20200930-65), Mar-2022 (20220331-54, 3 indices), Sep-2022 (20220930-53, 3 indices), Mar-2023 (20230331-82, 3 indices), Mar-2024 (20240328-67), Sep-2024 (20240930-62), Sep-2025 (20250930-110, 3 indices), Mar-2026 (20260330-61, 3 indices). Sep-2023 (20230929-46) covers stocks only."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "SEBI/HO/MRD-PoD2/CIR/P/2024/00181 (30-Dec-2024) is the SEBI Master Circular for Stock Exchanges and Clearing Corporations. Only its cover PDF was read; its Chapter 5 lot-review clause (frequency and band) is not captured as a row."
+  },
+  {
+   "topic": "verify:lots",
+   "gap": "Odd-lot margin and square-off rules around the Dec-2024 NIFTY transition come from Zerodha only."
+  }
+ ]
+}

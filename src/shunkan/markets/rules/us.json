@@ -1,0 +1,3457 @@
+{
+ "market": "us",
+ "markets": [
+  "US"
+ ],
+ "about": "Dated rules from the Task C research rows (origin research) plus rows Task C added (origin task-c). Nothing dropped: unverified, secondary, duplicate and conflicting rows stay and are flagged. Machine fields: keys (the series a row belongs to; the latest row of a series on or before a date is the one in force), rate, unit, side, until, weekday (0 = Monday), regime.",
+ "rows": [
+  {
+   "id": "US-101",
+   "family": "US regulatory / margin",
+   "instrument": "US equities & options, margin accounts (FINRA members)",
+   "rule": "Pattern day trader: 4 or more day trades in 5 business days, unless the day trades are 6% or less of the account's trades in that period. $25,000 minimum equity must be in the account before day trading continues. Day-trading buying power is 4x maintenance margin excess at the prior day's close. A day-trading call unmet within 5 business days restricts the account to cash-available basis for 90 days or until the call is met.",
+   "effective_from": "2001-09-28",
+   "value": "$25,000 minimum equity; 4x buying power",
+   "previous_value": "$2,000 margin minimum; no PDT designation",
+   "source_title": "NASD Notice to Members 01-26 (SEC Rel. 34-44009, Feb 27 2001, 66 FR 13608; SR-NASD-00-03)",
+   "source_url": "https://www.finra.org/rules-guidance/notices/01-26",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed against the notice: effective date, release, 4/5-day test, 6% exception, 4x buying power, 90-day restriction after 5 business days. In force for the whole window until each broker adopts the intraday margin rule (from 2026-06-04, mandatory 2027-10-20). Became FINRA Rule 4210(f)(8)(B).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-104",
+   "family": "US regulatory / short sale",
+   "instrument": "NMS stocks (all exchange-listed US equities)",
+   "rule": "Reg SHO Rule 201 alternative uptick circuit breaker. A drop of 10% or more from the prior day's closing price (as set by the listing market) triggers it. For the rest of that day and all of the following day, short sales cannot be executed or displayed at or below the current national best bid. 'Short exempt' exceptions apply.",
+   "effective_from": "2011-02-28",
+   "value": "Trigger -10% vs prior close; no short at or below NBB; rest of day + next day",
+   "previous_value": "No price test (the old uptick rule was removed in 2007)",
+   "source_title": "17 CFR 242.201 (75 FR 11323, Mar 10 2010); compliance extension SEC Rel. 34-63247 (Nov 4 2010, 75 FR 68702)",
+   "source_url": "https://www.law.cornell.edu/cfr/text/17/242.201",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Rule text read from the CFR. Amendments: 83 FR 58427 (2018), 86 FR 18809 (2021), 89 FR 26608 (2024), all technical. The compliance date moved from 2010-11-10 to 2011-02-28 per Rel. 34-63247 and SEC press release 2010-215, seen in search excerpts only.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-132",
+   "family": "US regulatory / market access",
+   "instrument": "All securities traded on an exchange or ATS through a broker-dealer (including sponsored/DMA)",
+   "rule": "SEC Rule 15c3-5 market access controls. Pre-trade controls must block orders that exceed credit or capital thresholds, orders that appear erroneous, orders failing pre-order regulatory checks, and orders in restricted securities. Access is limited to authorized persons, with immediate post-trade reports to surveillance. Naked access is banned.",
+   "effective_from": "2011-07-14",
+   "value": "Mandatory pre-trade risk controls",
+   "previous_value": "None (naked access allowed)",
+   "source_title": "SEC Rel. 34-63241 (Nov 3 2010, 75 FR 69792); compliance extension Rel. 34-64748 (Jun 27 2011)",
+   "source_url": "https://www.sec.gov/files/rules/final/2011/34-64748.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Read: rule effective 2011-01-14; compliance 2011-07-14; (c)(1)(i) credit/capital thresholds for all securities, and all requirements for fixed income, moved to 2011-11-30. Unchanged 2019-2026.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-034",
+   "family": "contract_multiplier",
+   "instrument": "Mini options (10-share) on SPY, AAPL, AMZN, GOOG, GLD",
+   "rule": "Cboe and C2 launched 10-share mini options ($10 premium multiplier, symbol suffix 7) on 18-Mar-2013. They were delisted in Dec-2014: ISE Gemini at the close of 17-Dec-2014 and MIAX before the open of 19-Dec-2014. None traded during 2019-2026.",
+   "effective_from": "2013-03-18",
+   "value": "10 shares (discontinued Dec-2014)",
+   "source_title": "Cboe RG13-036; Federal Register 80 FR 7514 (ISE Gemini, delisted 17-Dec-2014); MIAX delisting alert 18-Dec-2014",
+   "source_url": "https://cdn.cboe.com/resources/regulation/circulars/regulatory/RG13-036.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "History only, before the period. Cboe/C2's own delisting circular was not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-150",
+   "family": "settlement_cycle",
+   "instrument": "US equities/ETFs (Rule 15c6-1)",
+   "rule": "T+2 standard settlement",
+   "effective_from": "2017-09-05",
+   "value": "T+2",
+   "previous_value": "T+3",
+   "note": "From US-035's previous value, verified there from SEC press release 2017-68",
+   "source_title": "SEC press release 2017-68",
+   "source_url": "https://www.sec.gov/news/press-release/2017-68",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "task-c",
+   "settle_days": 2,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "settlement:US"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-098",
+   "family": "NFA assessment",
+   "instrument": "US exchange-traded futures and options on futures (FCM customer trades)",
+   "rule": "NFA assessment fee (Bylaw 1301(b)), invoiced to customers",
+   "effective_from": "2018-01-02",
+   "value": "Futures $0.02 per side ($0.04 per round turn); options $0.02 per trade",
+   "previous_value": "$0.01 per side (from 2014-10-01)",
+   "note": "ADDED. In force on 2019-01-01. Rule date 2018-01-01 (a holiday); first trading day 2018-01-02. Applies to exchange futures and to futures on foreign boards of trade.",
+   "source_title": "NFA submission to CFTC 2017-11-17 (Bylaw 1301 assessment fee increase)",
+   "source_url": "https://www.nfa.futures.org/news/PDF/CFTC/2010-2019/20171117-Bylaw-1301-FCM-Assessment-Fee-Increase.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-048",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2018-05-22",
+   "value": "$13.00 per $1M",
+   "previous_value": "$23.10 per $1M (charge dates through 2018-05-21)",
+   "note": "In force on 2019-01-01. The fee date is the charge date, not the trade date. Under 17 CFR 240.31(a)(3) the charge date is the settlement date for most clearing-agency-reported sales, the exercise date for some physically settled option sales, and the trade date for the rest. Exempt sales include sales of options on any security index (240.31(a)(11)(vi)) and sales of bonds or other debt (240.31(a)(11)(vii)). For options, the fee applies to the premium sold.",
+   "source_title": "SEC Press Release 2018-67 (FY2018 fee rate advisory #3); 17 CFR 240.31",
+   "source_url": "https://www.sec.gov/news/press-release/2018-67",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 1.3e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-001",
+   "family": "index_options_expiry",
+   "instrument": "SPX (standard monthly)",
+   "rule": "Standard SPX options are AM-settled to the SET, a special opening quotation of the S&P 500 on the 3rd Friday (or the prior business day if the exchange is closed that Friday). European exercise, cash-settled, $100 multiplier. Trading normally ends on the prior business day, usually a Thursday, at 5:00 pm ET.",
+   "effective_from": "2019-01-01",
+   "value": "AM-settled; 3rd Friday; last trade = prior business day 5:00 pm ET; x100",
+   "source_title": "Cboe S&P 500 Index Options Product Specifications; Cboe S&P 500 Weeklys product comparison",
+   "source_url": "https://www.cboe.com/tradable_products/sp_500/spx_options/specifications/",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "In force before 2019, so the date is the period start. The SPX spec page states multiplier 100 and that trading stops on the business day before the exercise-settlement value is calculated, at 5:00 pm ET. The AM/cash/3rd-Friday fields are from the Weeklys comparison page.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-002",
+   "family": "index_options_expiry",
+   "instrument": "SPXW (weekly/EOM/PM 3rd Friday)",
+   "rule": "SPXW series are PM-settled to the closing S&P 500 value, European and cash-settled. They expire Mon-Fri, on the 3rd Friday (PM series) and on the last trading day of the month. Expiring SPXW stops trading at 4:00 pm ET (1:00 pm ET on half days). Holiday rule: Tue-Fri expiries move back one business day; Monday expiries move forward to Tuesday. EOW and Mon-Thu weeklies are not listed on a traditional SPX expiry date. When an EOM and a weekly fall on the same day, only the EOM is listed.",
+   "effective_from": "2019-01-01",
+   "value": "PM-settled; Monday holiday rolls forward; Tue-Fri roll back; 4:00 pm ET stop on expiry day",
+   "source_title": "Cboe S&P 500 Weeklys product comparison (footnote); Cboe SPX specifications (expiration trading hours); SEC Rel. 34-95795 fn 7",
+   "source_url": "https://www.cboe.com/tradable_products/sp_500/spx_weekly_options/specifications/",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED: the old text said no weekly is listed on a standard SPX date. In fact the footnote bars weeklies on a traditional SPX expiry, but PM-settled SPXW 3rd-Friday series do exist (the spec lists '3rd Fri.' among SPXW settlement dates).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-003",
+   "family": "index_options_expiry",
+   "instrument": "SPXW Monday/Wednesday/Friday weeklies",
+   "rule": "PM-settled SPX weeklies: Friday (EOW) since 2005. SEC Rel. 34-76909 (14-Jan-2016) permitted Wednesday weeklies, launched by Cboe in Feb-2016. SEC Rel. 34-78531 (10-Aug-2016) permitted Monday weeklies; Cboe listed them from 15-Aug-2016, first expiry 22-Aug-2016. All three were in force at the start of the period.",
+   "effective_from": "2019-01-01",
+   "value": "Mon, Wed, Fri expiries",
+   "previous_value": "Fri only (2005); +Wed (Feb-2016); +Mon (listed 2016-08-15)",
+   "source_title": "SEC Rel. 34-95795 fn 4; Cboe IR 11-Jul-2016 (Monday Weeklys) and Aug-2016 volume release",
+   "source_url": "https://www.sec.gov/files/rules/sro/cboe/2022/34-95795.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Monday listing date was confirmed from Cboe's August 2016 volume release. Cboe IR only says the Wednesday launch was in 'February' 2016; the exact day was not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-010",
+   "family": "index_options_expiry",
+   "instrument": "XSP (Mini-SPX)",
+   "rule": "XSP options are on 1/10 of the S&P 500 with a $100 multiplier, European and cash-settled. They settle to 1/10 of the S&P 500 close on the last trading day, with cash paid the next business day. Standard XSP expires on the 3rd Friday (prior business day if the exchange is closed). Weeklies Tue-Fri move back on a holiday and Monday weeklies move forward. EOM expires on the last business day of the month.",
+   "effective_from": "2019-01-01",
+   "value": "PM (close-based) settlement; x100 on SPX/10",
+   "source_title": "Cboe XSP Options Product Specification",
+   "source_url": "https://www.cboe.com/tradable_products/sp_500/mini_spx_options/specifications",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The page does not use the words AM or PM. It defines settlement as 1/10 of the closing S&P 500. Whether XSP was ever AM-settled during 2019-2026 was not checked.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-013",
+   "family": "index_options_expiry",
+   "instrument": "NDX (standard)",
+   "rule": "Standard NDX options expire on the 3rd Friday. They are AM-settled to XQO, computed at the open on expiry day from each component's Nasdaq Official Opening Price (NOOP). European, cash-settled the next business day, $100 multiplier.",
+   "effective_from": "2019-01-01",
+   "value": "AM-settled (XQO); x100",
+   "source_title": "Nasdaq NDX/NDXP factsheet",
+   "source_url": "https://www.nasdaq.com/NDX_NDXP_Factsheet",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The factsheet does not state the last trading day (believed to be the prior business day).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-014",
+   "family": "index_options_expiry",
+   "instrument": "NDXP (PM-settled NDX weeklies)",
+   "rule": "PHLX began trading NDXP PM-settled Friday 'End of Week' options on 4-Jan-2018. Beginning with the 2-Feb-2018 expiry, every weekly, non-3rd-Friday NDX expiry trades as NDXP and is PM-settled to XQC (official Nasdaq closing prices). Expiring NDXP stops trading at 4:00 pm ET on expiry day. ISE added NDXP on 19-Apr-2018. New AM-settled NDX weeklies stopped listing on 21-Dec-2017.",
+   "effective_from": "2019-01-01",
+   "value": "PM-settled Friday weeklies (XQC)",
+   "previous_value": "AM-settled NDX weeklies (to Dec-2017)",
+   "source_title": "Nasdaq Options Trader Alerts #2017-78, #2018-4, #2018-18; NDX/NDXP factsheet",
+   "source_url": "https://nasdaqtrader.com/MicroNews.aspx?id=2018-04",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "In force before the period start.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-019",
+   "family": "index_options_expiry",
+   "instrument": "RUT / RUTW",
+   "rule": "Standard RUT is AM-settled on the 3rd Friday to RLS (component opening prices). Trading normally stops on the prior business day, usually a Thursday. RUTW (end of week and EOM) is PM-settled, and expiring RUTW trades until 4:00 pm ET. Both are European, cash-settled the next business day, $100 multiplier. On a holiday the expiry moves to the prior business day.",
+   "effective_from": "2019-01-01",
+   "value": "RUT AM / RUTW PM; x100",
+   "source_title": "Cboe RUT/RUTW Options Product Specifications",
+   "source_url": "https://www.cboe.com/tradable_products/ftse_russell/russell_2000_index_options/rut_specifications",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-021",
+   "family": "vol_options_expiry",
+   "instrument": "VIX / VIXW options",
+   "rule": "The expiry date is usually a Wednesday. If that Wednesday, or the Friday 30 days after it, is an exchange holiday, expiry moves to the business day before that Wednesday. Settlement is the VIX SOQ (VRO) from the opening prices of SPX options on expiry day. The last trading day is the business day before expiry, and expiring series do not trade in GTH on expiry day. $100 multiplier, European, cash paid the next business day. Up to 6 VIXW weeklies may be listed.",
+   "effective_from": "2019-01-01",
+   "value": "Wednesday expiry; AM SOQ (VRO); x100",
+   "source_title": "Cboe VIX Options Product Specification",
+   "source_url": "https://www.cboe.com/tradable_products/vix/vix_options/specifications",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The rule 'Wednesday 30 days before the 3rd Friday of the next month' is the standard convention. The spec states it the other way round, as the Friday 30 days after the Wednesday.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-028",
+   "family": "equity_options_expiry",
+   "instrument": "Single-stock / ETF Friday weeklies (Short Term Option Series)",
+   "rule": "Exchanges may list up to 5 consecutive Friday Short Term Option expirations per class, skipping Fridays when monthly or quarterly series expire. If the exchange is closed on a Friday, the series expires on the prior business day. PM-settled, American, 100 shares.",
+   "effective_from": "2019-01-01",
+   "value": "Up to 5 Friday weeklies",
+   "source_title": "Nasdaq ISE Options 4 Sec. 5 Supp. .03 (SR-ISE-2022-18 Exhibit 5)",
+   "source_url": "https://www.sec.gov/files/rules/sro/ise/2022/34-95841-ex5.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-031",
+   "family": "equity_options_expiry",
+   "instrument": "Standard monthly equity/ETF/index options - holiday rule",
+   "rule": "The monthly contract date is the 3rd Friday. If that Friday is an exchange/OCC holiday, the expiry date stays the same, but last trading and OCC expiration processing move to Thursday using Thursday's close. Cases read in OCC memos: Good Friday 15-Apr-2022 (processed 14-Apr-2022), Good Friday 18-Apr-2025 (processed 17-Apr-2025) and Juneteenth 19-Jun-2026 (processed 18-Jun-2026).",
+   "effective_from": "2019-01-01",
+   "value": "Holiday 3rd Friday -> Thursday processing",
+   "source_title": "OCC Info Memos #59161 (Juneteenth 2026), #56330 and #55737 (Good Friday / 2025 schedule), #49729 (2022 schedule)",
+   "source_url": "https://infomemo.theocc.com/infomemos?number=59161",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED: the old row missed Good Friday 18-Apr-2025. Good Friday 19-Apr-2019 (processed 18-Apr-2019) is derived, not read. Coming case: Juneteenth observed Fri 18-Jun-2027 is the June-2027 3rd Friday, so processing should fall on Thu 17-Jun-2027 (derived).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-033",
+   "family": "contract_multiplier",
+   "instrument": "Standard equity/ETF options",
+   "rule": "Each standard equity option covers 100 shares; corporate actions can produce adjusted deliverables. American exercise, physical delivery. Monthly options expire on the 3rd Friday.",
+   "effective_from": "2019-01-01",
+   "value": "100 shares",
+   "source_title": "OCC Equity Options product specifications",
+   "source_url": "https://www.theocc.com/clearance-and-settlement/clearing/equity-options-product-specifications",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-037",
+   "family": "settlement_cycle",
+   "instrument": "Option premium; cash-settled index option exercise",
+   "rule": "Option trade premiums are finalized the next trading day (T+1). Cash-settled index options (SPX, NDX, RUT, VIX, XSP and others) pay the exercise amount on the business day after expiry.",
+   "effective_from": "2019-01-01",
+   "value": "T+1",
+   "source_title": "OIC: The Impact of T+1 on Options; Cboe VIX/RUT/XSP and Nasdaq NDX specs",
+   "source_url": "https://www.optionseducation.org/news/understanding-t-1-conversion",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "OIC is OCC's education arm.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-043",
+   "family": "index_futures",
+   "instrument": "E-mini S&P 500 (ES)",
+   "rule": "$50 x S&P 500. Tick 0.25 = $12.50 (0.05 = $2.50 for intermonth spreads). Cash-settled to a special opening quotation on the 3rd Friday, or the first preceding business day on which the index is published. Trading ends at the scheduled NYSE open on the settlement day. If an unscheduled holiday falls on settlement day, trading ends at the prior day's close.",
+   "effective_from": "2019-01-01",
+   "value": "$50; 0.25 tick",
+   "source_title": "CME Rulebook Chapter 358",
+   "source_url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/358/358.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Rule 35803.A was not in the excerpt I read. Its wording is taken from the identical MES Rule 35303.A.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-044",
+   "family": "index_futures",
+   "instrument": "E-mini Nasdaq-100 (NQ)",
+   "rule": "$20 x Nasdaq-100. Tick 0.25 = $5.00 (0.05 = $1.00 for spreads). Trading ends at the scheduled Nasdaq open on the final settlement day. Quarterly cycle. From trade date 23-May-2022 CME listed 5 quarterly months plus 4 additional December months.",
+   "effective_from": "2019-01-01",
+   "value": "$20; 0.25 tick",
+   "source_title": "CME Rulebook Chapter 359; CME Globex Notice 20220509",
+   "source_url": "https://www.cmegroup.com/content/dam/cmegroup/rulebook/CME/IV/350/359/359.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The settlement formula (SOQ from NOOP) was not in the excerpt I read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-122",
+   "family": "US regulatory / options position limits",
+   "instrument": "QQQ options",
+   "rule": "Position and exercise limit (Cboe Rule 8.30 IP .07)",
+   "effective_from": "2019-01-01",
+   "value": "1,800,000 contracts",
+   "previous_value": "unchanged within 2019-2026",
+   "source_title": "SEC Rel. 34-88768 (2020): QQQ 'currently subject to a position limit of 1,800,000'; SR-CBOE-2026-048 Exhibit 5",
+   "source_url": "https://cdn.cboe.com/resources/regulation/rule_filings/approved/2026/SR-CBOE-2026-048.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "1,800,000 confirmed in both the 2020 and 2026 texts. 2019-01-01 is the window start, not an adoption date.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-142",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee (sells of covered equity, options, security futures)",
+   "rule": "FINRA TAF rates in force at the window start (unchanged since 2012)",
+   "effective_from": "2019-01-01",
+   "value": "Equity $0.000119/share (max $5.95/trade); options $0.002/contract; security futures $0.00008/contract (min $0.01)",
+   "previous_value": "unchanged since 2012",
+   "source_title": "SR-FINRA-2020-032 (Form 19b-4), current rates table",
+   "source_url": "https://www.finra.org/sites/default/files/2020-10/SR-FINRA-2020-032.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The filing states the rates 'have not increased since 2012'. 2019-01-01 is the window start. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-059",
+    "conflict with US-059: 2019-01-01 here, 2019-01-02 there"
+   ]
+  },
+  {
+   "id": "US-057",
+   "family": "SEC Section 31",
+   "instrument": "Security futures (covered round turns; futures on narrow-based indexes excluded per rule)",
+   "rule": "Section 31 assessment per round turn transaction",
+   "effective_from": "2019-01-02",
+   "value": "$0.0042 per round turn",
+   "previous_value": "$0.0042 per round turn",
+   "note": "CORRECTED date: this rate was in force before the period began. 2018-05-22 was only a reconfirmation date in advisory 2018-67, not a change. Stated as 'unchanged at $0.0042' in 2018-67, 2024-2, 2025-2 and 2026-2 (all read). The other advisories were not re-read for this line.",
+   "source_title": "SEC Fee Rate Advisory 2026-2 (and 2018-67, 2024-2, 2025-2)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0042,
+   "unit": "round_turn",
+   "side": "sell",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31:security_futures"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-059",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee (sales only; per share with per-trade cap; per option contract sold)",
+   "effective_from": "2019-01-02",
+   "value": "Equities $0.000119/share, max $5.95/trade; options $0.002/contract; security futures $0.00008/contract (min $0.01 per round turn)",
+   "previous_value": "",
+   "note": "CORRECTED date to the first trading day of the period. The filing shows these as the 2020 'current' rates, with 2021 'no change', and says TAF rates 'have not increased since 2012'. The exact 2012 start date was not checked. Charged on sales only. If the execution price is below the TAF rate, the fee equals the execution price.",
+   "source_title": "SR-FINRA-2020-032, 85 FR 66592 (2020-10-20)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-10-20/html/2020-23141.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000119,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 5.95,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-142: 2019-01-02 here, 2019-01-01 there"
+   ]
+  },
+  {
+   "id": "US-095",
+   "family": "Exchange fees",
+   "instrument": "NMS stocks priced >= $1.00",
+   "rule": "Reg NMS Rule 610(c) access fee cap (caps exchange take fees on protected quotes)",
+   "effective_from": "2019-01-02",
+   "value": "$0.0030 per share cap (0.3% of quote price below $1)",
+   "previous_value": "",
+   "note": "CORRECTED date to the first trading day of the period; the cap dates from Reg NMS (2007). A cut to $0.001 per share was adopted 2024-09-18. Its compliance date was first 2025-11-03; the 2025-10-31 order moved it to the first business day of November 2026; Order 34-105656 (2026-06-11) moved it to the first business day of November 2027. The maker-rebate range ($0.0020-0.0032) is not verified.",
+   "source_title": "SEC Order Granting Temporary Exemptive Relief, Rel. 34-105656 (2026-06-11)",
+   "source_url": "https://www.sec.gov/files/rules/exorders/2026/34-105656.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-067",
+   "family": "ORF",
+   "instrument": "Cboe Options (customer-range options cleared by a TPH, any exchange)",
+   "rule": "Cboe Options Regulatory Fee per contract",
+   "effective_from": "2019-02-01",
+   "value": "$0.0045 per contract",
+   "previous_value": "$0.0028 per contract",
+   "note": "Exhibit 5 header reads 'Fees Schedule - [January 29] February 1, 2019' (read). Filed 2019-01-29 and effective on filing. Method before July 2026: assessed to each TPH on every options trade it clears in the OCC customer range, regardless of the exchange where it executed. Also applies to Extended Trading Hours.",
+   "source_title": "SR-CBOE-2019-004 notice (84 FR 4113, 2019-02-14) and Exhibit 5",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2019-02-14/html/2019-02287.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-080",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options (and futures)",
+   "rule": "OCC per-contract clearing fee, with a flat per-transaction fee for large trades",
+   "effective_from": "2019-04-01",
+   "value": "$0.055 per contract; flat per-transaction fee above 999 contracts (about $55)",
+   "previous_value": "$0.05 per contract; flat fee above 1,100 contracts",
+   "note": "Fee history as stated in SR-OCC-2024-017. Charged to the clearing member. The notice does not say whether it is charged per side. The $55 flat amount comes from the later fee schedule.",
+   "source_title": "SR-OCC-2024-017 notice (Rel. 34-102013), 89 FR (2024-12-27): fee history",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-12-27/html/2024-31089.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-049",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2019-04-16",
+   "value": "$20.70 per $1M",
+   "previous_value": "$13.00 per $1M (charge dates through 2019-04-15)",
+   "note": "Applies to charge dates on or after 2019-04-16 (charge date = settlement date).",
+   "source_title": "SEC Press Release 2019-30 (FY2019 fee rate advisory #2)",
+   "source_url": "https://www.sec.gov/news/press-release/2019-30",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2.07e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $20.70 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-134",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales of US equities and options (exchange and OTC), passed through by brokers on sells",
+   "rule": "SEC Section 31 fee rate (FY2019 mid-year)",
+   "effective_from": "2019-04-16",
+   "value": "$20.70 per $1M of sale proceeds",
+   "previous_value": "$13.00 per $1M (in force 2019-01-01 to 2019-04-15)",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2019 (Press Release 2019-30, Mar 12 2019)",
+   "source_url": "https://www.sec.gov/news/press-release/2019-30",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Applies to covered sales by charge date. Exchanges key it to settlement date (see the Nasdaq OTA2026-14 note on the 2026 row). Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-049"
+   ]
+  },
+  {
+   "id": "US-045",
+   "family": "index_futures",
+   "instrument": "Micro E-mini S&P 500 (MES) / Micro E-mini Nasdaq-100 (MNQ)",
+   "rule": "Micro E-minis on the S&P 500, Nasdaq-100, Russell 2000 and Dow began trading 6-May-2019 at 1/10 of the E-mini size. MES is $5 x index, tick 0.25 = $1.25 (spread 0.05 = $0.25). It settles to a special opening quotation on the 3rd Friday, and trading stops at the primary-exchange open on that day. MNQ is $2 x index, tick 0.25 = $0.50.",
+   "effective_from": "2019-05-06",
+   "value": "MES $5; MNQ $2",
+   "source_title": "CME press release 6-May-2019; CME Rulebook Ch. 353 (MES)",
+   "source_url": "https://www.cmegroup.com/rulebook/CME/IV/350/353/353.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The MES terms are now read from Ch. 353 (not 361). The MNQ $2 multiplier was not re-read from its own chapter.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-068",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side",
+   "effective_from": "2019-08-01",
+   "value": "$0.0046 per contract side",
+   "previous_value": "$0.0045",
+   "note": "SR-CBOE-2019-040. The SEC suspended it with an Order Instituting Proceedings, and the rate reverted on 2019-10-01.",
+   "source_title": "SR-CBOE-2019-040 notice, 84 FR (2019-08-14)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2019-08-14/html/2019-17384.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-069",
+   "family": "ORF",
+   "instrument": "Cboe Options / C2 / EDGX Options",
+   "rule": "Cboe-family ORF reverts after SEC suspension",
+   "effective_from": "2019-10-01",
+   "value": "Cboe Options $0.0045; C2 $0.0012; EDGX $0.0001 per contract",
+   "previous_value": "Cboe $0.0046; C2 $0.0013; EDGX $0.0002",
+   "note": "The rates went back to pre-2019-08-01 levels after the SEC suspended the August filings. Assessed on all options trades cleared in the OCC 'Customer' range.",
+   "source_title": "Cboe notice C20190930002 'Regulatory Fee Update Effective October 1, 2019'",
+   "source_url": "https://cdn.cboe.com/resources/fee_schedule/2019/Cboe-Options-Exchange-Regulatory-Fee-Update-Effective-October-1-2019.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-050",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2020-02-18",
+   "value": "$22.10 per $1M",
+   "previous_value": "$20.70 per $1M (charge dates through 2020-02-17)",
+   "note": "Applies to charge dates on or after 2020-02-18. Advisory #3 (2020-49) said there was no mid-year change; not re-read.",
+   "source_title": "SEC Press Release 2020-7 (FY2020 fee rate advisory #2)",
+   "source_url": "https://www.sec.gov/news/press-release/2020-7",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2.2100000000000002e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $22.10 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-135",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2020)",
+   "effective_from": "2020-02-18",
+   "value": "$22.10 per $1M",
+   "previous_value": "$20.70 per $1M",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2020 (Press Release 2020-7, Jan 9 2020)",
+   "source_url": "https://www.sec.gov/news/press-release/2020-7",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Advisory #3 (Press Release 2020-49) kept $22.10 with no mid-year change.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-050"
+   ]
+  },
+  {
+   "id": "US-015",
+   "family": "index_options_expiry",
+   "instrument": "NDXP Monday",
+   "rule": "PHLX and ISE began NDXP Monday weeklies on Friday 21-Feb-2020. First expiry: 2-Mar-2020. Up to 5 consecutive Mondays may be listed, with new ones listed on Fridays.",
+   "effective_from": "2020-02-21",
+   "value": "Monday expiry added",
+   "source_title": "Nasdaq Options Trader Alert #2020-3",
+   "source_url": "https://nasdaqtrader.com/MicroNews.aspx?id=OTA2020-3",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-105",
+   "family": "US regulatory / volatility controls",
+   "instrument": "NMS stocks, Tier 1 (S&P 500, Russell 1000, and Schedule 1 ETPs: non-leveraged ETPs over $2,000,000 notional CADV, reviewed semi-annually)",
+   "rule": "LULD price bands, regular hours. The reference price is the 5-minute mean of Eligible Reported Transactions. A Limit State lasts 15 seconds, then a 5-minute Trading Pause follows. Under Amendment 18, bands are doubled from 3:35-4:00pm ET (or the last 25 minutes before an early close) for all Tier 1 stocks; there is no longer any doubling at the open.",
+   "effective_from": "2020-02-24",
+   "value": "Reference price over $3.00: 5%; $0.75-$3.00: 20%; under $0.75: lesser of $0.15 or 75%; doubled 3:35-4:00pm",
+   "previous_value": "Same percentages, also doubled 9:30-9:45am",
+   "source_title": "LULD Plan Appendix A and Section V as reproduced in SEC Rel. 34-105596 (Jun 1 2026); go-live date from NYSE SR-NYSE-2021-40 (SEC Rel. 34-92428, Jul 16 2021)",
+   "source_url": "https://sec.gov/files/rules/sro/nyse/2021/34-92428.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The go-live date is now confirmed. The SEC-published NYSE filing says Amendment 18 'was implemented on' Feb 24 2020. Amendment 18 was approved by Rel. 34-85623 (Apr 11 2019), which also made the Plan permanent. Percentages, the 3:35pm doubling and the Tier 1 ETP criterion were read in the Plan text inside Rel. 34-105596. The '1% move' re-dissemination trigger and the 15-second/5-minute timings were not re-read in this pass.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-106",
+   "family": "US regulatory / volatility controls",
+   "instrument": "NMS stocks, Tier 2 (all other NMS stocks; rights and warrants excluded)",
+   "rule": "LULD price bands for Tier 2. Since Amendment 18 there is no opening doubling. Closing doubling (3:35-4:00pm) applies only to Tier 2 stocks priced at or below $3.00. Leveraged ETPs get the band multiplied by the leverage ratio.",
+   "effective_from": "2020-02-24",
+   "value": "Over $3.00: 10% (not doubled); $0.75-$3.00: 20% (doubled 3:35-4:00pm); under $0.75: lesser of $0.15 or 75% (doubled at close)",
+   "previous_value": "10%/20%/75% doubled 9:30-9:45am and 3:35-4:00pm for all",
+   "source_title": "LULD Plan Appendix A and Section V, in SEC Rel. 34-105596; go-live in SEC Rel. 34-92428",
+   "source_url": "https://public-inspection.federalregister.gov/2026-11147.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Quote from the Plan text: doubling applies to '(i) all Tier 1 NMS Stocks and (ii) Tier 2 NMS Stocks priced equal to or below $3.00'. The 2020-02-24 go-live is confirmed by Rel. 34-92428.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-118",
+   "family": "US regulatory / options position limits",
+   "instrument": "SPY options",
+   "rule": "Position and exercise limit, same side of the market (Cboe Rule 8.30 IP .07; matched at other options exchanges)",
+   "effective_from": "2020-04-29",
+   "value": "3,600,000 contracts",
+   "previous_value": "1,800,000 contracts (set Jun 2018 when the no-limit pilot ended)",
+   "source_title": "SEC Rel. 34-88768 (Apr 29 2020), SR-CBOE-2020-015, 85 FR 26736 (May 5 2020)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-05/pdf/2020-09520.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Approval order read. The prior 1.8M limit comes from Rel. 83415 (Jun 12 2018). Still 3,600,000 in the Cboe IP .07 table (SR-CBOE-2026-048 Exhibit 5). The operative date is assumed to equal approval; other exchanges were not checked.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-119",
+   "family": "US regulatory / options position limits",
+   "instrument": "XLF and HYG options",
+   "rule": "Position and exercise limit raised",
+   "effective_from": "2020-04-29",
+   "value": "500,000 contracts",
+   "previous_value": "250,000 contracts",
+   "source_title": "SEC Rel. 34-88768 (Apr 29 2020), SR-CBOE-2020-015",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-05/pdf/2020-09520.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Same order as SPY. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-120",
+   "family": "US regulatory / options position limits",
+   "instrument": "EFA and FXI options",
+   "rule": "Position and exercise limit raised",
+   "effective_from": "2020-04-29",
+   "value": "1,000,000 contracts",
+   "previous_value": "500,000 contracts",
+   "source_title": "SEC Rel. 34-88768 (Apr 29 2020), SR-CBOE-2020-015",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-05/pdf/2020-09520.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Same order. EEM was already 1,000,000. In the 2026 IP .07 table: DIA 300,000, IWM 1,000,000, EEM/FXI/EFA 1,000,000; start dates for DIA and IWM were not traced.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-121",
+   "family": "US regulatory / options position limits",
+   "instrument": "MXEA and MXEF index options",
+   "rule": "Position limit raised and near-term position limit removed",
+   "effective_from": "2020-04-29",
+   "value": "50,000 contracts, no near-term limit",
+   "previous_value": "25,000 contracts with near-term restriction",
+   "source_title": "SEC Rel. 34-88768 (Apr 29 2020), SR-CBOE-2020-015",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-05-05/pdf/2020-09520.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-070",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side",
+   "effective_from": "2020-08-03",
+   "value": "$0.0023 per contract side",
+   "previous_value": "$0.0045",
+   "note": "SR-CBOE-2020-069.",
+   "source_title": "SR-CBOE-2020-069, 85 FR 48306 (2020-08-10)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-08-10/html/2020-17350.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-081",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC per-contract clearing fee",
+   "effective_from": "2020-09-01",
+   "value": "$0.045 per contract; flat per-transaction fee above 1,222 contracts",
+   "previous_value": "$0.055; flat above 999",
+   "note": "",
+   "source_title": "SR-OCC-2024-017 notice (Rel. 34-102013), fee history",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-12-27/html/2024-31089.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-110",
+   "family": "US regulatory / volatility controls",
+   "instrument": "CME/CBOT US equity index futures (E-mini/Micro S&P 500, Nasdaq-100, Dow, Russell 2000/1000, Select Sectors, others)",
+   "rule": "Overnight Trading Hours price limit widened from a 5% hard limit to a 7% hard limit, with 3.5% Dynamic Special Price Fluctuation Limits during OTH",
+   "effective_from": "2020-10-12",
+   "value": "7% OTH hard limit; 3.5% dynamic circuit breaker",
+   "previous_value": "5% OTH hard limit",
+   "source_title": "CME Group Special Executive Report SER-8658 (Sep 22 2020)",
+   "source_url": "https://www.cmegroup.com/content/dam/cmegroup/notices/ser/2020/09/SER-8658_.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Effective Sunday Oct 11 2020 for trade date Mon Oct 12 2020. The NYSE MWCB filing (Rel. 34-92428) confirms it 'became effective on October 12, 2020'. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-111",
+   "family": "US regulatory / volatility controls",
+   "instrument": "CME/CBOT S&P 500, Nasdaq-100, Dow and Russell 2000 futures and options (E-mini, Micro, BTIC)",
+   "rule": "After an MWCB Level 1 or Level 2 Regulatory Halt, these futures resume after a 10-minute halt, subject to price limits, instead of when the primary equity exchange reopens (15 minutes). Other CME equity index products still resume with the primary exchange.",
+   "effective_from": "2020-10-12",
+   "value": "10-minute futures halt on Level 1/2",
+   "previous_value": "Resume with the primary listing exchange (15 minutes)",
+   "source_title": "CME Group Special Executive Report SER-8658 (Sep 22 2020)",
+   "source_url": "https://www.cmegroup.com/content/dam/cmegroup/notices/ser/2020/09/SER-8658_.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Effective for trade date 2020-10-12, pending CFTC review periods as stated in the SER. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-051",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2021-02-25",
+   "value": "$5.10 per $1M",
+   "previous_value": "$22.10 per $1M (charge dates through 2021-02-24)",
+   "note": "Applies to charge dates on or after 2021-02-25.",
+   "source_title": "SEC Press Release 2021-8 (FY2021 fee rate advisory #2)",
+   "source_url": "https://www.sec.gov/news/press-release/2021-8",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 5.0999999999999995e-06,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $5.10 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-136",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2021)",
+   "effective_from": "2021-02-25",
+   "value": "$5.10 per $1M",
+   "previous_value": "$22.10 per $1M",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2021 (Press Release 2021-8, Jan 15 2021)",
+   "source_url": "https://www.sec.gov/news/press-release/2021-8",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Advisory #3 (Press Release 2021-36) kept $5.10 with no mid-year change. The rate stayed until 2022-05-13.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-051"
+   ]
+  },
+  {
+   "id": "US-017",
+   "family": "index_options_expiry",
+   "instrument": "XND (Nasdaq-100 Micro Index options)",
+   "rule": "XND options are on 1/100 of NDX with a 100 multiplier. P.M. expiry, European, cash-settled. PHLX listed them on Thursday 15-Apr-2021 with monthly expiries only (first 21-May-2021). Regular hours are 9:30 am-4:15 pm ET, ending at 4:00 pm on settlement day.",
+   "effective_from": "2021-04-15",
+   "value": "1/100 NDX; PM-settled",
+   "source_title": "Nasdaq Options Trader Alerts #2021-22 and #2021-26 (effective April 15, 2021)",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2021-22",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The actual launch on 15-Apr-2021 is confirmed by OTA #2021-26 and Nasdaq's 22-Apr-2021 article. The 22-Apr press release is a later announcement. Nasdaq said weeklies would follow the next month; that date was not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-082",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC per-contract clearing fee",
+   "effective_from": "2021-06-01",
+   "value": "$0.02 per contract (2,750 or fewer); flat $55 per transaction for 2,751+ contracts",
+   "previous_value": "$0.045; flat above 1,222",
+   "note": "",
+   "source_title": "SR-OCC-2024-017 notice (Rel. 34-102013), fee history",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-12-27/html/2024-31089.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-071",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side",
+   "effective_from": "2021-08-02",
+   "value": "$0.0017 per contract side",
+   "previous_value": "$0.0023",
+   "note": "SR-CBOE-2021-044.",
+   "source_title": "SR-CBOE-2021-044, 86 FR (2021-08-12)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2021-08-12/html/2021-17172.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-083",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC fee holiday",
+   "effective_from": "2021-11-01",
+   "value": "$0.00 for all clearing fees, Nov-Dec 2021",
+   "previous_value": "$0.02 per contract",
+   "note": "Fees returned to $0.02 / $55 cap from 2022-01-03. SR-OCC-2025-019 and SR-OCC-2026-012 list Nov-Dec 2021 as the only holiday before December 2025.",
+   "source_title": "SR-OCC-2024-017 notice; SR-OCC-2025-019 notice",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-12-27/html/2024-31089.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-022",
+   "family": "index_options_hours",
+   "instrument": "SPX / SPXW / VIX options global trading hours (24x5)",
+   "rule": "Cboe extended GTH for SPX/SPXW and VIX options to nearly 24 hours a day, 5 days a week, from Sunday 21-Nov-2021: GTH runs 8:15 pm to 9:15 am ET (Sunday evening for Monday). Before that, GTH was 3:00 am to 9:15 am ET. A new curb session for SPX/VIX was planned from 27-Sep-2021.",
+   "effective_from": "2021-11-21",
+   "value": "GTH 8:15 pm-9:15 am ET",
+   "previous_value": "GTH 3:00 am-9:15 am ET",
+   "source_title": "Cboe IR 15-Jun-2021; Cboe insight 29-Nov-2021 (confirms Nov 21 go-live)",
+   "source_url": "https://ir.cboe.com/news/news-details/2021/Cboe-to-Extend-Global-Trading-Hours-for-VIX-and-SPX-Options-to-Nearly-24-Hours-Beginning-November-21-2021-06-15-2021/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "NEW ROW. The current SPX spec shows GTH 8:15 pm-9:25 am ET, regular hours 9:30 am-4:15 pm and curb 4:15-5:00 pm ET, so GTH end and curb times changed again later. Those change dates were not read. The first trade date of the new GTH is Monday 22-Nov-2021.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-143",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF step 1 of the SR-FINRA-2020-032 phase-in",
+   "effective_from": "2022-01-01",
+   "value": "Equity $0.000130/share (max $6.49); options $0.00218/contract; security futures $0.00009 (min $0.011)",
+   "previous_value": "Equity $0.000119 (max $5.95); options $0.002",
+   "source_title": "SR-FINRA-2020-032 Exhibit 5A (SEC Rel. 34-90176)",
+   "source_url": "https://www.sec.gov/files/rules/sro/finra/2020/34-90176-ex5.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The FINRA rulebook history lists amendments effective Jan 1 2022, Jan 1 2023 and Jan 1 2024.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-060",
+    "conflict with US-060: 2022-01-01 here, 2022-01-03 there"
+   ]
+  },
+  {
+   "id": "US-060",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee (sales only)",
+   "effective_from": "2022-01-03",
+   "value": "Equities $0.000130/share, max $6.49/trade; options $0.00218/contract; security futures $0.00009/contract (min $0.011)",
+   "previous_value": "Equities $0.000119, max $5.95; options $0.002",
+   "note": "Rule date 2022-01-01 ('implementation ... will not begin until January 1, 2022'). First trading day 2022-01-03.",
+   "source_title": "SR-FINRA-2020-032, 85 FR 66592 (2020-10-20)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-10-20/html/2020-23141.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.00013,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 6.49,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-143: 2022-01-03 here, 2022-01-01 there"
+   ]
+  },
+  {
+   "id": "US-012",
+   "family": "index_options_expiry",
+   "instrument": "NANOS (Nanos S&P 500)",
+   "rule": "Nanos are one-multiplier options ($1) on 1/10 of the S&P 500, i.e. 1/100 the size of XSP. They are PM-settled to 1/10 of the official SPX close, European and cash-settled. They expire Mon/Wed/Fri, with up to two expirations each. Holiday rule: Wed/Fri move back one business day, Monday moves forward. Launched 14-Mar-2022 on Cboe Options only.",
+   "effective_from": "2022-03-14",
+   "value": "x1 multiplier; Mon/Wed/Fri",
+   "source_title": "Cboe Nanos specifications; Cboe IR 2-Feb-2022; Cboe March-2022 volume release (launched March 14)",
+   "source_url": "https://www.cboe.com/tradable_products/sp_500/nanos_index_options/specifications/",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The actual launch on 14-Mar-2022 is confirmed by Cboe's 5-Apr-2022 volume release.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-109",
+   "family": "US regulatory / volatility controls",
+   "instrument": "All US equities and options (market-wide)",
+   "rule": "Market-wide circuit breakers on the S&P 500 vs the prior close. Level 1 (-7%) or Level 2 (-13%) after 9:30am and before 3:25pm ET halts trading for 15 minutes; at or after 3:25pm there is no halt. Level 3 (-20%) at any time halts trading for the rest of the day.",
+   "effective_from": "2022-03-16",
+   "value": "7% / 13% / 20%; 15-minute halt; 3:25pm cutoff",
+   "previous_value": "Same levels under the pilot (due to expire 2022-03-18)",
+   "source_title": "SEC Rel. 34-94441 (Mar 16 2022), SR-NYSE-2021-40: MWCB in Rule 7.12 adopted on a permanent basis",
+   "source_url": "https://www.sec.gov/rules/sro/nyse/2022/34-94441.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Read: the order date and accelerated approval; the pilot was due to expire on March 18, 2022; levels and 3:25pm logic unchanged. The levels were constant over 2019-2026, so a backtest can apply them from 2019-01-01. The pilot began in 2013 (approval Rel. 34-67090, May 31 2012); the start date was not re-read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-004",
+   "family": "index_options_expiry",
+   "instrument": "SPXW Tuesday",
+   "rule": "Cboe Options (C1) listed Tuesday-expiring SPXW from Monday 18-Apr-2022. First expiries: 26-Apr-2022 and 3-May-2022.",
+   "effective_from": "2022-04-18",
+   "value": "Tuesday expiry added",
+   "previous_value": "Mon/Wed/Fri",
+   "source_title": "Cboe product update C2022030800; Cboe IR 13-Apr-2022",
+   "source_url": "https://cdn.cboe.com/resources/product_update/2022/Cboe-Options-Exchanges-to-List-Tuesday-and-Thursday-Expiring-Weekly-Options-on-SPX-option-symbol-SPXW_OW-003-.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-126",
+   "family": "US regulatory / short-dated options",
+   "instrument": "SPX weekly options (SPXW)",
+   "rule": "Tuesday and Thursday P.M.-settled SPXW expirations added, so SPX expires every weekday",
+   "effective_from": "2022-04-18",
+   "value": "Tuesday expiries listed from 2022-04-18 (first expiry 2022-04-26); Thursday expiries listed from 2022-05-11 (first expiries May 19 and 26, 2022)",
+   "previous_value": "Monday, Wednesday and Friday SPXW expiries",
+   "source_title": "SEC Rel. 34-94682 (SR-CBOE-2022-005, 87 FR 22993); Cboe notice C2022050401",
+   "source_url": "https://cdn.cboe.com/resources/product_update/2022/Reminder-Cboe-Options-to-List-S-P-500-Thursday-Expiring-Weekly-Options.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Thursday listing read in C2022050401: 'listed effective Wednesday, May 11, 2022'. The Tuesday listing date of 2022-04-18 is from Cboe's Apr 13 2022 press release, seen in a search excerpt only.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-005",
+   "family": "index_options_expiry",
+   "instrument": "SPXW Thursday",
+   "rule": "Cboe listed Thursday-expiring SPXW from Wednesday 11-May-2022. First expiries: 19-May-2022 and 26-May-2022. From then SPXW expires every business day (Mon-Fri).",
+   "effective_from": "2022-05-11",
+   "value": "Thursday expiry added (5 days/week)",
+   "previous_value": "Mon/Tue/Wed/Fri",
+   "source_title": "Cboe product update C2022030800",
+   "source_url": "https://cdn.cboe.com/resources/product_update/2022/Cboe-Options-Exchanges-to-List-Tuesday-and-Thursday-Expiring-Weekly-Options-on-SPX-option-symbol-SPXW_OW-003-.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-137",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2022)",
+   "effective_from": "2022-05-14",
+   "value": "$22.90 per $1M",
+   "previous_value": "$5.10 per $1M",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2022 (Press Release 2022-60, Apr 8 2022)",
+   "source_url": "https://www.sec.gov/news/press-release/2022-60",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-052",
+    "conflict with US-052: 2022-05-14 here, 2022-05-16 there"
+   ]
+  },
+  {
+   "id": "US-052",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2022-05-16",
+   "value": "$22.90 per $1M",
+   "previous_value": "$5.10 per $1M (charge dates through 2022-05-13)",
+   "note": "Officially applies to charge dates on or after Saturday 2022-05-14. The first business charge date was 2022-05-16.",
+   "source_title": "SEC Press Release 2022-60 (FY2022 fee rate advisory #2)",
+   "source_url": "https://www.sec.gov/news/press-release/2022-60",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2.2899999999999998e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $22.90 per $1M",
+   "flags": [
+    "conflict with US-137: 2022-05-16 here, 2022-05-14 there"
+   ]
+  },
+  {
+   "id": "US-046",
+   "family": "index_futures",
+   "instrument": "ES / MES lead-month roll on Globex",
+   "rule": "From trade date Monday 13-Jun-2022, the ES/MES lead month rolls on the Monday of expiration week. Before that it rolled on the Thursday one week before expiry; the March 2022 roll was the last under the old rule (the old rule would have rolled June 2022 on 9-Jun).",
+   "effective_from": "2022-06-13",
+   "value": "Monday of expiry week",
+   "previous_value": "Thursday one week prior to expiration",
+   "source_title": "CME Globex Notice 20220509",
+   "source_url": "https://www.cmegroup.com/notices/electronic-trading/2022/05/20220509.html",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-047",
+   "family": "index_futures",
+   "instrument": "US equity index futures customary roll date",
+   "rule": "CME's customary roll date is the Monday before the 3rd Friday of the expiry month. Published US index dates: 2025 roll 17-Mar, 16-Jun, 15-Sep, 15-Dec; 2026 roll 16-Mar, 15-Jun, 14-Sep, 14-Dec, with expiries 20-Mar, 18-Jun (Thursday, for Juneteenth), 18-Sep and 18-Dec. Positions can be rolled at any time.",
+   "effective_from": "2022-06-13",
+   "value": "Monday prior to 3rd Friday",
+   "source_title": "CME Equity Index Roll Dates",
+   "source_url": "https://www.cmegroup.com/trading/equity-index/rolldates.html",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The June-2026 ES/NQ expiry is Thursday 18-Jun-2026 per CME's table. CME's table also lists June 2027 as 6/18, a closed NYSE day; see the June-2027 row.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-039",
+   "family": "market_calendar",
+   "instrument": "Juneteenth holiday",
+   "rule": "Juneteenth became an NYSE/Nasdaq/options-exchange/OCC holiday from 2022. The first closure was Monday 20-Jun-2022 (observed). OCC added it to its 2022 schedule on 9-Dec-2021.",
+   "effective_from": "2022-06-20",
+   "value": "New full-day holiday",
+   "source_title": "ICE 27-Dec-2021: NYSE Group 2022-2024 Holiday Calendar; OCC Info Memos #49729 and #59161",
+   "source_url": "https://ir.theice.com/press/news-details/2021/NYSE-Group-Announces-2022-2023-and-2024-Holiday-and-Early-Closings-Calendar/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-016",
+   "family": "index_options_expiry",
+   "instrument": "NDXP Tuesday/Thursday",
+   "rule": "PHLX and ISE began NDXP Tuesday weeklies on Monday 8-Aug-2022 (first expiry 16-Aug-2022) and Thursday weeklies on Wednesday 10-Aug-2022 (first expiry 18-Aug-2022). Up to 5 consecutive of each; Tuesdays list on Mondays and Thursdays on Wednesdays. The factsheet now lists NDXP expiries Mon-Fri.",
+   "effective_from": "2022-08-08",
+   "value": "Tue/Thu added; NDXP expires Mon-Fri",
+   "previous_value": "Mon/(Wed)/Fri",
+   "source_title": "Nasdaq Options Trader Alert #2022-26",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2022-26",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "OTA #2022-26 does not contain the holiday rule or the same-day rule given in the old text, so those were removed. The NDXP Wednesday start date is still unknown.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-006",
+   "family": "index_options_expiry",
+   "instrument": "SPXW Tuesday/Thursday",
+   "rule": "Cboe added more SPXW Tuesday and Thursday expirations: Tuesdays from 19-Sep-2022 and Thursdays from 28-Sep-2022.",
+   "effective_from": "2022-09-19",
+   "value": "More Tue/Thu expirations listed",
+   "source_title": "Cboe IR 19-Sep-2022: Cboe to Further Expand S&P 500 Index Options Suite",
+   "source_url": "https://ir.cboe.com/news/news-details/2022/Cboe-to-Further-Expand-SP-500-Index-Options-Suite-with-New-and-Additional-Daily-Expirations-09-19-2022/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Thursday part took effect 2022-09-28. The old claim that this matched the Monday/Wednesday count (at least four weeks out) was not found in the text I read, so it was dropped.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-011",
+   "family": "index_options_expiry",
+   "instrument": "XSP Tuesday/Thursday",
+   "rule": "SEC Rel. 34-95795 (15-Sep-2022) approved PM-settled Tue/Thu XSP under the Nonstandard Expirations Pilot. Cboe listed Tuesday XSP from 3-Oct-2022 and Thursday XSP from 12-Oct-2022.",
+   "effective_from": "2022-10-03",
+   "value": "Tue (2022-10-03) and Thu (2022-10-12) added",
+   "previous_value": "Mon/Wed/Fri",
+   "source_title": "Cboe IR 19-Sep-2022; SEC Rel. 34-95795",
+   "source_url": "https://ir.cboe.com/news/news-details/2022/Cboe-to-Further-Expand-SP-500-Index-Options-Suite-with-New-and-Additional-Daily-Expirations-09-19-2022/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The claim that XSP joined global trading hours on 2022-12-11 was not re-verified.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-025",
+   "family": "etf_options_expiry",
+   "instrument": "SPY / QQQ / IWM Monday-Wednesday count",
+   "rule": "SEC Rel. 34-96281 (9-Nov-2022) cut Monday and Wednesday expiries for SPY, QQQ and IWM from 5 to 2. From 10-Nov-2022 Nasdaq stopped listing new Mon/Wed series except within 15 days of expiry. Friday weeklies stay at 5.",
+   "effective_from": "2022-11-10",
+   "value": "2 Mon + 2 Wed expiries listed",
+   "previous_value": "5 Mon + 5 Wed",
+   "source_title": "SEC Rel. 34-96281 (SR-ISE-2022-18); Nasdaq OTA #2022-40",
+   "source_url": "https://www.sec.gov/files/rules/sro/ise/2022/34-96281.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "SR-ISE-2024-06 later changed the wording to 'two beyond the current week'.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-023",
+   "family": "etf_options_expiry",
+   "instrument": "SPY / QQQ Tuesday",
+   "rule": "Nasdaq options markets listed SPY and QQQ Tuesday expiries from Monday 14-Nov-2022. First expiries: 15, 22 and 29-Nov-2022. At most 2 Tuesday expiries at a time; new ones list within 15 days of expiry. Daily expiries are listed only on business days. ISE Options 1 Sec. 1(a)(49) lets a Tue-Fri expiry that falls on a non-business day move to the prior business day.",
+   "effective_from": "2022-11-14",
+   "value": "Tuesday expiry added",
+   "previous_value": "Mon/Wed/Fri",
+   "source_title": "Nasdaq Options Trader Alert #2022-40 (updated); SEC Rel. 34-96281",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2022-40",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED: the old text said a holiday expiry 'moves to prior business day'. In practice no series was listed on the holiday: Thursday 24-Nov-2022 was skipped. Cboe/BOX listing dates were not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-127",
+   "family": "US regulatory / short-dated options",
+   "instrument": "SPY and QQQ options",
+   "rule": "Tuesday and Thursday short-term expirations added (2 each), so SPY and QQQ expire every weekday. Monday/Wednesday listings for SPY, QQQ and IWM set to 2 expirations.",
+   "effective_from": "2022-11-14",
+   "value": "Tuesday expiries listed 2022-11-14 (first expiry 2022-11-15); Thursday expiries listed from 2022-11-16 (first expiry 2022-11-17)",
+   "previous_value": "Monday, Wednesday and Friday expiries",
+   "source_title": "Cboe SR-CBOE-2022-059, SEC Rel. 34-96315 (Nov 15 2022), 87 FR (Nov 21 2022); MIAX Regulatory Alert Nov 14 2022",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2022-11-21/pdf/2022-25231.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Cboe filing was made Nov 14 2022 under 19b-4(f)(6), with the operative delay waived (operative upon filing). MIAX listing dates read. The Thursday listing on 2022-11-16 was 'anticipated' in the MIAX alert.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-024",
+   "family": "etf_options_expiry",
+   "instrument": "SPY / QQQ Thursday",
+   "rule": "SPY and QQQ Thursday expiries listed from Wednesday 16-Nov-2022. First expiries: 17-Nov and 1-Dec-2022; no expiry on the 24-Nov-2022 holiday. SPY and QQQ then expire every trading day.",
+   "effective_from": "2022-11-16",
+   "value": "Thursday expiry added (daily)",
+   "previous_value": "Mon/Tue/Wed/Fri",
+   "source_title": "Nasdaq Options Trader Alert #2022-40 (updated)",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2022-40",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-018",
+   "family": "index_options_expiry",
+   "instrument": "XND daily",
+   "rule": "PHLX began XND daily PM-settled expiries on Monday 12-Dec-2022. First expiries: 19, 20, 21 and 22-Dec-2022, then 27-29-Dec-2022 (Mon-Thu, plus the existing Fridays).",
+   "effective_from": "2022-12-12",
+   "value": "Daily expiries",
+   "source_title": "Nasdaq Options Trader Alert #2022-43",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2022-43",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-144",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF step 2 of the SR-FINRA-2020-032 phase-in",
+   "effective_from": "2023-01-01",
+   "value": "Equity $0.000145/share (max $7.27); options $0.00244/contract; security futures $0.00010 (min $0.012)",
+   "previous_value": "Equity $0.000130 (max $6.49); options $0.00218",
+   "source_title": "SR-FINRA-2020-032 Exhibit 5B (SEC Rel. 34-90176)",
+   "source_url": "https://www.sec.gov/files/rules/sro/finra/2020/34-90176-ex5.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-061",
+    "conflict with US-061: 2023-01-01 here, 2023-01-03 there"
+   ]
+  },
+  {
+   "id": "US-061",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee (sales only)",
+   "effective_from": "2023-01-03",
+   "value": "Equities $0.000145/share, max $7.27/trade; options $0.00244/contract; security futures $0.00010/contract (min $0.012)",
+   "previous_value": "Equities $0.000130, max $6.49; options $0.00218",
+   "note": "Rule date 2023-01-01. First trading day 2023-01-03.",
+   "source_title": "SR-FINRA-2020-032, 85 FR 66592 (2020-10-20)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2020-10-20/html/2020-23141.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000145,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 7.27,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-144: 2023-01-03 here, 2023-01-01 there"
+   ]
+  },
+  {
+   "id": "US-053",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2023-02-27",
+   "value": "$8.00 per $1M",
+   "previous_value": "$22.90 per $1M (charge dates through 2023-02-26)",
+   "note": "Applies to charge dates on or after 2023-02-27.",
+   "source_title": "SEC Press Release 2023-15 (FY2023 fee rate advisory #2)",
+   "source_url": "https://www.sec.gov/newsroom/press-releases/2023-15",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 8e-06,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $8.00 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-138",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2023)",
+   "effective_from": "2023-02-27",
+   "value": "$8.00 per $1M",
+   "previous_value": "$22.90 per $1M",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2023 (Press Release 2023-15, Jan 23 2023)",
+   "source_url": "https://www.sec.gov/newsroom/press-releases/2023-15",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Advisory #3 (Press Release 2023-41) kept $8.00 with no mid-year change.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-053"
+   ]
+  },
+  {
+   "id": "US-072",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side",
+   "effective_from": "2023-08-01",
+   "value": "$0.0030 per contract side",
+   "previous_value": "$0.0017",
+   "note": "SR-CBOE-2023-038, filed 2023-08-01 and effective on filing. The SEC suspended it on 2023-09-28 (Rel. 98596). Billed at $0.0030 through 2023-09-29.",
+   "source_title": "SR-CBOE-2023-038 suspension order (88 FR, 2023-10-04)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2023-10-04/html/2023-21940.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-009",
+   "family": "index_options_expiry",
+   "instrument": "Nonstandard Expirations Program (PM weeklies/EOM on broad indexes)",
+   "rule": "SEC Rel. 34-98456 (SR-CBOE-2023-020), dated 20-Sep-2023, approved making the Nonstandard Expirations Pilot permanent. The pilot had run since 2010 (Rel. 34-62911) and was set to expire on the earlier of 6-Nov-2023 or permanent approval.",
+   "effective_from": "2023-09-20",
+   "value": "Permanent",
+   "previous_value": "Pilot (since 2010)",
+   "source_title": "SEC Rel. 34-98456 (SR-CBOE-2023-020)",
+   "source_url": "https://www.sec.gov/files/rules/sro/cboe/2023/34-98456.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The date is the SEC order date. Trading did not change.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-073",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side",
+   "effective_from": "2023-10-02",
+   "value": "$0.0017 per contract side",
+   "previous_value": "$0.0030",
+   "note": "SR-CBOE-2023-058, filed 2023-09-28 after the SEC suspension.",
+   "source_title": "SR-CBOE-2023-058 notice (88 FR 68899, 2023-10-04)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2023-10-04/html/2023-22036.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-027",
+   "family": "etf_options_expiry",
+   "instrument": "Wednesday expiries on GLD, SLV, TLT, UNG, USO",
+   "rule": "After SEC approval, Nasdaq options markets listed 2 Wednesday Short Term Option Daily Expirations for GLD, SLV, TLT, UNG and USO from Tuesday 21-Nov-2023. First Wednesday expiries: 29-Nov and 6-Dec-2023. These names have no Mon/Tue/Thu daily expiries (ISE Table 1).",
+   "effective_from": "2023-11-21",
+   "value": "Wed only, 2 expiries",
+   "previous_value": "Friday weeklies only",
+   "source_title": "Nasdaq Options Trader Alert #2023-55; SR-ISE-2024-06 Exhibit 5 (Table 1)",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA+2023-55",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED: effective_from was 2024-02-15, a filing date. The first listing was 2023-11-21. BOX issued a parallel notice (2023-423).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-145",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF step 3 of the SR-FINRA-2020-032 phase-in (full implementation)",
+   "effective_from": "2024-01-01",
+   "value": "Equity $0.000166/share (max $8.30); options $0.00279/contract; security futures $0.00011 (min $0.014)",
+   "previous_value": "Equity $0.000145 (max $7.27); options $0.00244",
+   "source_title": "SR-FINRA-2020-032 Exhibit 5C; FINRA By-Laws Schedule A Section 1 history",
+   "source_url": "https://www.sec.gov/files/rules/sro/finra/2020/34-90176-ex5.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "These rates were unchanged on 2025-01-01 per SR-FINRA-2024-019.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-062",
+    "conflict with US-062: 2024-01-01 here, 2024-01-02 there"
+   ]
+  },
+  {
+   "id": "US-062",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee (sales only)",
+   "effective_from": "2024-01-02",
+   "value": "Equities $0.000166/share, max $8.30/trade; options $0.00279/contract; security futures $0.00011/contract (min $0.014)",
+   "previous_value": "Equities $0.000145, max $7.27; options $0.00244",
+   "note": "Rule date 2024-01-01 (full implementation of SR-FINRA-2020-032). SR-FINRA-2024-019 shows 2025 as 'no change'. SR-FINRA-2025-007 changed only the Schedule A Section 7 filing-fee timing, not the TAF.",
+   "source_title": "SR-FINRA-2020-032 (85 FR 66592); SR-FINRA-2024-019 (89 FR 93709, 2024-11-27)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-11-27/html/2024-27764.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000166,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 8.3,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-145: 2024-01-02 here, 2024-01-01 there"
+   ]
+  },
+  {
+   "id": "US-020",
+   "family": "index_options_expiry",
+   "instrument": "RUTW / MRUT Tuesday-Thursday",
+   "rule": "Cboe began Tuesday and Thursday expiries for RUTW and MRUT (Mini-Russell, 1/10 size) on Monday 8-Jan-2024, giving expiries every trading day. PM-settled, European, cash.",
+   "effective_from": "2024-01-08",
+   "value": "Daily (Mon-Fri) expiries",
+   "previous_value": "Mon/Wed/Fri",
+   "source_title": "Cboe IR 21-Dec-2023: Cboe to Offer Daily Expiries for Russell 2000 Index Options Suite",
+   "source_url": "https://ir.cboe.com/news/news-details/2023/Cboe-TO-OFFER-DAILY-EXPIRIES-FOR-RUSSELL-2000-INDEX-OPTIONS-SUITE-BEGINNING-JANUARY-8-2024/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The SEC approval (Rel. 34-98957) was not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-129",
+   "family": "US regulatory / short-dated options",
+   "instrument": "Russell 2000 index options (RUTW, MRUT)",
+   "rule": "Tuesday and Thursday expirations added for Russell 2000 Weeklys and Mini-Russell 2000 Weeklys",
+   "effective_from": "2024-01-08",
+   "value": "Tuesday and Thursday expiries listed from 2024-01-08",
+   "previous_value": "Monday, Wednesday and Friday expiries",
+   "source_title": "Federal Register notice of a competing filing (2024) citing Cboe's RUTW/MRUT launch",
+   "source_url": "https://regulations.justia.com/regulations/fedreg/2024/04/26/2024-08806.html",
+   "source_kind": "secondary",
+   "verified": false,
+   "note": "Seen only in a search excerpt quoting the FR: Cboe 'began listing Tuesday and Thursday expirations in... (RUTW) and... (MRUT) on January 8, 2024'. No Cboe primary notice was read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ]
+  },
+  {
+   "id": "US-026",
+   "family": "etf_options_expiry",
+   "instrument": "IWM Tuesday/Thursday",
+   "rule": "Nasdaq options markets listed IWM Tuesday expiries from Monday 15-Apr-2024 (first 23-Apr and 30-Apr-2024) and Thursday expiries from Wednesday 17-Apr-2024 (first 25-Apr and 2-May-2024). IWM then expires every trading day, with 2 expiries per weekday.",
+   "effective_from": "2024-04-15",
+   "value": "Tue/Thu added (daily)",
+   "previous_value": "Mon/Wed/Fri",
+   "source_title": "Nasdaq Options Trader Alert #2024-20; SR-ISE-2024-06 Exhibit 5 (IWM Tue/Thu changed from 0 to 2)",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2024-20",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "SEC Rel. 34-99946 was not read. The rule change is SR-ISE-2024-06 (notice Rel. 34-99604). IWM options are American and physically delivered (standard terms, not stated in the OTA).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-128",
+   "family": "US regulatory / short-dated options",
+   "instrument": "IWM options",
+   "rule": "Tuesday and Thursday short-term expirations added (IWM moved from 0 to 2 in Table 1), so IWM expires every weekday",
+   "effective_from": "2024-04-16",
+   "value": "Tuesday expiries listed 2024-04-16 (first 2024-04-23); Thursday expiries listed 2024-04-18 (first 2024-04-25)",
+   "previous_value": "Monday, Wednesday and Friday expiries",
+   "source_title": "Cboe notice C2024041502; ISE approval Rel. 34-99946 (Apr 11 2024, SR-ISE-2024-06)",
+   "source_url": "https://cdn.cboe.com/resources/product_update/2024/Cboe-Options-to-List-Tuesday-and-Thursday-Expiring-Weekly-Options-on-IWM.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Cboe notice says 'plan to list... beginning on April 16, 2024, pending regulatory review'. Actual go-live not separately confirmed. The ISE approval date is from an FR excerpt. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-054",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2024-05-22",
+   "value": "$27.80 per $1M",
+   "previous_value": "$8.00 per $1M (charge dates through 2024-05-21)",
+   "note": "Announced 2024-04-17. Settlement moved from T+2 to T+1 on 2024-05-28 (see the settlement-cycle row), which changes how trade dates map to charge dates.",
+   "source_title": "SEC Fee Rate Advisory 2024-2 (FY2024)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2024-2",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2.78e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $27.80 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-139",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2024)",
+   "effective_from": "2024-05-22",
+   "value": "$27.80 per $1M",
+   "previous_value": "$8.00 per $1M",
+   "source_title": "SEC Fee Rate Advisory #2 for FY2024 (Apr 17 2024)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2024-2",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-054"
+   ]
+  },
+  {
+   "id": "US-035",
+   "family": "settlement_cycle",
+   "instrument": "US equities/ETFs (Rule 15c6-1)",
+   "rule": "The standard settlement cycle for most broker-dealer securities trades moved from T+2 to T+1, with a compliance date of 28-May-2024. The rule was adopted 15-Feb-2023. T+2 had applied since 5-Sep-2017 (SEC Rel. 2017-68).",
+   "effective_from": "2024-05-28",
+   "value": "T+1",
+   "previous_value": "T+2 (since 2017-09-05)",
+   "source_title": "SEC press release 2023-29; SEC press release 2017-68",
+   "source_url": "https://www.sec.gov/newsroom/press-releases/2023-29",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The T+2 start date (5-Sep-2017) is now verified from SEC 2017-68. The change for firm-commitment offerings priced after 4:30 pm (T+4 to T+2) is in the adopting release, Rel. 34-96930, which was not re-read.",
+   "origin": "research",
+   "settle_days": 1,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "settlement:US"
+   ],
+   "regime": "T+1 settlement",
+   "flags": []
+  },
+  {
+   "id": "US-036",
+   "family": "settlement_cycle",
+   "instrument": "Physically settled equity options exercise/assignment",
+   "rule": "From 28-May-2024, stock delivered on exercise or assignment settles T+1. OCC stopped accepting or processing late exercise submissions from that date. OCC ran T+2 until close of business Fri 24-May-2024.",
+   "effective_from": "2024-05-28",
+   "value": "T+1",
+   "previous_value": "T+2",
+   "source_title": "OCC Info Memo #54580",
+   "source_url": "https://infomemo.theocc.com/infomemos?number=54580",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-058",
+   "family": "Settlement cycle",
+   "instrument": "Most US broker-dealer securities transactions (equities, ETFs, equity options exercise/assignment)",
+   "rule": "Standard settlement cycle under SEC Rule 15c6-1 (drives the Section 31 charge-date mapping)",
+   "effective_from": "2024-05-28",
+   "value": "T+1",
+   "previous_value": "T+2",
+   "note": "ADDED. Compliance date 2024-05-28 (rules adopted 2023-02-15). Section 31 charge date = settlement date, so before this date a trade on day D carries the rate for charge date D+2 business days, and from this date D+1.",
+   "source_title": "SEC Press Release 2023-29 (T+1 final rules)",
+   "source_url": "https://www.sec.gov/news/press-release/2023-29",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-035"
+   ]
+  },
+  {
+   "id": "US-133",
+   "family": "US regulatory / settlement",
+   "instrument": "US equities, ETFs, corporate bonds (broker-dealer trades)",
+   "rule": "Rule 15c6-1 standard settlement cycle shortened from T+2 to T+1",
+   "effective_from": "2024-05-28",
+   "value": "T+1",
+   "previous_value": "T+2 (since 2017-09-05)",
+   "source_title": "SEC Press Release 2023-29 (Rel. 34-96930)",
+   "source_url": "https://www.sec.gov/newsroom/press-releases/2023-29",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Read: adopted 2023-02-15; 'The compliance date for the final rules is May 28, 2024'; rules effective 60 days after FR publication. The 2017 T+2 date was not re-verified.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-035"
+   ]
+  },
+  {
+   "id": "US-087",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "CAT Fee 2024-1 (CAT LLC Industry Member fee) per executed equivalent share",
+   "effective_from": "2024-09-03",
+   "value": "$0.000035 per executed equivalent share",
+   "previous_value": "none (no industry CAT fee before)",
+   "note": "Applies to September 2024 trades onward (first invoice October 2024; first trading day 2024-09-03). Billed to the CAT Executing Broker for the Buyer and for the Seller, so both sides pay. Executed equivalent shares: 1 per NMS stock share, the contract multiplier (normally 100) per listed option contract, and 0.01 per OTC equity share.",
+   "source_title": "FINRA Rule 6897(a); executed-equivalent-share definition in SR-FINRA-2026-010 (91 FR 28064)",
+   "source_url": "https://www.finra.org/rules-guidance/rulebooks/finra-rules/6897-0",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-094",
+   "family": "CAT",
+   "instrument": "Off-exchange (FINRA TRF/ORF/ADF-reported) trades only",
+   "rule": "FINRA CAT Cost Recovery Fees per executed equivalent share",
+   "effective_from": "2024-09-03",
+   "value": "Prospective 2024-1 $0.000017 (September 2024 trades); Historical Cost Recovery Assessment 1 $0.000007 (October 2024 trades, until $4,391,414 collected, about 4 months); Prospective 2025-1 $0.000011 (January 2025 trades, invoiced through July 2025, then continues until a new fee takes effect)",
+   "previous_value": "none",
+   "note": "FINRA's own share, charged only on trades executed off exchange, to member executing brokers on both sides. If the contra side is a non-member or is not identified, the member pays both sides. Rule 6897(b) lists no 2025-2 or 2026 cost recovery fee. Status after July 2025 and under the 2026 model was not verified.",
+   "source_title": "FINRA Rule 6897(b)",
+   "source_url": "https://www.finra.org/rules-guidance/rulebooks/finra-rules/6897-0",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-088",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "Historical CAT Assessment 1 per executed equivalent share",
+   "effective_from": "2024-10-01",
+   "value": "$0.000013 per executed equivalent share",
+   "previous_value": "none",
+   "note": "Applies to October 2024 trades onward (first invoice November 2024). Both buyer and seller executing brokers pay. CORRECTION: it did not run until the $212,039,879.34 target. CAT Fee Alert 2025-4 says the last invoice was December 2025, covering November 2025 trades. Only $173,075,024 was invoiced, and the assessment 'is no longer in effect' (SR-FINRA-2026-011). The remainder is collected by Historical CAT Assessment 1A (separate row).",
+   "source_title": "FINRA Rule 6897(a); CAT Fee Alert 2025-4 (2025-11-25)",
+   "source_url": "https://catnmsplan.com/sites/default/files/2025-11/11.25.25-CAT-Fee-Alert-2025-4.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-084",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC per-contract clearing fee, single tier",
+   "effective_from": "2025-01-02",
+   "value": "$0.025 per contract on every contract (flat per-transaction fee removed)",
+   "previous_value": "$0.02 per contract; flat $55 for 2,751+ contracts",
+   "note": "First filed 2024-12-19 as SR-OCC-2024-017, effective 2025-01-01 (first trading day 2025-01-02). Withdrawn and refiled 2025-02-14 as SR-OCC-2025-002, which reads 'effective February 14, 2025'. The later SR-OCC-2025-019 says OCC raised the fee to $0.025 'beginning in January 2025', which supports the January start. Removing the cap raises costs sharply on large block trades.",
+   "source_title": "SR-OCC-2025-002 notice (Rel. 34-102437), 90 FR (2025-02-24); SR-OCC-2025-019",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2025-02-24/html/2025-02944.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-089",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "CAT Fee 2025-1 per executed equivalent share",
+   "effective_from": "2025-01-02",
+   "value": "$0.000022 per executed equivalent share",
+   "previous_value": "$0.000035 (CAT Fee 2024-1)",
+   "note": "Applies to January 2025 trades onward (first invoice February 2025). Both sides pay.",
+   "source_title": "FINRA Rule 6897(a)",
+   "source_url": "https://www.finra.org/rules-guidance/rulebooks/finra-rules/6897-0",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-040",
+   "family": "market_calendar",
+   "instrument": "Unscheduled closure - President Carter mourning",
+   "rule": "All NYSE Group equity and options markets closed Thursday 9-Jan-2025 for the National Day of Mourning.",
+   "effective_from": "2025-01-09",
+   "value": "Closed",
+   "source_title": "ICE press release 30-Dec-2024",
+   "source_url": "https://ir.theice.com/press/news-details/2024/The-New-York-Stock-Exchange-Will-Close-Markets-on-January-9-to-Honor-the-Passing-of-Former-President-Jimmy-Carter-on-National-Day-of-Mourning/default.aspx",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Nasdaq closure is from AP (secondary), not re-read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-074",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF per contract side (temporary, with sunset)",
+   "effective_from": "2025-04-01",
+   "value": "$0.0023 per contract side",
+   "previous_value": "$0.0017",
+   "note": "First filed 2025-04-01 as SR-CBOE-2025-023, withdrawn and refiled 2025-04-15 as SR-CBOE-2025-028 (Rel. 34-102883, 2025-04-17), keeping the 2025-04-01 effective date. Automatic sunset 2025-12-31, reverting to $0.0017; later extended (next row). The filing gives $0.0017 as the rate in force just before, consistent with no 2024 change.",
+   "source_title": "SR-CBOE-2025-028 notice (Rel. 34-102883)",
+   "source_url": "https://www.sec.gov/file/34-102883",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-055",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2025-05-14",
+   "value": "$0.00 per $1M",
+   "previous_value": "$27.80 per $1M (charge dates through 2025-05-13)",
+   "note": "The $0.00 rate stayed in force into FY2026 until charge date 2026-04-03.",
+   "source_title": "SEC Fee Rate Advisory 2025-2 (FY2025)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2025-2",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $0.00 per $1M",
+   "flags": []
+  },
+  {
+   "id": "US-140",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales",
+   "rule": "SEC Section 31 fee rate (FY2025): set to zero because the full-year collection target was met",
+   "effective_from": "2025-05-14",
+   "value": "$0.00 per $1M",
+   "previous_value": "$27.80 per $1M",
+   "source_title": "SEC Section 31 Transaction Fee Rate Advisory for FY2025 (Apr 8 2025)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2025-2",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The zero rate held through charge date 2026-04-03.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-055"
+   ]
+  },
+  {
+   "id": "US-090",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "CAT Fee 2025-2 per executed equivalent share",
+   "effective_from": "2025-07-01",
+   "value": "$0.000009 per executed equivalent share",
+   "previous_value": "$0.000022 (CAT Fee 2025-1)",
+   "note": "Applies to July 2025 trades onward (first invoice August 2025; SR-FINRA-2025-009, 90 FR 30120). Rule 6897 says it continues until a new fee takes effect, but CAT Fee Alert 2025-4 stopped it: the last invoice was December 2025, covering November 2025 trades. Both sides pay. The 11th Circuit vacated the 2023 funding order on 2025-07-25 and stayed its judgment, so billing continued during the stay (CAT Alert 2025-03).",
+   "source_title": "FINRA Rule 6897(a); CAT Fee Alert 2025-4; CAT Alert 2025-03",
+   "source_url": "https://catnmsplan.com/sites/default/files/2025-11/11.25.25-CAT-Fee-Alert-2025-4.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-123",
+   "family": "US regulatory / options position limits",
+   "instrument": "IBIT options (also GBTC, BTC, BITB)",
+   "rule": "The fixed 25,000-contract position and exercise limit for Bitcoin ETF options was deleted. Limits now follow the standard Rule 8.30 IP .07 volume tiers, under which IBIT qualifies for 250,000.",
+   "effective_from": "2025-08-06",
+   "value": "250,000 contracts (IBIT)",
+   "previous_value": "25,000 contracts (since IBIT options launched on Cboe 2024-11-19)",
+   "source_title": "SEC Rel. 34-103663 (Aug 8 2025), SR-CBOE-2025-056, FR 2025-15321 (Aug 13 2025)",
+   "source_url": "https://public-inspection.federalregister.gov/2025-15321.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Filed under 19b-4(f)(6); the Commission waived the 30-day delay and made it operative upon filing. The notice text says 'August 6, 2024', clearly a typo for 2025 given the 2025 file number and the Aug 8 2025 release. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-115",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "NMS stocks, SIP quote size",
+   "rule": "Rule 600(b)(93) round lot definition, set by average closing price over the evaluation month (March for the May reset, September for the November reset). Assignments reset on the first business day of May and November.",
+   "effective_from": "2025-11-03",
+   "value": "Price up to $250: 100 shares; $250.01-$1,000: 40; $1,000.01-$10,000: 10; over $10,000: 1",
+   "previous_value": "100 shares for most stocks (exchange rules)",
+   "source_title": "SEC Rel. 34-101070 (89 FR 81620); Rel. 34-104172 (no extension); UTP SIP Trader Update UTP2025-10",
+   "source_url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=UTP2025-10",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "UTP2025-10: 'Beginning November 3, 2025'. Tiers match the rule, and the UTP 'tentatively plans for production implementation to begin November 3, 2025'. No post-launch SIP confirmation was found. The Oct 2025 order gave exchanges extra time only for their rule filings.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-085",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC fee holiday",
+   "effective_from": "2025-12-01",
+   "value": "$0.00 per contract, 2025-12-01 to 2025-12-31; $200 minimum monthly fee waived once approvals are received",
+   "previous_value": "$0.025 per contract",
+   "note": "SR-OCC-2025-019. Fees returned to $0.025 on the first trading day of 2026 (2026-01-02).",
+   "source_title": "SR-OCC-2025-019 notice, 90 FR (2025-12-03)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2025-12-03/html/2025-21775.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-091",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "No CAT LLC fees invoiced (gap between funding models)",
+   "effective_from": "2025-12-01",
+   "value": "$0 for all CAT LLC Industry Member fees (no prospective CAT Fee and no Historical CAT Assessment) on December 2025 to April 2026 trades",
+   "previous_value": "$0.000009 (CAT Fee 2025-2) + $0.000013 (Historical CAT Assessment 1)",
+   "note": "Now stated directly, not inferred: 'All CAT costs from the December 1, 2025 through April 30, 2026 have been or will be funded through the surplus reserve; no CAT fees were or will be invoiced during this period'. Whether FINRA's own CAT cost recovery fees (Rule 6897(b)) were charged in this window was not checked.",
+   "source_title": "CAT Fee Alert 2026-1 (2026-04-01), fn 1; CAT Fee Alert 2025-4; SR-FINRA-2026-010 fn 46",
+   "source_url": "https://catnmsplan.com/sites/default/files/2026-04/04.01.26-CAT-Fee-Alert-2026-1.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-038",
+   "family": "market_calendar",
+   "instrument": "NYSE / Nasdaq holiday calendar 2026-2028",
+   "rule": "Official full-day closures and 1:00 pm early closes (1:15 pm for eligible options) for 2026-2028. 2026: Fri 3-Jul observed; Juneteenth Fri 19-Jun; early closes Fri 27-Nov and Thu 24-Dec. 2027: Good Friday 26-Mar; Juneteenth observed Fri 18-Jun; Independence Day observed Mon 5-Jul; Christmas observed Fri 24-Dec; early close Fri 26-Nov. 2028: no New Year holiday (falls on Saturday); early closes Mon 3-Jul and Fri 24-Nov.",
+   "effective_from": "2026-01-01",
+   "value": "See calendar",
+   "source_title": "NYSE Holidays & Trading Hours",
+   "source_url": "https://www.nyse.com/trade/hours-calendars/",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "2022-2024 dates were read in ICE's 27-Dec-2021 release. The ICE 2024-2026 and 2026-2028 releases were not re-read. Nasdaq's own calendar was not re-read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-146",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF increase under SR-FINRA-2024-019",
+   "effective_from": "2026-01-01",
+   "value": "Equity $0.000195/share (max $9.79); options $0.00329/contract; security futures $0.000135 (min $0.016)",
+   "previous_value": "Equity $0.000166 (max $8.30); options $0.00279",
+   "source_title": "SEC Rel. 34-101696 (Nov 21 2024), 89 FR 93709 (Nov 27 2024), SR-FINRA-2024-019",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2024-11-27/html/2024-27764.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The 2026 rates are confirmed as the then-current rates in SR-FINRA-2026-021 Exhibit 5.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-063",
+    "conflict with US-063: 2026-01-01 here, 2026-01-02 there"
+   ]
+  },
+  {
+   "id": "US-063",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee (sales only)",
+   "effective_from": "2026-01-02",
+   "value": "Equities $0.000195/share, max $9.79/trade; options $0.00329/contract; security futures $0.000135/contract (min $0.016)",
+   "previous_value": "Equities $0.000166, max $8.30; options $0.00279",
+   "note": "Rule date 2026-01-01 under SR-FINRA-2024-019. First trading day 2026-01-02. These rates appear as the bracketed current rates in SR-FINRA-2026-021 Exhibit 5A.",
+   "source_title": "SR-FINRA-2024-019 fee adjustment schedule; SR-FINRA-2026-021 Exhibit 5A",
+   "source_url": "https://www.finra.org/rules-guidance/rule-filings/sr-finra-2024-019/fee-adjustment-schedule",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000195,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 9.79,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-146: 2026-01-02 here, 2026-01-01 there"
+   ]
+  },
+  {
+   "id": "US-075",
+   "family": "ORF",
+   "instrument": "Cboe Options",
+   "rule": "Cboe ORF sunset extended",
+   "effective_from": "2026-01-02",
+   "value": "$0.0023 per contract side through 2026-06-30",
+   "previous_value": "$0.0023 (sunset 2025-12-31)",
+   "note": "SR-CBOE-2025-085 (Rel. 34-104416), filed 2025-12-12. The same filing says NYSE Arca and NYSE American charge $0.0026 per contract side from 2026-01-01.",
+   "source_title": "SR-CBOE-2025-085, 90 FR (2025-12-22)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2025-12-22/html/2025-23517.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-029",
+   "family": "equity_options_expiry",
+   "instrument": "Qualifying Securities Monday/Wednesday (single stocks + large ETFs)",
+   "rule": "SEC Rel. 34-104624 (16-Jan-2026, SR-ISE-2025-15, 91 FR 2806) approved up to 2 Monday and 2 Wednesday expiries for 'Qualifying Securities'. Tests each quarter: stock market cap > $700B or ETF AUM > $50B; monthly options volume > 10M; position limit >= 250k; in the Penny program. No expiry is listed on the day of an after-close earnings report. Nasdaq began listing on 26-Jan-2026, first expiries 2, 4 and 9-Feb-2026; GOOGL was skipped on 4-Feb for earnings. Q1-2026 list: TSLA, NVDA, AAPL, IBIT, AMZN, META, AVGO, GOOGL, MSFT.",
+   "effective_from": "2026-01-26",
+   "value": "Mon/Wed expiries on qualifying names, re-checked each quarter",
+   "previous_value": "Friday-only for single stocks",
+   "source_title": "Nasdaq Options Trader Alert #2026-3; SEC Rel. 34-104624",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2026-3",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "CORRECTED: the ETF expansion SR-ISE-2026-34 is no longer pending. The SEC approved it on 12-Aug-2026 (Rel. 34-106100); see the next row.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-130",
+   "family": "US regulatory / short-dated options",
+   "instrument": "Single-stock and ETF options meeting the 'Qualifying Securities' test (Q1 2026: TSLA, NVDA, AAPL, AMZN, META, AVGO, GOOGL, MSFT, IBIT)",
+   "rule": "Up to two Monday and two Wednesday expirations beyond the current week. The test is applied quarterly at the prior quarter's end: market cap over $700B (stock) or AUM over $50B (ETF); over 10M option sides in the last month of the quarter; position limit of at least 250,000; in the Penny Interval Program. No expiry is listed on a day with an earnings announcement.",
+   "effective_from": "2026-01-26",
+   "value": "Monday/Wednesday expiries listed from 2026-01-26 (first expiries Feb 2, 4 and 9, 2026)",
+   "previous_value": "Friday-only weeklies for single stocks",
+   "source_title": "SEC Rel. 34-104624 (Jan 16 2026, 91 FR 2806) approving SR-ISE-2025-15; Nasdaq Options Trader Alert 2026-3; criteria as restated in SEC Rel. 34-106100",
+   "source_url": "https://www.nasdaqtrader.com/MicroNews.aspx?id=OTA2026-3",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "OTA2026-3 read: listings start Jan 26 2026, the 9 symbols, and GOOGL excluded from the Feb 4 expiry for earnings. Criteria read in Rel. 34-106100. The eligible list resets quarterly.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-114",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "US equity exchanges, fee schedules",
+   "rule": "Rule 610(d): exchange fees and rebates must be determinable at the time of execution. Volume tiers effectively move to prior-period activity.",
+   "effective_from": "2026-02-02",
+   "value": "In force",
+   "previous_value": "End-of-month tier retro-calculation allowed",
+   "source_title": "SEC Rel. 34-104172 (Oct 31 2025), 90 FR 51418 (Nov 17 2025)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2025-11-17/html/2025-19926.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The Oct 2025 order extended 610(d) to 'the first business day of February 2026' (2026-02-02). The Jun 2026 order (Rel. 34-105656) covers only 600(b)(89)(i)(F), 610(c) and 612. 610(d) was never stayed (Rel. 34-101899 n.9).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-141",
+   "family": "US regulatory / transaction fees",
+   "instrument": "Section 31 fee on covered sales; security futures assessment",
+   "rule": "SEC Section 31 fee rate (FY2026)",
+   "effective_from": "2026-04-04",
+   "value": "$20.60 per $1M; security futures $0.0042 per round turn (unchanged)",
+   "previous_value": "$0.00 per $1M",
+   "source_title": "SEC Section 31 Transaction Fee Rate Advisory for FY2026 (Feb 27 2026); Nasdaq Options Trader Alert 2026-14 (Mar 31 2026)",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Charge dates on or after 2026-04-04 (a Saturday). Nasdaq applied it to sells executed on or after 2026-04-02, settling T+1 on or after Apr 4 given the Good Friday holiday. A trade-date backtest should switch on 2026-04-02. No later Section 31 advisory is listed as of 2026-11-26.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-056",
+    "conflict with US-056: 2026-04-04 here, 2026-04-06 there"
+   ]
+  },
+  {
+   "id": "US-056",
+   "family": "SEC Section 31",
+   "instrument": "US equities + equity options (covered sales)",
+   "rule": "Section 31 transaction fee rate per $1M of covered sales (seller side only)",
+   "effective_from": "2026-04-06",
+   "value": "$20.60 per $1M",
+   "previous_value": "$0.00 per $1M (charge dates through 2026-04-03)",
+   "note": "Officially applies to charge dates on or after Saturday 2026-04-04. The first business charge date was 2026-04-06. Advisory dated 2026-02-27; Order Rel. 34-104909 dated 2026-02-27, published in the Federal Register 2026-03-04 (FR Doc 2026-04233). The rate holds until 60 calendar days after the FY2027 appropriation is enacted. The advisory index lists no FY2027 Section 31 advisory as of 2026-11-26; the only FY2027 advisory (2026-08-21) covers Section 6(b) filing fees.",
+   "source_title": "SEC Fee Rate Advisory 2026-2 (FY2026); Order 34-104909",
+   "source_url": "https://www.sec.gov/rules-regulations/fee-rate-advisories/2026-2",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 2.0600000000000003e-05,
+   "unit": "value",
+   "side": "sell",
+   "basis": "charge_date",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "sec31"
+   ],
+   "regime": "SEC Section 31 fee $20.60 per $1M",
+   "flags": [
+    "conflict with US-141: 2026-04-06 here, 2026-04-04 there"
+   ]
+  },
+  {
+   "id": "US-124",
+   "family": "US regulatory / options position limits",
+   "instrument": "IBIT options (Nasdaq ISE)",
+   "rule": "ISE position and exercise limit for IBIT raised",
+   "effective_from": "2026-04-27",
+   "value": "1,000,000 contracts",
+   "previous_value": "250,000 contracts",
+   "source_title": "SEC Rel. 34-105317 (Apr 27 2026), 91 FR 23333 (Apr 30 2026), SR-ISE-2025-26, as cited in SR-CBOE-2026-048",
+   "source_url": "https://www.sec.gov/files/rules/sro/cboe/2026/34-105604.pdf",
+   "source_kind": "primary",
+   "verified": false,
+   "note": "The approval date was read in the Cboe notice's citation; the ISE order itself and ISE's operative date were not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "US-092",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "CAT Fee 2026-1 per executed equivalent share (new CAT Funding Model approved 2026-03-16)",
+   "effective_from": "2026-05-01",
+   "value": "$0.000001 per executed equivalent share",
+   "previous_value": "$0 (gap)",
+   "note": "Applies to May 2026 trades onward (first invoice June 2026). Invoiced monthly through January 2027 and continues after that until a new CAT Fee takes effect. Paid by both buyer and seller executing brokers. Filed 2026-04-28 (Rel. 34-105449). Without the surplus offset the rate would have been $0.000010. The new model (Rel. 34-105003, 91 FR 13410) faces a court challenge (No. 26-10936, 11th Cir.).",
+   "source_title": "SR-FINRA-2026-010, 91 FR 28064 (2026-05-15); CAT Fee Alert 2026-1",
+   "source_url": "https://www.finra.org/sites/default/files/2026-05/SR-FINRA-2026-010-federal-register-notice.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-093",
+   "family": "CAT",
+   "instrument": "NMS stocks, listed options, OTC equities",
+   "rule": "Historical CAT Assessment 1A per executed equivalent share",
+   "effective_from": "2026-05-01",
+   "value": "$0.000002 per executed equivalent share",
+   "previous_value": "$0 (Historical CAT Assessment 1 ended with November 2025 trades)",
+   "note": "ADDED. Applies to May 2026 trades onward (first invoice June 2026), in addition to CAT Fee 2026-1, so the total CAT LLC charge from May 2026 is $0.000003 per executed equivalent share per side. Runs until $38,964,855.34 is collected (about two years). Paid by both buyer and seller executing brokers. Exchanges filed matching rules.",
+   "source_title": "SR-FINRA-2026-011; CAT Fee Alert 2026-2 (2026-04-01)",
+   "source_url": "https://www.finra.org/sites/default/files/2026-04/SR-FINRA-2026-011.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-116",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "NMS stocks, SIP odd-lot data",
+   "rule": "Odd-lot information, Rule 600(b)(69)(iii): best odd-lot order (BOLO) inside the NBBO, plus each exchange's best odd-lot bid and offer, disseminated by the SIPs",
+   "effective_from": "2026-05-01",
+   "value": "BOLO on the SIP",
+   "previous_value": "Odd-lot quotes only on proprietary feeds",
+   "source_title": "SEC Rel. 34-104612 (Jan 15 2026); UTP SIP Trader Update UTP2026-2",
+   "source_url": "https://nasdaqtrader.com/TraderNews.aspx?id=UTP2026-2",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The regulatory compliance date is the first business day of May 2026 (Fri 2026-05-01); Rel. 34-104612 deferred only (69)(ii). UTP2026-2 says the UTP SIP introduced the new messages in a 'Hot Cut' release beginning Mon 2026-04-27, so feed data may carry BOLO from 2026-04-27.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-125",
+   "family": "US regulatory / options position limits",
+   "instrument": "IBIT options (Cboe Options, C2, BZX, EDGX)",
+   "rule": "Cboe Rule 8.30 IP .07 adds IBIT at 1,000,000 contracts, matching ISE. The exercise limit equals the position limit.",
+   "effective_from": "2026-05-20",
+   "value": "1,000,000 contracts",
+   "previous_value": "250,000 contracts",
+   "source_title": "SEC Rel. 34-105604 (Jun 3 2026), SR-CBOE-2026-048; Cboe Regulatory Circular RC26-011 (Jun 9 2026)",
+   "source_url": "https://www.sec.gov/files/rules/sro/cboe/2026/34-105604.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Correction: now verified. Filed May 20 2026 under 19b-4(f)(6). The Commission 'waives the 30-day operative delay and designates the proposed rule change operative upon filing', so it was operative 2026-05-20. RC26-011 confirms the C2, BZX and EDGX incorporation.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-102",
+   "family": "US regulatory / margin",
+   "instrument": "US equities & options, margin accounts (FINRA members)",
+   "rule": "FINRA Rule 4210 amendment SR-FINRA-2025-017: intraday margin standards replace the day-trading margin rules. The 'pattern day trader' designation and the $25,000 PDT minimum are removed. The IML is computed in the worst-case order when activity sequence cannot be shown. Any intraday margin deficit on a day with an IML-reducing transaction must be satisfied as promptly as possible. A deficit stays outstanding until satisfied or until close of business on the 15th business day. A 90-calendar-day freeze (no new short or debit) applies if the customer makes a practice of not meeting deficits and one is unmet by close on the 5th business day. Deficits up to the lesser of 5% of account equity or $1,000, or deficits from extraordinary circumstances, do not count toward that practice. Portfolio margin accounts under $5M equity must margin intraday risk.",
+   "effective_from": "2026-06-04",
+   "value": "No $25,000 PDT minimum; deficit-based intraday margin",
+   "previous_value": "$25,000 PDT minimum equity; 4x DTBP",
+   "source_title": "FINRA Regulatory Notice 26-10 (Apr 20 2026); SEC Rel. 34-105226 (Apr 14 2026), 91 FR 20731",
+   "source_url": "https://www.finra.org/sites/default/files/2026-04/Regulatory-Notice-26-10.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Confirmed in RN 26-10: effective 2026-06-04, 45 days after the notice, with an optional 18-month phase-in to 2027-10-20. The filing is Rel. 34-104572 (Jan 9 2026). RN 26-10 does not state the $2,000 regular margin minimum; that figure comes from Rule 4210(b) and is not restated here. A backtest needs a per-broker switch date between 2026-06-04 and 2027-10-20.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": "FINRA intraday margin replaces the $25,000 day-trader minimum",
+   "flags": []
+  },
+  {
+   "id": "US-076",
+   "family": "ORF",
+   "instrument": "All US options exchanges (industry-wide methodology)",
+   "rule": "On-Exchange ORF methodology: only the executing exchange charges ORF, on customer-range trades, per contract side",
+   "effective_from": "2026-07-01",
+   "value": "Methodology switch. Per-exchange rates rise because the fee base shrinks to each exchange's own volume.",
+   "previous_value": "Each exchange charged ORF on all customer-range volume cleared by its members, regardless of venue",
+   "note": "Cboe (SR-CBOE-2025-086, filed 2025-12-12) made the switch conditional on all ORF-charging exchanges filing by 2026-04-01; six other exchanges had already filed. CMTA transfers reported only to OCC are excluded. As of 2025-10-01, one customer trade could carry ORF from every options exchange, up to $0.0187 per side. The NYSE Arca filing (Aug 2026) says the method 'has been adopted by all options exchanges'. From this date a backtest should charge only the executing exchange's ORF.",
+   "source_title": "SR-CBOE-2025-086, 90 FR 59899 (2025-12-22); SR-NYSEARCA-2026-81 (Rel. 34-106032)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2025-12-22/html/2025-23518.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-077",
+   "family": "ORF",
+   "instrument": "Cboe Options (on-exchange customer-range trades)",
+   "rule": "Cboe ORF per contract side under On-Exchange ORF",
+   "effective_from": "2026-07-01",
+   "value": "$0.01248 per contract side",
+   "previous_value": "$0.0023 (all-venue method)",
+   "note": "First filed 2026-06-29 as SR-CBOE-2026-058, withdrawn 2026-08-13 and refiled as SR-CBOE-2026-072 with the same 2026-07-01 date. Members were notified by Exchange Notice C2026052000. Also applies to Global Trading Hours. No later Cboe Options change found as of 2026-11-26.",
+   "source_title": "SR-CBOE-2026-072 notice (Rel. 34-106188, 2026-08-26)",
+   "source_url": "https://www.sec.gov/files/rules/sro/cboe/2026/34-106188.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-078",
+   "family": "ORF",
+   "instrument": "NYSE Arca Options",
+   "rule": "NYSE Arca ORF per contract under On-Exchange ORF",
+   "effective_from": "2026-07-01",
+   "value": "$0.0120 per contract",
+   "previous_value": "$0.0026 per contract (all-venue method)",
+   "note": "Filed as SR-NYSEARCA-2026-73, withdrawn 2026-07-15 and replaced by -79, which was withdrawn 2026-07-29 and replaced by -81. Notice to members on 2026-06-01.",
+   "source_title": "SR-NYSEARCA-2026-81 notice (Rel. 34-106032, 2026-08-03)",
+   "source_url": "https://www.sec.gov/files/rules/sro/nysearca/2026/34-106032.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-099",
+   "family": "NFA assessment",
+   "instrument": "US exchange-traded futures and options on futures (FCM customer trades)",
+   "rule": "NFA assessment fee temporary reduction (Bylaw 1301(b))",
+   "effective_from": "2026-07-01",
+   "value": "Futures $0.01 per side ($0.02 per round turn); options $0.01 per trade; through 2027-06-30",
+   "previous_value": "Futures $0.02 per side; options $0.02 per trade",
+   "note": "ADDED. The NFA Board approved it 2026-05-21 and NFA filed with the CFTC 2026-05-26. The Bylaw 1301 effective-date list includes July 1, 2026. Security futures held in a commodity account also pay $0.01 per side.",
+   "source_title": "NFA submission to CFTC 2026-05-26; NFA Bylaw 1301; NFA Assessment Fees FAQ",
+   "source_url": "https://www.nfa.futures.org/news/PDF/CFTC/2020-2029/20260526-Amendments-SD-MSP-Member-Dues.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-007",
+   "family": "index_options_expiry",
+   "instrument": "SPXW / XSP Tuesday and Wednesday",
+   "rule": "Notice C2026081302: effective 17-Aug-2026, Cboe listed the 3-Nov-2026 (Tue) and 4-Nov-2026 (Wed) SPXW and XSP weeklies early. Normal listing dates would have been SPXW 25-Sep and 28-Sep-2026, and XSP 2-Oct and 5-Oct-2026.",
+   "effective_from": "2026-08-17",
+   "value": "Early listing of 2026-11-03 and 2026-11-04 expiries",
+   "source_title": "Cboe notice C2026081302: Changes to Available Expirations for SPX and XSP Weekly Options",
+   "source_url": "https://www.cboe.com/notices/content/?id=61253",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "A one-off listing change, not a new expiry day. The notice gives no reason. 3-Nov-2026 is US Election Day, which is my inference for the motive. MIAX issued a similar early-listing alert on the same date.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-030",
+   "family": "equity_options_expiry",
+   "instrument": "Qualifying Securities Tier 1 ETF Tue/Thu + Tier 2 ETF Mon/Wed",
+   "rule": "SEC Rel. 34-106100 (12-Aug-2026, SR-ISE-2026-34) approved two changes. Tier 1: ETFs meeting the existing Qualifying Securities tests may list up to 2 Tuesday and 2 Thursday expiries. Tier 2: ETFs with AUM > $25B, monthly options volume > 5M, position limit >= 250k and Penny program membership may list up to 2 Monday and 2 Wednesday expiries. MIAX began listing on 18-Aug-2026: Tier 1 (GLD, SMH, XLF) expiries 20, 25 and 27-Aug-2026; Tier 2 (DRAM, SOXL, IBIT, XLE, TQQQ, EEM) expiries 19, 24, 26 and 31-Aug-2026.",
+   "effective_from": "2026-08-18",
+   "value": "Tier 1 ETFs: Mon-Thu daily; Tier 2 ETFs: Mon/Wed",
+   "previous_value": "Mon/Wed only for ETFs with AUM > $50B",
+   "source_title": "SEC Rel. 34-106100; MIAX listing alert 17-Aug-2026",
+   "source_url": "https://www.sec.gov/files/rules/sro/ise/2026/34-106100.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "NEW ROW. The listing date is MIAX's; Nasdaq's own first listing date was not read. Q3/Q4-2026 rosters change each quarter. A Mondo Visione summary of the Q4 list was seen but not used. BOX's copy rule was approved 24-Sep-2026 (Rel. 34-106487, not read).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-131",
+   "family": "US regulatory / short-dated options",
+   "instrument": "ETF options: Tier 1 Qualifying Securities (AUM over $50B, over 10M sides) and new Tier 2 (AUM over $25B, over 5M sides, position limit of at least 250,000, Penny program)",
+   "rule": "Tier 1 ETFs gain up to two Tuesday and two Thursday expirations in addition to Monday/Wednesday. A new Tier 2 lets ETFs list up to two Monday and two Wednesday expirations. Both are reviewed quarterly.",
+   "effective_from": "2026-08-18",
+   "value": "MIAX first list: Tier 1 GLD, SMH, XLF (Tue/Thu; first expiry 2026-08-20); Tier 2 DRAM, SOXL, IBIT, XLE, TQQQ, EEM (Mon/Wed; first expiry 2026-08-19)",
+   "previous_value": "Only Monday/Wednesday for Qualifying Securities; no Tier 2",
+   "source_title": "SEC Rel. 34-106100 (Aug 12 2026) approving SR-ISE-2026-34; MIAX Listing Alert Aug 17 2026",
+   "source_url": "https://www.sec.gov/files/rules/sro/ise/2026/34-106100.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Approval order and MIAX alert read. MIAX listing date is 2026-08-18. Nasdaq/ISE and Cboe listing dates and symbol lists were not read and may differ. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-079",
+   "family": "ORF",
+   "instrument": "NYSE Arca Options",
+   "rule": "NYSE Arca ORF per contract under On-Exchange ORF",
+   "effective_from": "2026-09-01",
+   "value": "$0.0080 per contract",
+   "previous_value": "$0.0120",
+   "note": "Cut following lower expected regulatory costs.",
+   "source_title": "SR-NYSEARCA-2026-81 notice (Rel. 34-106032)",
+   "source_url": "https://www.sec.gov/files/rules/sro/nysearca/2026/34-106032.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-064",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA TAF temporary pause (sales only)",
+   "effective_from": "2026-10-01",
+   "value": "$0.00 for all TAF categories (max $0.00 per trade) for transactions 2026-10-01 to 2026-12-31",
+   "previous_value": "Equities $0.000195, max $9.79; options $0.00329; security futures $0.000135",
+   "note": "Filed for immediate effectiveness, effective on filing. The SEC lists it as Rel. 34-106409 dated 2026-09-18 (from search, not opened). FINRA's file name suggests 91 FR 60435 (not confirmed). Members still report volumes. No SEC suspension found as of 2026-11-26.",
+   "source_title": "SR-FINRA-2026-021 (Temporarily Pause Assessment of the TAF)",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-021.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.0,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 0.0,
+   "until": "2026-12-31",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-147",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF temporarily paused: all TAF rates set to $0.00 for transactions from Oct 1 to Dec 31, 2026",
+   "effective_from": "2026-10-01",
+   "value": "$0.00 (equity, options, security futures, TRACE)",
+   "previous_value": "Equity $0.000195 (max $9.79); options $0.00329",
+   "source_title": "SR-FINRA-2026-021 (filed for immediate effectiveness under 19b-4(f)(2), Sep 2026)",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-021.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The pause offsets 2026 over-collection. Brokers that pass TAF through should show $0 TAF for Q4 2026 trades. The exact filing date was not captured. Missing from the prior table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-064"
+   ]
+  },
+  {
+   "id": "US-042",
+   "family": "market_calendar",
+   "instrument": "NYSE American Options early open",
+   "rule": "NYSE American Options began extended trading hours on 19-Oct-2026, opening at 7:30 am ET for a select list of symbols.",
+   "effective_from": "2026-10-19",
+   "value": "7:30 am ET open (selected symbols)",
+   "previous_value": "9:30 am ET open",
+   "source_title": "NYSE Extended-Hours Trading FAQ (updated Nov 2026)",
+   "source_url": "https://www.nyse.com/publicdocs/nyse/NYSE_Extended_Hours_Trading_FAQ.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "NEW ROW (split from the Arca row). The symbol list was not read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-097",
+   "family": "Exchange fees",
+   "instrument": "Cboe C2 Options, simple orders",
+   "rule": "Typical options exchange transaction fees per contract (maker-taker)",
+   "effective_from": "2026-11-02",
+   "value": "Penny classes: remove $0.43 (public customer), $0.50 (C2 MM and non-customer); add rebate $0.42 customer, $0.41 MM, $0.36 non-customer. Non-penny: remove $0.85 / $0.90 / $0.93; add rebate $0.80 / $0.73 / $0.65",
+   "previous_value": "",
+   "note": "A single snapshot, not a history. CORRECTED exclusions: these rates do not apply to RUT, DJX, SPY, AAPL, QQQ, IWM, SLV, AMC, AMD, AMZN, HYG, PLTR, TSLA or XLF, which have their own tables. SPX does not trade on C2. Use only as a typical range.",
+   "source_title": "Cboe C2 Options Fee Schedule (effective 2026-11-02)",
+   "source_url": "https://www.cboe.com/us/options/membership/fee_schedule/c2/",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-008",
+   "family": "index_options_expiry",
+   "instrument": "SPXO (AM-settled SPX weeklies)",
+   "rule": "Cboe Options (C1) rolls out AM-settled SPX weekly options (symbol SPXO) effective 9-Nov-2026, subject to regulatory review. They expire at the open and settle to the SPX opening settlement price (SET). First expiries: 18-Nov-2026 and 16-Dec-2026. On the last trading day before expiry, trading stops at 4:00 pm ET on regular trading days. More weekly expirations are to come at a date not yet set.",
+   "effective_from": "2026-11-09",
+   "value": "AM-settled weekly SPX (SPXO)",
+   "previous_value": "AM settlement only on 3rd-Friday SPX",
+   "source_title": "Cboe notice: Cboe Options to List S&P 500 AM-Settled Expiring Weekly Options",
+   "source_url": "https://www.cboe.com/notices/content/?id=61537",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "The two first expiries are the Wednesday VIX settlement dates (derived: 30 days before the 3rd Friday of Dec-2026 and Jan-2027). REMOVED as not in the notice: the 5:00 pm figure from a Cboe insight, the plan for five consecutive daily AM expiries, and trading to 9:25 am on expiry day. The x100, European and cash terms were not stated in the notice; they are assumed to match SPX.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-086",
+   "family": "OCC clearing",
+   "instrument": "OCC-cleared options",
+   "rule": "OCC fee holiday",
+   "effective_from": "2026-12-01",
+   "value": "$0.00 per contract, 2026-12-01 to 2026-12-31; $200 minimum monthly fee waived once approvals are received",
+   "previous_value": "$0.025 per contract",
+   "note": "Announced future change (SR-OCC-2026-012); OCC estimates about $77M in forgone revenue. Fees return to $0.025 and the $200 minimum on the first trading day of 2027 (2027-01-04).",
+   "source_title": "SR-OCC-2026-012 notice, 91 FR (2026-11-19)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2026-11-19/html/2026-23547.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-041",
+   "family": "market_calendar",
+   "instrument": "NYSE Arca overnight session (announced)",
+   "rule": "NYSE Arca plans an Overnight Session from 9:00 pm to 4:00 am ET, Sunday to Thursday evenings, with no opening auction. That gives trading 23 hours a day (9:00 pm to 8:00 pm next day). Planned launch 6-Dec-2026. Trades from 9:00 pm to midnight carry the NEXT calendar day's trade date; trades from midnight to 4:00 am carry the same day's. On holidays, the Late Session ends the evening before and the Overnight Session restarts at 9:00 pm on the holiday.",
+   "effective_from": "2026-12-06",
+   "value": "23h/day equities on Arca",
+   "source_title": "NYSE Extended-Hours Trading FAQ (updated Nov 2026)",
+   "source_url": "https://www.nyse.com/publicdocs/nyse/NYSE_Extended_Hours_Trading_FAQ.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "An announced future change; the date may move. Other NYSE Group equity exchanges keep their current hours.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-107",
+   "family": "US regulatory / volatility controls",
+   "instrument": "NMS stocks, overnight session",
+   "rule": "LULD Amendment 27 'Overnight Protections' (Phase 1): static Overnight Price Bands, 9:00pm to 4:00am ET, Sunday to Thursday. The lower band is 20% below the lower of two references and the upper band is 20% above the higher. The references are the official closing price and the consolidated last round-lot sale at 7:45pm ET (changed to 7:30pm by Amendment 29). The minimum band distance from the reference is $1.00 for stocks closing under $1.00 and $3.00 for stocks closing at $1.00 or more. There are no automatic Trading Pauses, but a Regulatory Halt lasts through the overnight session.",
+   "effective_from": "2026-12-06",
+   "value": "20% (times leverage ratio for leveraged ETPs); minimum $1/$3",
+   "previous_value": "No LULD bands outside regular hours",
+   "source_title": "SEC Rel. 34-106042 (Aug 5 2026) approving Amendment 27, 91 FR 51515 (Aug 10 2026)",
+   "source_url": "https://www.govinfo.gov/content/pkg/FR-2026-08-10/html/2026-16201.htm",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Future, announced date: the order says protections are 'expected to commence on December 6, 2026'. Amendment 29 (Oct 7 2026) still targets Dec 6 2026. Correction: the order gives no Phase 2 date; it says only that a final proposal will follow analysis of the overnight data. The '2027' in the prior table is unsupported. The $1/$3 minimum thresholds come from the Amendment 27 notice (Rel. 34-105596).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-108",
+   "family": "US regulatory / volatility controls",
+   "instrument": "NMS stocks, overnight session",
+   "rule": "LULD Amendment 29: the overnight 'Consolidated Price' reference snapshot moves from 7:45pm ET to 7:30pm ET. It was put into effect summarily on a temporary basis (up to 120 days).",
+   "effective_from": "2026-12-06",
+   "value": "Consolidated Price reference time 7:30pm ET",
+   "previous_value": "7:45pm ET (Amendment 27 as approved; never live)",
+   "source_title": "SEC Rel. 34-106624 (Oct 7 2026), Notice of Filing and Order of Summary Effectiveness, Twenty-Ninth Amendment to the LULD Plan",
+   "source_url": "https://www.sec.gov/files/rules/sro/nms/2026/34-106624.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Filed Sep 16 2026. The order says Participants 'anticipate that Amendment No. 29 will become operative on December 6, 2026'. The temporary 120-day effectiveness needs a permanent approval later.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-148",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "TAF assessment resumes at 2026 rates. Under SR-FINRA-2026-020, rates stay at 2026 levels from 2027-01-01 through 2028-12-31, and the scheduled 2027, 2028 and 2029 steps move to 2029, 2030 and 2031.",
+   "effective_from": "2027-01-01",
+   "value": "Equity $0.000195/share (max $9.79); options $0.00329/contract; security futures $0.000135 (min $0.016)",
+   "previous_value": "$0.00 (Q4 2026 pause)",
+   "source_title": "SR-FINRA-2026-021 Exhibit 5B; SR-FINRA-2026-020 (Sep 2026)",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-020.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Announced future change.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-065",
+    "conflict with US-065: 2027-01-01 here, 2027-01-04 there"
+   ]
+  },
+  {
+   "id": "US-065",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee resumes (sales only)",
+   "effective_from": "2027-01-04",
+   "value": "Equities $0.000195/share, max $9.79/trade; options $0.00329/contract; security futures $0.000135 (min $0.016); held through 2028-12-31",
+   "previous_value": "$0.00 (Q4-2026 pause)",
+   "note": "Announced future change. Rule date 2027-01-01 (a holiday); first trading day 2027-01-04. SR-FINRA-2026-020 holds TAF at 2026 rates through 2028-12-31 and pushes the 2024-019 increases back two years. Under 2024-019 alone, 2027 would have been $0.000232 / $11.61 / $0.00390.",
+   "source_title": "SR-FINRA-2026-020; SR-FINRA-2026-021 Exhibit 5B",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-020.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000195,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 9.79,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-148: 2027-01-04 here, 2027-01-01 there"
+   ]
+  },
+  {
+   "id": "US-032",
+   "family": "market_calendar",
+   "instrument": "June-2027 3rd Friday holiday (equity options and ES/NQ futures)",
+   "rule": "NYSE is closed Fri 18-Jun-2027 (Juneteenth observed), which is the 3rd Friday of June 2027. Under the OCC holiday rule, June-2027 monthly options should be processed Thu 17-Jun-2027. CME Rule 35303.A (MES, same in ES Ch. 358) sets final settlement on the first preceding business day on which the index is published, which should be Thu 17-Jun-2027. CME's roll-date table still shows a 6/18 expiry for June 2027, although it already shows 6/18 (Thursday) for June 2026.",
+   "effective_from": "2027-06-17",
+   "value": "Settlement/processing expected Thu 2027-06-17",
+   "source_title": "NYSE Holidays & Trading Hours; CME Rule 35303.A; CME Equity Index Roll Dates",
+   "source_url": "https://www.nyse.com/trade/hours-calendars/",
+   "source_kind": "primary",
+   "verified": false,
+   "note": "NEW ROW, derived. The holiday itself is verified on NYSE's page. The Thursday settlement is an inference until OCC publishes its 2027 schedule and CME updates its table.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "unverified"
+   ]
+  },
+  {
+   "id": "US-100",
+   "family": "NFA assessment",
+   "instrument": "US exchange-traded futures and options on futures (FCM customer trades)",
+   "rule": "NFA assessment fee reverts (Bylaw 1301(b))",
+   "effective_from": "2027-07-01",
+   "value": "Futures $0.02 per side ($0.04 per round turn); options $0.02 per trade",
+   "previous_value": "$0.01 per side",
+   "note": "ADDED. Announced future change, written into the Bylaw text.",
+   "source_title": "NFA Bylaw 1301; NFA Assessment Fees FAQ",
+   "source_url": "https://www.nfa.futures.org/faqs/members/nfa-assessment-fees.html",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-103",
+   "family": "US regulatory / margin",
+   "instrument": "US equities & options, margin accounts",
+   "rule": "Intraday margin rule: end of the phase-in. Every FINRA member must have implemented it by this date.",
+   "effective_from": "2027-10-20",
+   "value": "Mandatory for all members",
+   "previous_value": "Optional phase-in from 2026-06-04",
+   "source_title": "FINRA Regulatory Notice 26-10",
+   "source_url": "https://www.finra.org/sites/default/files/2026-04/Regulatory-Notice-26-10.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Quote from RN 26-10: phase-in permitted 'over a period of 18 months, until October 20, 2027'.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-096",
+   "family": "Exchange fees",
+   "instrument": "NMS stocks priced >= $1.00",
+   "rule": "Reg NMS access fee cap reduction (announced, deferred)",
+   "effective_from": "2027-11-01",
+   "value": "$0.0010 per share cap (0.1% of quote price below $1)",
+   "previous_value": "$0.0030 per share",
+   "note": "Announced future change. Deferred twice, so treat as tentative. The same order defers the $0.005 half-penny tick (Rule 612) and Rule 600(b)(89)(i)(F) to the same date. A MEMX request (2026-02-26) asked for a $0.0015 cap in some cases.",
+   "source_title": "SEC Rel. 34-105656 (2026-06-11)",
+   "source_url": "https://www.sec.gov/files/rules/exorders/2026/34-105656.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-112",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "NMS stocks priced at or above $1.00 with TWAQS of $0.015 or less",
+   "rule": "Rule 612 as amended (Sep 18 2024): a $0.005 minimum pricing increment for qualifying stocks, assigned semiannually from the time-weighted average quoted spread. Rule 600(b)(89)(i)(F) tick indicator on the SIP.",
+   "effective_from": "2027-11-01",
+   "value": "$0.005 tick if TWAQS is $0.015 or less; otherwise $0.01",
+   "previous_value": "$0.01 for quotes at or above $1.00 ($0.0001 below $1.00)",
+   "source_title": "SEC Rel. 34-101070 (Sep 18 2024), 89 FR 81620; exemptive orders Rel. 34-104172 (Oct 31 2025) and Rel. 34-105656 (Jun 11 2026, FR 2026-11997)",
+   "source_url": "https://public-inspection.federalregister.gov/2026-11997.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Rel. 34-105656 read; it grants relief 'until the first business day of November 2027' (Mon 2027-11-01). Path: partial stay Rel. 34-101899 (Dec 12 2024); D.C. Circuit denied the petitions Oct 14 2025; Oct 31 2025 relief to Nov 2026; Jun 11 2026 relief to Nov 2027. Not in force on 2026-11-26.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-113",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "NMS stocks, protected quotations on exchanges",
+   "rule": "Rule 610(c) access fee cap lowered",
+   "effective_from": "2027-11-01",
+   "value": "$0.001/share (10 mils) for quotes at or above $1.00; 0.1% of quote price below $1.00",
+   "previous_value": "$0.003/share (30 mils) at or above $1.00; 0.3% below $1.00",
+   "source_title": "SEC Rel. 34-101070; Rel. 34-105656 (Jun 11 2026, FR 2026-11997)",
+   "source_url": "https://public-inspection.federalregister.gov/2026-11997.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Same relief to the first business day of Nov 2027 as Rule 612. Backtests before then should use the 30-mil cap. The previous values are from the 2005 Reg NMS rule and were not re-read.",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-117",
+   "family": "US regulatory / Reg NMS",
+   "instrument": "NMS stocks, SIP odd-lot data",
+   "rule": "Odd-lot information, Rule 600(b)(69)(ii): odd lots at or inside the NBBO, aggregated at each price level per exchange",
+   "effective_from": "2028-05-01",
+   "value": "Aggregated odd-lot depth on the SIP",
+   "previous_value": "Not disseminated",
+   "source_title": "SEC Rel. 34-104612 (Jan 15 2026), temporary exemption from Rule 600(b)(69)(ii)",
+   "source_url": "https://public-inspection.federalregister.gov/2026-01013.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Exempt 'until the first business day of May 2028' (Mon 2028-05-01).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": []
+  },
+  {
+   "id": "US-149",
+   "family": "US regulatory / transaction fees",
+   "instrument": "FINRA Trading Activity Fee",
+   "rule": "Next TAF step (the former 2027 step, deferred by SR-FINRA-2026-020)",
+   "effective_from": "2029-01-01",
+   "value": "Equity $0.000232/share (max $11.61); options $0.00390/contract; security futures $0.00016 (min $0.019)",
+   "previous_value": "Equity $0.000195 (max $9.79); options $0.00329",
+   "source_title": "SR-FINRA-2024-019 schedule (89 FR 93709) as deferred by SR-FINRA-2026-020",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-020.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "note": "Announced future change. Later steps: equity $0.000240 (max $12.05) and options $0.00404 on 2030-01-01; equity $0.000249 (max $12.50) and options $0.00420 on 2031-01-01 (previously 2028 and 2029).",
+   "origin": "research",
+   "symbols": [
+    "*"
+   ],
+   "keys": [],
+   "regime": null,
+   "flags": [
+    "duplicate of US-066",
+    "conflict with US-066: 2029-01-01 here, 2029-01-02 there"
+   ]
+  },
+  {
+   "id": "US-066",
+   "family": "FINRA TAF",
+   "instrument": "Covered equity securities / options / security futures",
+   "rule": "FINRA Trading Activity Fee scheduled increases (sales only)",
+   "effective_from": "2029-01-02",
+   "value": "Equities $0.000232/share, max $11.61/trade; options $0.00390/contract; security futures $0.00016 (min $0.019)",
+   "previous_value": "Equities $0.000195, max $9.79; options $0.00329",
+   "note": "Announced future change. Rule date 2029-01-01 (a holiday). Later steps: 2030-01-02 equities $0.000240 (max $12.05), options $0.00404, security futures $0.000166 (min $0.020); 2031-01-02 equities $0.000249 (max $12.50), options $0.00420, security futures $0.000172 (min $0.021).",
+   "source_title": "SR-FINRA-2026-020 (modified implementation schedule)",
+   "source_url": "https://www.finra.org/sites/default/files/2026-09/SR-FINRA-2026-020.pdf",
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "research",
+   "rate": 0.000232,
+   "unit": "per_share",
+   "side": "sell",
+   "cap": 11.61,
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "taf:equity"
+   ],
+   "regime": null,
+   "flags": [
+    "conflict with US-149: 2029-01-02 here, 2029-01-01 there"
+   ]
+  }
+ ],
+ "gaps": [
+  {
+   "topic": "verify:us_calendar",
+   "gap": "SPXW Wednesday 2016 exact first listing day not read (Cboe only says February 2016). The Monday listing (2016-08-15) is now confirmed."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Start dates of SPY, QQQ and IWM Monday/Wednesday expiries (believed 2016-2018) were not found in primary notices."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "NDXP Wednesday weekly start date not found. Friday (PHLX 2018-01-04), Monday (2020-02-21) and Tue/Thu (2022-08-08) are confirmed."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "XSP settlement history: whether standard XSP was AM-settled at any point in 2019-2026 was not checked. The XSP GTH start (2022-12-11) was not re-verified."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Cboe/BOX/MIAX listing dates for SPY/QQQ Tue/Thu (Nov-2022) and IWM Tue/Thu (Apr-2024) were not read; only Nasdaq's OTAs were."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Nasdaq's own first listing date for Tier 1/Tier 2 Qualifying Securities (SR-ISE-2026-34) was not read; only MIAX's 2026-08-18 is used. The Q2/Q3/Q4-2026 qualifying rosters were not read from Nasdaq's list page, which timed out."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "SPXO: further weekly AM expiries have no date. The claims of five daily AM expiries, trading to 9:25 am, and a 5:00 pm cutoff are unverified and were removed."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "The T+1 offering change (T+4 to T+2 after 4:30 pm) was not re-read in Rel. 34-96930."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Cboe/C2's own delisting circular for mini options was not read; ISE Gemini (close 2014-12-17) and MIAX (before 2014-12-19 open) are confirmed."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "The MNQ $2 multiplier was not read from its own CME rulebook chapter. ES Rule 35803.A text was inferred from the identical MES Rule 35303.A."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "NYSE holiday lists for 2019-2021 were not re-read. The Good Friday 2019-04-19 Thursday processing is derived, not read from OCC. The OCC 2027 schedule is not yet published, so the June-2027 Thursday settlement is derived."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Change dates for later SPX GTH/curb hour adjustments (now GTH to 9:25 am, curb 4:15-5:00 pm) were not found."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "XND weekly expiry start (said to be 'later next month' after Apr-2021) was not read. The SEC approvals for RUTW daily (34-98957) and IWM Tue/Thu (34-99946) were not read."
+  },
+  {
+   "topic": "verify:us_calendar",
+   "gap": "Out of family, for the fee researcher: Nasdaq OTA #2026-14 says the SEC Section 31 rate goes from $0.00 to $20.60 per million on 2026-04-04, with Nasdaq passing it through on sales from 2026-04-02."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "SEC Section 31 FY2027 rate: none announced as of 2026-11-26. The advisory index shows only the FY2027 Section 6(b) advisory (2026-08-21). The $20.60 rate holds until 60 days after the FY2027 appropriation is enacted."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "Section 31 trade-date mapping is derived from 17 CFR 240.31(a)(3) and the T+1 date. The SEC does not publish trade-date tables. Options exercises use the exercise date, and trades not cleared through a clearing agency use the trade date."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "FINRA TAF: the exact 2012 start date of the $0.000119/$5.95/$0.002 baseline was not checked. The Federal Register cite for SR-FINRA-2026-021 (91 FR 60435) and SEC Rel. 34-106409 come from a file name and a search snippet; neither was opened. No SEC suspension of SR-FINRA-2026-020 or -021 was found."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "ORF: a full 2019-2026 history exists only for Cboe Options, plus NYSE Arca for 2026 and C2/EDGX for October 2019. Missing: ORF histories and July-2026 On-Exchange rates for C2, BZX, EDGX, Nasdaq ISE/GEMX/MRX/PHLX/BX/NOM, NYSE American, the MIAX family, MEMX and BOX. NYSE Arca and NYSE American at $0.0026 from 2026-01-01 comes from a Cboe filing, not from their own filings."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "ORF 2024: SR-CBOE-2025-028 gives $0.0017 as the rate in force before 2025-04-01, which fits no 2024 change. No 2024 Cboe filing was searched directly."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "OCC: the infomemos on theocc.com were not read. Whether OCC's per-contract fee is charged on both sides is not stated in the filings. The start date of the $200 minimum monthly fee is unknown. The $55 flat fee before 2021 is taken from fee-schedule arithmetic."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "CAT: FINRA's Rule 6897(b) CAT cost recovery fees after July 2025, during the December 2025 to April 2026 gap, and under the 2026 model were not verified. Exchange-level CAT pass-through fees and how brokers pass CAT fees to retail clients were not researched. The 11th Circuit opinions were not read; their substance comes from CAT Alert 2025-03 and the FINRA filings."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "NFA: the Bylaw 1301 amendment list also has dates of 2020-01-01, 2021-07-01 and 2022-01-01. Those were not checked; the FCM per-side fee appears unchanged then, but this is not confirmed."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "Exchange fees: equity take fees and maker rebates for each venue (Nasdaq, NYSE, Cboe BZX/EDGX, IEX, MEMX) were not verified, and no fee history was compiled. Only the Reg NMS cap and one options schedule (Cboe C2) were read."
+  },
+  {
+   "topic": "verify:us_costs",
+   "gap": "Not covered: CME/CBOT/NYMEX/COMEX exchange and clearing fees per contract and their history; SPX and index-option licence surcharges; Cboe CFE fees; exchange fees on security futures."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "IBIT on Nasdaq ISE: the 1,000,000 limit approval (Rel. 34-105317, Apr 27 2026) was seen only as a citation; the ISE order and ISE's operative date were not read. PHLX filing Rel. 34-105501 was not read."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "RUTW/MRUT Tuesday/Thursday launch (2024-01-08) was seen only in an FR search excerpt; no Cboe primary notice was read. XSP, NDX/NDXP and other index daily expirations, and GLD/SLV/TLT/USO/UNG Monday-Wednesday expiries, were not traced."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "SR-ISE-2026-34 Tier 1/Tier 2 ETF expirations: only the MIAX listing date (2026-08-18) and list were read. Nasdaq and Cboe listing dates and quarterly symbol lists (Q2-Q4 2026) were not collected, and the quarterly Qualifying Securities lists after Q1 2026 were not gathered."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "Round lot (2025-11-03) and BOLO (2026-04-27 UTP hot cut, 2026-05-01 compliance): the plan administrator's planned dates were read, but no post-launch confirmation and no CTA (NYSE-listed) notice were read."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "SPY 3.6M (2020-04-29) and the other ETF limits in Rel. 34-88768: the operative date at each non-Cboe options exchange was not checked. DIA 300,000, IWM 1,000,000 and EEM 1,000,000 start dates were not traced."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "LULD: the 1% re-dissemination trigger, the 15-second Limit State and the 5-minute pause were not re-read in this pass. Amendments 23-26 were not read. Amendment 29 is only temporarily effective (120 days) and needs permanent approval. Overnight Phase 2 has no date."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "MWCB 2013 pilot start (replacing DJIA 10/20/30%) was not re-verified. Levels were constant over 2019-2026."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "Section 31: charge date is settlement-based. Nasdaq keyed the 2026 change to sells executed from 2026-04-02. The earlier changes (2019-2025) also need trade-date mapping (charge date minus the settlement cycle: T+2 before 2024-05-28, T+1 after); this was not computed per change."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "FINRA TAF: the SR-FINRA-2026-021 and SR-FINRA-2026-020 filing dates were not captured. SR-FINRA-2025-007 (which modified the 2024 schedule) and SR-FINRA-2023-009 (TAF exemption effective Nov 6 2023) were not read. Corporate bond and ABS TAF rates were captured only partially."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "Consolidated Audit Trail (CAT) fees that brokers began passing to customers (per share or contract) were not researched. Exchange-level options regulatory fees (ORF) and OCC clearing fees were not covered in this family."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "No SEC or FINRA rule aimed specifically at 0DTE (special margin or suitability) was found in 2019-2026. This is a negative search, not a confirmed absence."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "FINRA intraday margin: there is no public list of which brokers adopted it on which date between 2026-06-04 and 2027-10-20."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "Pre-2019 baselines used as previous values (Reg NMS 2005 30-mil cap and $0.01 tick, T+2 from 2017, Rule 4210 $2,000 minimum) were not re-read from primary text."
+  },
+  {
+   "topic": "verify:us_regulation",
+   "gap": "Reg NMS Rule 605 amendments (execution quality reports), Rule 13f-2 short reporting and the Treasury clearing mandate were not researched; they matter less for backtest costs."
+  }
+ ]
+}
