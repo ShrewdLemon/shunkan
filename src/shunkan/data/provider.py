@@ -74,6 +74,8 @@ class YFinanceProvider:
     Daily-or-coarser history is cached for 15 minutes; intraday for 1 minute.
     """
 
+    history_source = "yahoo"
+
     def __init__(self) -> None:
         ensure_dirs()
 
@@ -224,6 +226,8 @@ class SyntheticProvider:
     series — useful for demos, offline work, and reproducible tests.
     """
 
+    history_source = "synthetic"
+
     PERIOD_BARS = {
         "1mo": 21, "3mo": 63, "6mo": 126, "1y": 252,
         "2y": 504, "5y": 1260, "10y": 2520, "max": 5040,
@@ -327,6 +331,10 @@ class BrokerFirstProvider:
         self.fallback = fallback
 
     @property
+    def history_source(self) -> str:
+        return history_source(self.fallback)
+
+    @property
     def broker_name(self) -> str:
         return type(self.broker).__name__.removesuffix("Provider")
 
@@ -362,6 +370,11 @@ class BrokerFirstProvider:
                 if not out:
                     raise
         return out
+
+
+def history_source(provider) -> str:
+    """Where provider.history() rows come from, for the archive's source column."""
+    return getattr(provider, "history_source", None) or "unknown"
 
 
 def is_offline() -> bool:

@@ -32,7 +32,7 @@ from shunkan.alerts import AlertBook, desktop_notify, parse_alert
 from shunkan.config import APP_DIR, load_watchlist, save_watchlist
 from shunkan.data.contract_specs import (ORDER_IN_LOTS_VENUES,
                                           economic_lot_size)
-from shunkan.data.provider import DataError, get_provider, is_offline
+from shunkan.data.provider import DataError, get_provider, history_source, is_offline
 from shunkan.markets import (
     GLOBAL_PULSE,
     INDIA_PULSE,
@@ -518,7 +518,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                         [r["ticker"] for r in (_pulse_boards()["india"]
                                                + _pulse_boards()["global"])]
                         + load_watchlist() + constituent_syms))
-                    src = (getattr(provider, "broker_name", "") or "yahoo/nse")
+                    src = history_source(provider)
 
                     def _sync_all():
                         n = 0
@@ -3217,8 +3217,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             raise HTTPException(400, "symbols required, comma-separated")
         if fmt not in ("csv", "parquet"):
             raise HTTPException(400, "fmt must be csv or parquet")
-        src_name = "synthetic-demo" if is_offline() else (
-            getattr(provider, "broker_name", "") or "yahoo/nse")
+        src_name = "synthetic-demo" if is_offline() else history_source(provider)
 
         frames, failed = [], []
         for s in syms:
@@ -3304,7 +3303,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                                failed=[], current="",
                                started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                finished_at=None)
-        src = (getattr(provider, "broker_name", "") or "yahoo/nse")
+        src = history_source(provider)
         archive = HistoryArchive()
 
         def _pull(sym: str):

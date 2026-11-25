@@ -29,7 +29,9 @@ def run(days: int = 90, provider=None, archive=None, backfill=None, out=print) -
         archive = HistoryArchive()
     if backfill is None:
         from shunkan.data.participant import backfill
-    src = getattr(provider, "broker_name", "") or "yahoo/nse"
+    from shunkan.data.provider import history_source
+
+    src = history_source(provider)
     history, failed = {}, {}
     for sym in DEMO_SYMBOLS:
         try:
