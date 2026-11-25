@@ -178,8 +178,9 @@ def effective_trials(returns: list[pd.Series]) -> tuple[float, float]:
     """How many independent tries a set of correlated models amounts to.
 
     n_eff = rho + (1 - rho) * N, with rho the mean pairwise correlation of
-    their returns: the constant-correlation approximation of Bailey & Lopez
-    de Prado (2014), "The Deflated Sharpe Ratio". Six variants of one trend
+    their returns: a constant-correlation approximation in the spirit of
+    Bailey & Lopez de Prado's deflated Sharpe; its primary source is not
+    confirmed, so it is shown beside N and never replaces it. Six variants of one trend
     rule are closer to one trial than to six, and deflating by six would
     punish them for a search they did not really run.
     """
