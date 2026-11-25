@@ -21,6 +21,7 @@ from shunkan.analytics import stats
 from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.result import Trade
 from shunkan.backtest.validate import sharpe
+from shunkan.script.engine import ScriptError, settings
 
 NAN = float("nan")
 
@@ -333,15 +334,35 @@ def lint(code: str) -> list[str]:
     if hypothesis(code) is None:
         warns.append("no '# hypothesis:' line: write down what should happen before "
                      "running it, or any result will look like it was expected")
+    return warns + _settings_lint(code, tree)
+
+
+def _settings_lint(code: str, tree) -> list[str]:
+    try:
+        declared = settings(code)
+    except ScriptError as exc:
+        return [str(exc)]
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    warns = [f"line {s['line']}: setting '{s['name']}' is declared but never used, so "
+             "searching it only adds trials" for s in declared if s["name"] not in used]
+    if len(declared) > 2:
+        warns.append(f"{len(declared)} settings declared: the map searches the first two; "
+                     "the others are held at their default values")
     return warns
 
 
 def param_count(code: str) -> int:
-    """Numeric literals in the source: the settings a reader sees and could
-    have tuned. Comments do not count; ast never sees them."""
+    """Declared settings plus the numeric literals left in the source: every
+    number a reader sees and could have tuned. Other comments do not count;
+    ast never sees them. A malformed setting line counts nothing, and lint
+    says why."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
         return 0
-    return sum(1 for n in ast.walk(tree) if isinstance(n, ast.Constant)
-               and isinstance(n.value, (int, float)) and not isinstance(n.value, bool))
+    try:
+        n_set = len(settings(code))
+    except ScriptError:
+        n_set = 0
+    return n_set + sum(1 for n in ast.walk(tree) if isinstance(n, ast.Constant)
+                       and isinstance(n.value, (int, float)) and not isinstance(n.value, bool))

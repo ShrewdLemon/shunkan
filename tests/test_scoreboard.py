@@ -353,3 +353,40 @@ def test_param_count_on_a_sample_model():
     assert sb.param_count(MODEL) == 4
     code = "# 200 day trend, 20 day vol\ntrend = sma(close, 200)\nlong_when(close > trend)\n"
     assert sb.param_count(code) == 1
+
+
+SETTINGS_MODEL = """# hypothesis: above a long average, held
+# setting: trend = 200 range 100..300 step 25
+# setting: volwin = 20 range 10..40 step 5
+avg = sma(close, trend)
+vol = stdev(change(close), volwin)
+long_when(close > avg and vol < sma(vol, 250))
+exit_when(close < avg)
+"""
+
+
+def test_param_count_counts_settings_and_remaining_literals():
+    assert sb.param_count(SETTINGS_MODEL) == 3
+
+
+def test_lint_quiet_on_two_used_settings():
+    assert sb.lint(SETTINGS_MODEL) == []
+
+
+def test_lint_warns_on_an_unused_setting():
+    code = SETTINGS_MODEL.replace("# setting: volwin", "# setting: spare = 3 range 1..5 step 1\n# setting: volwin")
+    warns = [w for w in sb.lint(code) if "spare" in w]
+    assert len(warns) == 1 and "never used" in warns[0]
+
+
+def test_lint_warns_when_more_than_two_settings():
+    code = SETTINGS_MODEL.replace("250", "longwin").replace(
+        "# setting: volwin", "# setting: longwin = 250 range 200..300 step 50\n# setting: volwin")
+    warns = " ".join(sb.lint(code))
+    assert "3 settings" in warns and "default" in warns
+
+
+def test_lint_reports_a_malformed_setting():
+    warns = sb.lint(SETTINGS_MODEL.replace("step 25", ""))
+    assert any("line 2" in w and "setting" in w for w in warns)
+    assert sb.param_count(SETTINGS_MODEL.replace("step 25", "")) == 1

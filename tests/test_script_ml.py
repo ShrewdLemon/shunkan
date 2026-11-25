@@ -6,7 +6,7 @@ import pytest
 
 from shunkan.analytics import indicators as ta
 from shunkan.ml import train_model
-from shunkan.script import ScriptError, run_script
+from shunkan.script import ScriptError, run_script, settings
 
 
 @pytest.fixture(scope="module")
@@ -81,6 +81,87 @@ def test_script_sandbox_rejects(evil, ohlc):
 def test_script_cannot_shadow_builtins(ohlc):
     with pytest.raises(ScriptError, match="reassign"):
         run_script("close = 1", ohlc)
+
+
+# ------------------------------------------------------------- DSL: settings
+
+SET_MODEL = """# hypothesis: x
+# setting: trend = 200 range 100..300 step 25
+#setting:  k = 1.5 range 0.5..2.5 step 0.5
+avg = sma(close, trend)
+long_when(close > avg * k / 1.5)
+exit_when(close < avg)
+"""
+
+
+def test_settings_parse_ints_floats_and_values():
+    s = settings(SET_MODEL)
+    assert [x["name"] for x in s] == ["trend", "k"]
+    t, k = s
+    assert t["default"] == 200 and isinstance(t["default"], int)
+    assert t["lo"] == 100 and t["hi"] == 300 and t["step"] == 25
+    assert t["values"] == list(range(100, 301, 25))
+    assert all(isinstance(v, int) for v in t["values"])
+    assert t["line"] == 2
+    assert isinstance(k["default"], float) and k["values"] == [0.5, 1.0, 1.5, 2.0, 2.5]
+
+
+def test_settings_include_an_off_grid_default():
+    s = settings("# setting: entry = 55 range 20..100 step 10\n")[0]
+    assert s["values"] == [20, 30, 40, 50, 55, 60, 70, 80, 90, 100]
+
+
+def test_settings_none_declared():
+    assert settings("long_when(close > 1)") == []
+
+
+@pytest.mark.parametrize("line,why", [
+    ("# setting: trend 200 range 100..300 step 25", "malformed"),
+    ("# setting: trend = 200 range 100..300", "malformed"),
+    ("# setting: trend = 400 range 100..300 step 25", "outside"),
+    ("# setting: trend = 200 range 300..100 step 25", "range"),
+    ("# setting: trend = 200 range 100..300 step 0", "step"),
+    ("# setting: sma = 200 range 100..300 step 25", "shadows"),
+    ("# setting: close = 200 range 100..300 step 25", "shadows"),
+    ("# setting: if = 2 range 1..3 step 1", "identifier"),
+    ("# setting: trend = 2 range 1..3 step 1\n# setting: trend = 2 range 1..3 step 1", "twice"),
+    ("# setting: n = 1 range 1..100000 step 1", "values"),
+])
+def test_settings_malformed_lines_raise(line, why):
+    with pytest.raises(ScriptError, match=why) as e:
+        settings(line)
+    assert e.value.line is not None
+
+
+def test_run_script_injects_defaults_and_overrides(ohlc):
+    base = run_script(SET_MODEL, ohlc)
+    lit = run_script(SET_MODEL.replace("sma(close, trend)", "sma(close, 200)"), ohlc)
+    pd.testing.assert_series_equal(base.signal, lit.signal)
+    over = run_script(SET_MODEL, ohlc, settings={"trend": 100})
+    lit100 = run_script(SET_MODEL.replace("sma(close, trend)", "sma(close, 100)"), ohlc)
+    pd.testing.assert_series_equal(over.signal, lit100.signal)
+    assert not over.signal.equals(base.signal)
+
+
+def test_run_script_settings_are_read_only(ohlc):
+    with pytest.raises(ScriptError, match="setting"):
+        run_script(SET_MODEL + "trend = 5\n", ohlc)
+
+
+def test_run_script_rejects_unknown_or_fractional_overrides(ohlc):
+    with pytest.raises(ScriptError, match="unknown setting"):
+        run_script(SET_MODEL, ohlc, settings={"nope": 1})
+    with pytest.raises(ScriptError, match="whole number"):
+        run_script(SET_MODEL, ohlc, settings={"trend": 150.5})
+    r = run_script(SET_MODEL, ohlc, settings={"trend": 150.0, "k": 1})
+    assert r.signal is not None
+
+
+def test_builtin_names_match_the_environment(ohlc):
+    from shunkan.script.engine import BUILTIN_NAMES, _build_env, ScriptResult
+
+    env, funcs, _ = _build_env(ohlc, ScriptResult())
+    assert BUILTIN_NAMES == frozenset(env) | frozenset(funcs)
 
 
 # ------------------------------------------------------------- ML studio
