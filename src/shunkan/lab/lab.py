@@ -650,8 +650,9 @@ class Lab:
             return out
 
         grid = plateaus = pbo = wf = None
+        shared = rb.Signals(code, px)
         if x:
-            g = timed("grid", rb.grid, build, test, code, x, y, held, periods=ppy)
+            g = timed("grid", rb.grid, build, test, code, x, y, held, periods=ppy, cache=shared)
             ts = np.ravel(g["test_sharpe"])
             record("grid", [({**base, "kind": "lab-grid", "split": split_s, "settings": t["settings"]},
                              ts[k]) for k, t in enumerate(g["trials"])])
@@ -661,9 +662,9 @@ class Lab:
             grid = {k: v for k, v in g.items() if k not in ("returns_build", "trials")}
             t0 = time.perf_counter()
             roll = rb.walk_forward(px, code, x, y, held, WF_IS_YEARS, WF_OOS_MONTHS, split=split_s,
-                                   periods=ppy)
+                                   periods=ppy, cache=shared)
             anch = rb.walk_forward(px, code, x, y, held, (WF_DEFAULT[0],), (WF_DEFAULT[1],),
-                                   anchored=True, split=split_s, periods=ppy)
+                                   anchored=True, split=split_s, periods=ppy, cache=shared)
             secs["walk_forward"] = time.perf_counter() - t0
             ranges = {x: g["xs"], y: g["ys"]}
             record("walk_forward", [
@@ -678,7 +679,7 @@ class Lab:
         jit = None
         if declared:
             j = timed("jitter", rb.jitter, build, test, code, {}, JITTER_PCT, JITTER_N,
-                      periods=ppy)
+                      periods=ppy, cache=shared)
             record("jitter", [({**base, "kind": "lab-jitter", "split": split_s,
                                 "settings": d["settings"]}, d["test_sharpe"]) for d in j["draws"]])
             jit = {k: v for k, v in j.items() if k != "trials"}

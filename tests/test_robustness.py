@@ -548,3 +548,83 @@ def test_funnel_survival_stops_at_the_first_failure():
 def test_funnel_unmeasured_step_does_not_pass():
     f = rb.funnel([("a", True, ""), ("b", None, "not enough data"), ("c", True, "")])
     assert [s["survives"] for s in f] == [True, False, False]
+
+
+# -- shared signals ----------------------------------------------------------------------------
+
+
+def _examples():
+    from importlib import resources
+
+    d = resources.files("shunkan.lab").joinpath("examples")
+    return {p.name: p.read_text() for p in d.iterdir() if p.name.endswith(".shn")}
+
+
+def _same(a, b, path="$"):
+    """Exact equality through dicts, lists, arrays and pandas objects; NaN equals NaN."""
+    if isinstance(a, dict):
+        assert isinstance(b, dict) and a.keys() == b.keys(), path
+        for k in a:
+            _same(a[k], b[k], f"{path}.{k}")
+    elif isinstance(a, (list, tuple)):
+        assert type(a) is type(b) and len(a) == len(b), path
+        for i, (x, y) in enumerate(zip(a, b)):
+            _same(x, y, f"{path}[{i}]")
+    elif isinstance(a, (pd.Series, pd.DataFrame)):
+        assert a.equals(b) and a.index.equals(b.index), path
+    elif isinstance(a, np.ndarray):
+        assert a.dtype == b.dtype and np.array_equal(a, b, equal_nan=True), path
+    elif isinstance(a, float) and np.isnan(a):
+        assert isinstance(b, float) and np.isnan(b), path
+    else:
+        assert a == b and type(a) is type(b), f"{path}: {a!r} != {b!r}"
+
+
+def test_memoised_indicators_give_bit_identical_signals_with_fewer_calls():
+    from shunkan.script.engine import Memo
+
+    px = _ohlc(1200, seed=4)
+    for name, code in _examples().items():
+        decl = rb.declared_settings(code)
+        combos = ([dict(zip([d["name"] for d in decl], v))
+                   for v in itertools.product(*[d["values"][:4] for d in decl])] or [{}])
+        memo = Memo(px)
+        for c in combos:
+            got = run_script(code, px, settings=c, memo=memo).signal
+            want = run_script(code, px, settings=c).signal
+            assert got.dtype == want.dtype and got.index.equals(want.index), name
+            assert np.array_equal(got.to_numpy(), want.to_numpy()), name
+        assert memo.hits + memo.misses > 0 and (len(combos) == 1 or memo.hits > 0), name
+
+
+def test_memo_belongs_to_one_frame():
+    from shunkan.script.engine import Memo
+
+    px = _ohlc(300, seed=1)
+    memo = Memo(px)
+    run_script(MODEL, px, memo=memo)
+    with pytest.raises(ValueError, match="frame"):
+        run_script(MODEL, px.copy(), memo=memo)
+
+
+def test_shared_signals_leave_grid_walk_forward_and_jitter_unchanged(long_px):
+    b, t = _split(long_px)
+    for code, x, y in ((TREND, "trend", "volwin"), (_examples()["02_donchian.shn"], "entry", "exit")):
+        cache = rb.Signals(code, long_px)
+        _same(rb.grid(b, t, code, x, y, {}), rb.grid(b, t, code, x, y, {}, cache=cache))
+        for kw in ({}, {"is_years": (3,), "oos_months": (12,), "anchored": True}):
+            _same(rb.walk_forward(long_px, code, x, y, {}, **kw),
+                  rb.walk_forward(long_px, code, x, y, {}, cache=cache, **kw))
+        _same(rb.jitter(b, t, code, {}), rb.jitter(b, t, code, {}, cache=cache))
+        cells = len(rb.declared_settings(code)[0]["values"]) * len(rb.declared_settings(code)[1]["values"])
+        assert cache.computed <= cells + 50
+
+
+def test_shared_signals_ignore_a_different_history(long_px):
+    b, t = _split(long_px)
+    other = _ohlc(4700, seed=12, start="2008-01-01")
+    cache = rb.Signals(TREND, other)
+    _same(rb.grid(b, t, TREND, "trend", "volwin", {}),
+          rb.grid(b, t, TREND, "trend", "volwin", {}, cache=cache))
+    assert cache.computed == 0
+

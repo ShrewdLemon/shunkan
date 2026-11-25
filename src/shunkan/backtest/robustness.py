@@ -23,7 +23,7 @@ import pandas as pd
 
 from shunkan.backtest.engine import BacktestConfig
 from shunkan.backtest.result import Trade
-from shunkan.script.engine import _decimals, run_script
+from shunkan.script.engine import Memo, _decimals, run_script
 from shunkan.script.engine import settings as declared_settings
 
 CFG = BacktestConfig(allow_short=False)
@@ -78,14 +78,57 @@ def _cagr_rows(r: np.ndarray, periods: int = PERIODS) -> np.ndarray:
     return out
 
 
-def _signals(code: str, hist: pd.DataFrame, combos: list[dict]) -> np.ndarray:
-    rows = []
-    for c in combos:
-        sig = run_script(code, hist, settings=c).signal
-        if sig is None:
-            raise ValueError("the model never calls long_when, short_when or exit_when")
-        rows.append(sig.reindex(hist.index).to_numpy(dtype=np.float64))
-    return np.vstack(rows)
+def _row(code: str, hist: pd.DataFrame, settings: dict, memo: Memo | None = None) -> np.ndarray:
+    sig = run_script(code, hist, settings=settings, memo=memo).signal
+    if sig is None:
+        raise ValueError("the model never calls long_when, short_when or exit_when")
+    return sig.reindex(hist.index).to_numpy(dtype=np.float64)
+
+
+def _setting_key(c: dict) -> tuple:
+    return tuple(sorted((k, type(v).__name__, v) for k, v in c.items()))
+
+
+class Signals:
+    """One model's signal rows on one history, each setting computed once.
+
+    The parameter map, both walk-forwards and jitter all run the same model
+    on the same bars (the map and jitter on build + test, which is the whole
+    history again), so the map's cells were built three times over and their
+    indicators recomputed for every cell. Here a row is computed once per
+    setting with indicators shared through a Memo, and a search over a
+    different history or model is computed as before. `computed` counts the
+    rows built."""
+
+    def __init__(self, code: str, hist: pd.DataFrame):
+        self.code, self.hist = code, hist
+        self.memo = Memo(hist)
+        self.computed = 0
+        self._rows: dict[tuple, np.ndarray] = {}
+        self._mats: dict[tuple, np.ndarray] = {}
+
+    def fits(self, code: str, hist: pd.DataFrame) -> bool:
+        return code == self.code and (hist is self.hist or hist.equals(self.hist))
+
+    def matrix(self, combos: list[dict]) -> np.ndarray:
+        keys = tuple(_setting_key(c) for c in combos)
+        if keys in self._mats:
+            return self._mats[keys]
+        rows = []
+        for c, k in zip(combos, keys):
+            if k not in self._rows:
+                self._rows[k] = _row(self.code, self.hist, c, self.memo)
+                self.computed += 1
+            rows.append(self._rows[k])
+        m = self._mats[keys] = np.vstack(rows)
+        return m
+
+
+def _signals(code: str, hist: pd.DataFrame, combos: list[dict],
+             cache: Signals | None = None) -> np.ndarray:
+    if cache is not None and cache.fits(code, hist):
+        return cache.matrix(combos)
+    return np.vstack([_row(code, hist, c) for c in combos])
 
 
 def _close(hist: pd.DataFrame) -> np.ndarray:
@@ -125,7 +168,7 @@ def _join(hist_build: pd.DataFrame, hist_test: pd.DataFrame) -> pd.DataFrame:
 
 
 def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y: str,
-         others: dict, periods: int = PERIODS) -> dict:
+         others: dict, periods: int = PERIODS, cache: Signals | None = None) -> dict:
     """Every (x, y) combination of the declared ranges, run on BUILD and on TEST.
 
     Only the build numbers may be used to choose; the test numbers are shown
@@ -142,7 +185,7 @@ def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y
     declared, xs, ys, held = _axes(code, x, y, others)
     full = _join(hist_build, hist_test)
     combos = [{**held, x: xv, y: yv} for xv in xs for yv in ys]
-    sig = _signals(code, full, combos)
+    sig = _signals(code, full, combos, cache)
     close = _close(full)
     nb = len(hist_build)
     rb_, rt_ = _kernel(sig[:, :nb], close[:nb]), _kernel(sig[:, nb:], close[nb:])
@@ -344,7 +387,8 @@ def _day(ts) -> str:
 
 def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dict,
                  is_years=(2, 3, 4), oos_months=(6, 12), anchored: bool = False,
-                 split: str = "2020-01-01", periods: int = PERIODS) -> dict:
+                 split: str = "2020-01-01", periods: int = PERIODS,
+                 cache: Signals | None = None) -> dict:
     """Walk-forward as its own out-of-sample design, over the whole history.
 
     For every (in-sample years, out-of-sample months) pair, the cluster grid,
@@ -372,7 +416,7 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
     """
     declared, xs, ys, held = _axes(code, x, y, others)
     combos = [{**held, x: xv, y: yv} for xv in xs for yv in ys]
-    sig = _signals(code, hist_full, combos)
+    sig = _signals(code, hist_full, combos, cache)
     close = _close(hist_full)
     idx = pd.DatetimeIndex(hist_full.index)
     cut = pd.Timestamp(split)
@@ -552,7 +596,8 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
 
 
 def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, settings: dict,
-           pct: float = 0.10, n: int = 50, seed: int = 0, periods: int = PERIODS) -> dict:
+           pct: float = 0.10, n: int = 50, seed: int = 0, periods: int = PERIODS,
+           cache: Signals | None = None) -> dict:
     """Nudge every declared setting at once by up to +-pct and run it again.
 
     A model whose test Sharpe needs its exact numbers is a fit, not an idea.
@@ -602,7 +647,7 @@ def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, setting
     if not combos:
         return {**base, "draws": [], "build": None, "test": None, "trials": []}
     full = _join(hist_build, hist_test)
-    sig = _signals(code, full, combos)
+    sig = _signals(code, full, combos, cache)
     close = _close(full)
     nb = len(hist_build)
     bs = _sharpe_rows(_kernel(sig[:, :nb], close[:nb]), periods)
