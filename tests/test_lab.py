@@ -198,6 +198,16 @@ def test_board_breaks_a_dsr_tie_by_test_sharpe():
     assert [r["model"] for r in board_order(rows)] == ["e", "c", "a", "f", "d", "b", "g"]
 
 
+def test_board_puts_a_pass_above_a_fail_that_rounds_the_same():
+    from shunkan.lab.lab import board_order
+
+    rows = [{"model": "fail", "dsr": 0.946, "test_sharpe": 1.4},
+            {"model": "pass", "dsr": 0.954, "test_sharpe": 0.9},
+            {"model": "at", "dsr": 0.95, "test_sharpe": 2.0},
+            {"model": "low", "dsr": 0.94, "test_sharpe": 3.0}]
+    assert [r["model"] for r in board_order(rows)] == ["pass", "at", "fail", "low"]
+
+
 def test_board_after_real_runs(tmp_path):
     lab = _lab(tmp_path)
     for name in ("01_trend_calm", "02_donchian", "04_tsmom_12m"):
@@ -487,6 +497,7 @@ def test_robustness_shape_and_saved(robust):
     assert "trials" not in wf["rolling"]
     assert r["trade_mc"]["n_trades"] > 0 and r["random_entry"]["n"] == 1000
     assert r["jitter"]["n"] == 50 and "trials" not in r["jitter"]
+    assert r["jitter"]["distinct"] == len(r["jitter"]["draws"]) >= 10
     run, cross = r["run"], r["cross"]
     assert run["test_sharpe"] is not None and run["id"] and run["symbol"] == "NIFTY"
     assert cross["symbol"] == "BANKNIFTY" and cross["test_sharpe"] is not None
@@ -512,7 +523,12 @@ def test_robustness_shape_and_saved(robust):
     assert r["survived"] == sum(alive) and r["verdict"]
     assert all(isinstance(f["detail"], str) and f["detail"] for f in r["funnel"])
     saved = json.loads((lab.root / "robust" / f"{r['id']}.json").read_text())
-    assert saved == r
+    at_run = ("run", "cross", "funnel", "survived", "verdict")
+    assert saved == {**{k: v for k, v in r.items() if not k.endswith("_at_run")},
+                     **{k: r[f"{k}_at_run"] for k in at_run}, "pbo": saved["pbo"]}
+    assert saved["pbo"]["verdict"] == r["pbo"]["verdict"]
+    assert r["run"]["dsr"] == pytest.approx(r["run_at_run"]["dsr"])
+    assert [f["status"] for f in r["funnel"]] == [f["status"] for f in r["funnel_at_run"]]
     assert lab.robustness_latest("01_trend_calm", "^NSEI") == r
     lines = [json.loads(x) for x in lab.runs_path.read_text().splitlines()]
     rob = [x for x in lines if x.get("kind") == "robustness"]
@@ -568,6 +584,62 @@ def test_robustness_dsr_counts_the_search(robust):
     dsr = next(f for f in r["funnel"] if f["step"] == "deflated Sharpe > 0.95")
     assert str(run["trials"]["n"]) in dsr["detail"]
     assert dsr["passed"] == (run["dsr"] > 0.95)
+
+
+def test_saved_funnel_is_judged_at_todays_trial_count(tmp_path):
+    lab = _lab(tmp_path)
+    a = lab.robustness("01_trend_calm", "NIFTY")
+    n_then = a["run"]["trials"]["n"]
+    lab.robustness("02_donchian", "NIFTY")
+    n_now = lab.ledger.count("NIFTY")
+    assert n_now > n_then
+    late = lab.robustness_latest("01_trend_calm", "NIFTY")
+    assert late["id"] == a["id"] and late["run_at_run"] == a["run_at_run"]
+    assert late["run_at_run"]["trials"]["n"] == n_then
+    assert late["funnel_at_run"] == a["funnel_at_run"] and late["verdict_at_run"] == a["verdict_at_run"]
+    row = next(r for r in lab.board()["rows"]
+               if r["model"] == "01_trend_calm" and r["symbol"] == "NIFTY")
+    assert late["run"]["trials"]["n"] == row["trials"]["n"] == n_now
+    assert late["run"]["dsr"] == pytest.approx(row["dsr"]) and late["run"]["passes"] == row["passes"]
+    dsr = next(f for f in late["funnel"] if f["step"] == "deflated Sharpe > 0.95")
+    assert f"at {n_now} trials" in dsr["detail"] and dsr["passed"] == (row["dsr"] > 0.95)
+    if not row["passes"]:
+        assert "all" not in late["verdict"]
+    assert late["survived"] == sum(f["survives"] for f in late["funnel"])
+    assert late["cross"]["trials"]["n"] == lab.board()["symbols"]["BANKNIFTY"]["trials"]["n"]
+
+
+def test_saved_funnel_reads_pbo_by_todays_rule(tmp_path):
+    lab = _lab(tmp_path)
+    r = lab.robustness("01_trend_calm", "NIFTY")
+    p = lab.root / "robust" / f"{r['id']}.json"
+    old = json.loads(p.read_text())
+    old["pbo"] = {**old["pbo"], "pbo": 0.4, "verdict": "unlikely to be overfit (old rule)"}
+    for f in old["funnel"]:
+        f.update(passed=True, status="pass", survives=True)
+    old["survived"], old["verdict"] = 10, "survives all 10 checks"
+    p.write_text(json.dumps(old))
+    late = lab.robustness_latest("01_trend_calm", "NIFTY")
+    pb = next(f for f in late["funnel"] if f["step"] == "PBO < 0.3")
+    assert pb["status"] == "fail" and late["pbo"]["verdict"].startswith("near a coin flip")
+    assert late["verdict"] != "survives all 10 checks" and late["verdict_at_run"] == old["verdict"]
+
+
+def test_robustness_too_coarse_to_jitter_is_not_measured(tmp_path):
+    lab = _lab(tmp_path)
+    lab.save("coarse", "# hypothesis: a fast average above a slow one keeps rising\n"
+                       "# setting: fast = 3 range 2..4 step 1\n"
+                       "# setting: slow = 4 range 2..6 step 1\n"
+                       "long_when(sma(close, fast) > sma(close, slow))\n"
+                       "exit_when(sma(close, fast) < sma(close, slow))\n")
+    r = lab.robustness("coarse", "NIFTY")
+    j = r["jitter"]
+    assert j["distinct"] == len(j["draws"]) < 10
+    assert r["trials_added"]["NIFTY"]["jitter"] == j["distinct"]
+    step = next(f for f in r["funnel"] if f["step"] == "jitter keeps test Sharpe positive")
+    assert step["status"] == "n/a" and "settings too coarse" in step["detail"]
+    late = lab.robustness_latest("coarse", "NIFTY")
+    assert next(f for f in late["funnel"] if f["step"] == step["step"])["status"] == "n/a"
 
 
 def test_robustness_without_settings_reports_what_it_cannot_measure(tmp_path):

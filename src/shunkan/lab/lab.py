@@ -60,7 +60,8 @@ CURVES = ("equity", "hold_equity")
 SUMMARY = ("id", "test_sharpe", "build_sharpe", "hold_sharpe", "dsr", "expected_max_sharpe",
            "p_timing", "timing_significant", "passes", "verdict", "trials")
 WF_IS_YEARS, WF_OOS_MONTHS, WF_DEFAULT = (2, 3, 4), (6, 12), (3, 12)
-JITTER_PCT, JITTER_N = 0.10, 50
+JITTER_PCT, JITTER_N, JITTER_MIN = 0.10, 50, 10
+DSR_BAR = 0.95
 MIN_BUILD = 252
 ROBUST = "robustness"
 SETTING_KEYS = ("name", "default", "lo", "hi", "step", "values", "int")
@@ -109,10 +110,14 @@ def board_order(rows: list[dict]) -> list[dict]:
     """DSR first, then test Sharpe, both descending, missing last. DSR is
     compared at the two decimals the board shows: after a big search most
     rows deflate to 0.00 (1e-11 against 0), and an order set by digits nobody
-    can see reads as no order at all."""
+    can see reads as no order at all. A DSR above the bar always ranks above
+    one at or below it, so the 0.95 bucket cannot put a failing 0.946 over a
+    passing 0.954."""
     def key(r):
         d, t = r.get("dsr"), r.get("test_sharpe")
-        return (d is None, -round(d, 2) if d is not None else 0.0, t is None, -(t or 0.0))
+        if d is None:
+            return (1, False, 0.0, t is None, -(t or 0.0))
+        return (0, d <= DSR_BAR, -round(d, 2), t is None, -(t or 0.0))
     return sorted(rows, key=key)
 
 
@@ -388,24 +393,12 @@ class Lab:
         rows, frames = [], {}
         trials = {s: self._count(s, runs) for s in sorted({s for _, s in latest})}
         for (model, sym), r in latest.items():
-            t, tinfo = trials[sym]
-            f = self._returns(r["id"])
-            row = {**r, **(self._curves(r["id"]) if curves else {}), "dsr_at_run": r.get("dsr"),
-                   "trials_at_run": r.get("trials"), "verdict_at_run": r.get("verdict"),
-                   "dsr": None, "expected_max_sharpe": None, "passes": False,
-                   "trials": tinfo, "verdict": "no saved returns to deflate"}
-            p = r.get("p_timing")
-            if f is not None and len(f) >= 20 and p is not None:
+            now, f = self._judge(r, *trials[sym])
+            if f is not None:
                 frames[(model, sym)] = f
-                v = Validation(
-                    permutation=PermutationResult(r.get("timing_sharpe") or 0.0, np.empty(0),
-                                                  float(p), r.get("n_permutations", 1000), 20),
-                    deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials,
-                                              trial_sharpe_std=t.sharpe_std),
-                    trials=t)
-                row.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
-                           passes=v.passes, verdict=v.verdict())
-            rows.append(clean(row))
+            rows.append(clean({**r, **(self._curves(r["id"]) if curves else {}),
+                               "dsr_at_run": r.get("dsr"), "trials_at_run": r.get("trials"),
+                               "verdict_at_run": r.get("verdict"), **now}))
         rows = board_order(rows)
 
         symbols = {}
@@ -442,6 +435,23 @@ class Lab:
                        for k, g in sorted(models.items())},
         }
         return clean({"rows": rows, "symbols": symbols, "gauges": gauges})
+
+    def _judge(self, r: dict, t: SearchTrials, tinfo: dict) -> tuple[dict, pd.DataFrame | None]:
+        """A saved run deflated at today's trial count, and its returns frame
+        (None when there are none to deflate)."""
+        now = {"dsr": None, "expected_max_sharpe": None, "passes": False, "trials": tinfo,
+               "verdict": "no saved returns to deflate"}
+        f, p = self._returns(r["id"]), r.get("p_timing")
+        if f is None or len(f) < 20 or p is None:
+            return now, None
+        v = Validation(
+            permutation=PermutationResult(r.get("timing_sharpe") or 0.0, np.empty(0),
+                                          float(p), r.get("n_permutations", 1000), 20),
+            deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials, trial_sharpe_std=t.sharpe_std),
+            trials=t)
+        now.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
+                   passes=v.passes, verdict=v.verdict())
+        return now, f
 
     def trial_counts(self, symbols) -> dict:
         runs = self._runs()
@@ -583,13 +593,9 @@ class Lab:
             rand["null_sharpes"] = [round(v, 4) for v in rand["null_sharpes"]]
         why = (map_note if not x else None, None if declared else
                "the model declares 0 settings, so there is nothing to nudge")
-        steps = self._funnel(code, sym, run, plateaus, pbo, wf, rand, jit, cross,
+        steps = self._funnel(sb.hypothesis(code), sym, run, plateaus, pbo, wf, rand, jit, cross,
                              why, cross_err or f"{other} not run")
-        out = rb.funnel(steps)
-        survived = sum(f["survives"] for f in out)
-        stop = next((f["step"] for f in out if not f["survives"]), None)
-        verdict = (f"survives all {len(out)} checks" if stop is None else
-                   f"survives {survived} of {len(out)} checks; stops at '{stop}'")
+        out, survived, verdict = self._read_funnel(steps)
         secs["total"] = time.perf_counter() - t_all
         ts_now = self._now()
         rid = f"{ts_now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
@@ -602,12 +608,12 @@ class Lab:
             "run": {"symbol": sym, **{k: run.get(k) for k in SUMMARY}},
             "grid": grid, "plateau": plateaus, "pbo": pbo, "walk_forward": wf,
             "trade_mc": mc, "random_entry": rand, "jitter": jit, "cross": cross,
-            "funnel": out, "survived": survived, "verdict": verdict,
+            "cross_note": cross_err, "funnel": out, "survived": survived, "verdict": verdict,
             "trials_added": {sym: added, **({cross["symbol"]: cross_added} if cross else {})},
             "seconds": secs,
         })
         self._store_robust(result, {sym: sorted(set(fps))})
-        return result
+        return self._judge_robust(result)
 
     @staticmethod
     def _wf_view(w: dict) -> dict:
@@ -619,7 +625,16 @@ class Lab:
                 "cluster": w["cluster"], "default": d, "n_backtests": w["n_backtests"]}
 
     @staticmethod
-    def _funnel(code, sym, run, plateaus, pbo, wf, rand, jit, cross, whys, cross_why) -> list:
+    def _read_funnel(steps: list) -> tuple[list, int, str]:
+        out = rb.funnel(steps)
+        survived = sum(f["survives"] for f in out)
+        stop = next((f["step"] for f in out if not f["survives"]), None)
+        verdict = (f"survives all {len(out)} checks" if stop is None else
+                   f"survives {survived} of {len(out)} checks; stops at '{stop}'")
+        return out, survived, verdict
+
+    @staticmethod
+    def _funnel(hyp, sym, run, plateaus, pbo, wf, rand, jit, cross, whys, cross_why) -> list:
         why, why_jitter = whys
         def na(reason):
             return f"not measured: {reason}; an unmeasured check does not pass"
@@ -627,12 +642,12 @@ class Lab:
         def num(v, f="{:.2f}"):
             return "n/a" if v is None else f.format(v)
 
-        steps = [("written hypothesis", True, sb.hypothesis(code))]
+        steps = [("written hypothesis", True, hyp)]
         ts, hs = run.get("test_sharpe"), run.get("hold_sharpe")
         steps.append(("test Sharpe beats holding", None if ts is None or hs is None else ts > hs,
                       f"test Sharpe {num(ts)} against {num(hs)} for buy-and-hold"))
         dsr, n = run.get("dsr"), (run.get("trials") or {}).get("n")
-        steps.append(("deflated Sharpe > 0.95", None if dsr is None else dsr > 0.95,
+        steps.append(("deflated Sharpe > 0.95", None if dsr is None else dsr > DSR_BAR,
                       f"DSR {num(dsr)} at {n} trials on {sym}, this search included"))
         p = run.get("p_timing")
         steps.append(("timing p < 0.05", None if p is None else p < 0.05,
@@ -671,14 +686,19 @@ class Lab:
             steps.append(("random entries p < 0.05", None, na(rand.get("reason", "no entries"))))
         else:
             steps.append(("random entries p < 0.05", rand["p"] < 0.05, rand["verdict"]))
+        jt = "jitter keeps test Sharpe positive"
+        k = None if jit is None else jit.get("distinct", jit["n"])
         if jit is None:
-            steps.append(("jitter keeps test Sharpe positive", None, na(why_jitter)))
+            steps.append((jt, None, na(why_jitter)))
+        elif k < JITTER_MIN:
+            steps.append((jt, None, na(f"could not perturb: settings too coarse; {jit['n']} draws "
+                                       f"gave {k} distinct versions, the check needs {JITTER_MIN}")))
         else:
             t = jit["test"]
-            steps.append(("jitter keeps test Sharpe positive", t["share_positive"] > 0.5,
-                          f"{t['share_positive']:.0%} of {jit['n']} versions nudged by up to "
-                          f"{jit['pct']:.0%} are positive on test (median {t['median']:.2f}, "
-                          f"min {t['min']:.2f})"))
+            steps.append((jt, t["share_positive"] > 0.5,
+                          f"{t['share_positive']:.0%} of {k} distinct versions nudged by up to "
+                          f"{jit['pct']:.0%} (at least one unit) are positive on test (median "
+                          f"{t['median']:.2f}, min {t['min']:.2f})"))
         cx = "positive test Sharpe on the other index"
         if cross is None:
             steps.append((cx, None, na(cross_why)))
@@ -714,7 +734,48 @@ class Lab:
             if r["model"] == name and canonical_symbol(r["symbol"]) == sym \
                     and RUN_ID.fullmatch(str(r["id"])):
                 try:
-                    return json.loads((self.root / "robust" / f"{r['id']}.json").read_text())
+                    saved = json.loads((self.root / "robust" / f"{r['id']}.json").read_text())
                 except (OSError, ValueError):
                     continue
+                return self._judge_robust(saved)
         raise UnknownRun(f"no robustness run for {name} on {sym}")
+
+    def _judge_robust(self, saved: dict) -> dict:
+        """A saved robustness run with its DSR steps, PBO reading and verdict
+        rebuilt at today's trial count and today's rules, as the board does;
+        the run-time values stay as *_at_run. A funnel frozen at the N it ran
+        at would keep a pass the board has since taken away."""
+        runs = self._runs()
+
+        def now(summary, sym):
+            if not summary:
+                return summary
+            same = [r for r in runs if r["model"] == saved["model"]
+                    and canonical_symbol(r["symbol"]) == sym
+                    and r.get("code_sha256") == saved["code_sha256"]
+                    and r.get("split") == saved["split"]]
+            r = same[-1] if same else next((r for r in runs if r["id"] == summary.get("id")), None)
+            if r is None:
+                return summary
+            judged, _ = self._judge(r, *self._count(sym, runs))
+            r = {**r, **judged}
+            return clean({"symbol": sym, **{k: r.get(k) for k in SUMMARY}})
+
+        sym = canonical_symbol(saved["symbol"])
+        run = now(saved["run"], sym)
+        cross = now(saved.get("cross"), canonical_symbol((saved.get("cross") or {}).get("symbol", "")))
+        pbo = saved.get("pbo")
+        if pbo and pbo.get("pbo") is not None:
+            pbo = {**pbo, "verdict": rb.pbo_verdict(pbo["pbo"])}
+        other = "BANKNIFTY" if sym == "NIFTY" else "NIFTY"
+        whys = (saved.get("map_note") if not saved.get("x") else None,
+                None if saved.get("settings") else
+                "the model declares 0 settings, so there is nothing to nudge")
+        steps = self._funnel(saved.get("hypothesis"), sym, run, saved.get("plateau"), pbo,
+                             saved.get("walk_forward"), saved["random_entry"], saved.get("jitter"),
+                             cross, whys, saved.get("cross_note") or f"{other} not run")
+        out, survived, verdict = self._read_funnel(steps)
+        return {**saved, **{f"{k}_at_run": saved.get(k)
+                            for k in ("run", "cross", "funnel", "survived", "verdict")},
+                "run": run, "cross": cross, "pbo": pbo, "funnel": out, "survived": survived,
+                "verdict": verdict}

@@ -6662,7 +6662,7 @@ function labReSvg(r, W, H) {
 function labJtPanel(e, stale = false) {
   const j = e.jitter, f = labRbStep(e, "jitter");
   const head = `<div class="panel-head"><span class="panel-title">JITTER ${j ? "±" + labPc(j.pct) : ""}<span class="q" data-tip-k="jt">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
-  if (!j) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
+  if (!j || !j.test) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
   const t = j.test;
   return `<div class="panel">${head}<div class="pb"><div class="cv" id="lab-jt-c"></div>
     <div class="ln" data-tip="test Sharpe across the jittered versions: min…max, median, share above zero">↔ <b>${labF2(t.min)}</b>…<b>${labF2(t.max)}</b> · med <b>${labF2(t.median)}</b> · <b class="${t.share_positive === 1 ? "up" : t.share_positive < 0.5 ? "down" : ""}">${labPc(t.share_positive)}</b> &gt; 0</div>
@@ -6684,7 +6684,7 @@ function labJtSvg(e, W, H) {
     s += `<line x1="${ax}" x2="${ax}" y1="${cy - 20}" y2="${cy + 10}" stroke="var(--text)" stroke-width="1.5"/><text x="${ax + (right ? -4 : 4)}" y="${cy - 14}" text-anchor="${right ? "end" : "start"}" style="fill:var(--text)">AS WRITTEN ${labF2(aw)}</text>`;
   }
   labNice(a, z, 4).forEach((v) => { if (Math.abs(v) > 1e-9) s += `<text x="${X(v)}" y="${cy + 24}" text-anchor="middle">${v.toFixed(1)}</text>`; });
-  return `<svg width="${W}" height="${H}" data-tip="${esc(`${j.n} versions with every setting nudged by up to ${labPc(j.pct)} from ${labSet(j.start)}\ntest Sharpe min ${labF2(t.min)} · median ${labF2(t.median)} · max ${labF2(t.max)}\nbuild Sharpe min ${labF2(j.build.min)} · median ${labF2(j.build.median)} · max ${labF2(j.build.max)}`)}">${s}</svg>`;
+  return `<svg width="${W}" height="${H}" data-tip="${esc(`${j.distinct ?? j.n} distinct versions with every setting nudged by up to ${labPc(j.pct)} from ${labSet(j.start)}\ntest Sharpe min ${labF2(t.min)} · median ${labF2(t.median)} · max ${labF2(t.max)}\nbuild Sharpe min ${labF2(j.build.min)} · median ${labF2(j.build.median)} · max ${labF2(j.build.max)}`)}">${s}</svg>`;
 }
 
 /* ---- PBO ---- */

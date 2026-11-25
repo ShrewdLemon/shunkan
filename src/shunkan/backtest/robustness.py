@@ -223,6 +223,11 @@ def pbo_band(pbo: float) -> str:
     return "near a coin flip" if pbo <= PBO_COIN else "likely overfit"
 
 
+def pbo_verdict(pbo: float) -> str:
+    return (f"{pbo_band(pbo)}: the in-sample winner lands in the bottom half out of "
+            f"sample {pbo:.0%} of the time (PBO {pbo:.2f})")
+
+
 def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> dict:
     """Probability of backtest overfitting by combinatorially symmetric
     cross-validation: Bailey, Borwein, Lopez de Prado & Zhu, "The Probability
@@ -293,11 +298,9 @@ def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> d
     pbo = float((lam <= 0).mean())
     keep = lam if len(lam) <= 1000 else lam[np.sort(
         np.random.default_rng(0).choice(len(lam), 1000, replace=False))]
-    verdict = (f"{pbo_band(pbo)}: the in-sample winner lands in the bottom half out of "
-               f"sample {pbo:.0%} of the time (PBO {pbo:.2f})")
     return {**base, "pbo": pbo, "n_splits": int(len(lam)), "rows": int(b * s),
             "logits": [float(v) for v in keep], "prob_oos_loss": float(loss.mean()),
-            "verdict": verdict}
+            "verdict": pbo_verdict(pbo)}
 
 
 # -- walk-forward cluster ------------------------------------------------------------------------
@@ -552,24 +555,50 @@ def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, setting
 
     A model whose test Sharpe needs its exact numbers is a fit, not an idea.
     Starting from `settings` (defaults for any left out), each draw moves
-    each setting by a uniform factor in [1 - pct, 1 + pct], rounds int
-    settings to ints and float ones to the precision of their step, and
-    clips to the declared range. An int too small to move by pct stays put.
-    `trials` is one entry per draw with its build Sharpe, for the ledger.
+    each setting by up to max(pct of its value, one unit), where a unit is 1
+    for an int setting and its step for a float one, rounds, and clips to the
+    declared range. A draw that lands within a unit of the start everywhere
+    has one movable setting pushed a full unit, so no draw is the as-written
+    model in disguise; small ints would otherwise round back every time.
+    Repeated draws are scored once: `distinct` is the number of versions run,
+    and `trials` is one entry per version with its build Sharpe, for the ledger.
     """
     declared = declared_settings(code)
     if not declared:
         raise ValueError("the model declares no settings to jitter")
     start = {s["name"]: (settings or {}).get(s["name"], s["default"]) for s in declared}
+    unit = {s["name"]: 1 if s["int"] else s["step"] for s in declared}
+
+    def snap(s, v):
+        v = min(max(v, s["lo"]), s["hi"])
+        if s["int"]:
+            return int(round(v))
+        return round(float(v), max(_decimals(s["step"]), _decimals(s["lo"]), _decimals(s["default"])))
+
+    def moved(s, v):
+        return abs(v - start[s["name"]]) >= unit[s["name"]] - 1e-9
+
+    pushes = {s["name"]: [v for v in (snap(s, start[s["name"]] + d * unit[s["name"]]) for d in (-1, 1))
+                          if moved(s, v)] for s in declared}
+    movable = [s for s in declared if pushes[s["name"]]]
     rng = np.random.default_rng(seed)
-    combos = []
+    key = lambda c: tuple(c[s["name"]] for s in declared)  # noqa: E731
+    seen, combos = {key(start)}, []
     for _ in range(n):
         c = {}
         for s in declared:
-            v = start[s["name"]] * (1.0 + rng.uniform(-pct, pct))
-            v = min(max(v, s["lo"]), s["hi"])
-            c[s["name"]] = int(round(v)) if s["int"] else round(float(v), _decimals(s["step"]))
-        combos.append(c)
+            h = max(pct * abs(start[s["name"]]), unit[s["name"]])
+            c[s["name"]] = snap(s, start[s["name"]] + rng.uniform(-h, h))
+        if movable and not any(moved(s, c[s["name"]]) for s in declared):
+            s = movable[rng.integers(len(movable))]
+            opts = pushes[s["name"]]
+            c[s["name"]] = opts[rng.integers(len(opts))]
+        if key(c) not in seen:
+            seen.add(key(c))
+            combos.append(c)
+    base = {"pct": pct, "n": n, "distinct": len(combos), "start": start}
+    if not combos:
+        return {**base, "draws": [], "build": None, "test": None, "trials": []}
     full = _join(hist_build, hist_test)
     sig = _signals(code, full, combos)
     close = _close(full)
@@ -581,7 +610,7 @@ def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, setting
         return {"min": float(v.min()), "median": float(np.median(v)), "max": float(v.max()),
                 "share_positive": float((v > 0).mean())}
 
-    return {"pct": pct, "n": n, "start": start,
+    return {**base,
             "draws": [{"settings": c, "build_sharpe": float(b), "test_sharpe": float(t)}
                       for c, b, t in zip(combos, bs, ts)],
             "build": q(bs), "test": q(ts),

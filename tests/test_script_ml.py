@@ -222,3 +222,12 @@ def test_ml_split_purges_labels_that_reach_the_test_window(ohlc):
 def test_ml_refuses_zero_horizon(ohlc):
     with pytest.raises(ValueError):
         train_model(ohlc, ["ret5", "rsi14"], horizon=0)
+
+
+def test_function_names_match_the_built_ins():
+    from shunkan.script.engine import FUNCTION_NAMES, ScriptResult, _build_env
+
+    idx = pd.bdate_range("2024-01-01", periods=5)
+    ohlc = pd.DataFrame({c: 1.0 for c in ("open", "high", "low", "close")}, index=idx)
+    _, funcs, _ = _build_env(ohlc, ScriptResult())
+    assert set(FUNCTION_NAMES) == set(funcs)

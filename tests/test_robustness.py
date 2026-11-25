@@ -474,7 +474,7 @@ def test_random_entry_planted_timing_beats_random_placement():
 def test_jitter_respects_ints_and_ranges(long_px):
     b, t = _split(long_px)
     out = rb.jitter(b, t, TREND, {"trend": 290}, pct=0.10, n=30, seed=0)
-    assert len(out["draws"]) == 30 == len(out["trials"])
+    assert out["n"] == 30 and 20 <= out["distinct"] == len(out["draws"]) == len(out["trials"]) <= 30
     for d in out["draws"]:
         s = d["settings"]
         assert isinstance(s["trend"], int) and 261 <= s["trend"] <= 300
@@ -485,6 +485,46 @@ def test_jitter_respects_ints_and_ranges(long_px):
     q = out["test"]
     assert q["min"] <= q["median"] <= q["max"]
     assert 0.0 <= q["share_positive"] <= 1.0
+
+
+COARSE = """# hypothesis: a fast average above a slow one keeps rising
+# setting: fast = 3 range 2..4 step 1
+# setting: slow = 4 range 2..6 step 1
+long_when(sma(close, fast) > sma(close, slow))
+exit_when(sma(close, fast) < sma(close, slow))
+"""
+
+
+def test_jitter_moves_every_draw_and_scores_each_version_once(long_px):
+    b, t = _split(long_px)
+    out = rb.jitter(b, t, COARSE, {}, pct=0.10, n=50, seed=0)
+    start = out["start"]
+    keys = [tuple(sorted(d["settings"].items())) for d in out["draws"]]
+    assert out["n"] == 50 and out["distinct"] == len(keys) == len(set(keys)) == len(out["trials"])
+    assert 1 <= out["distinct"] <= 8
+    for d in out["draws"]:
+        s = d["settings"]
+        assert s != start and 2 <= s["fast"] <= 4 and 3 <= s["slow"] <= 5
+        assert max(abs(s[k] - start[k]) for k in s) >= 1
+
+
+def test_jitter_moves_a_float_by_at_least_one_step(long_px):
+    b, t = _split(long_px)
+    code = ("# hypothesis: up days follow up days\n# setting: k = 0.0 range -0.5..0.5 step 0.1\n"
+            "long_when(change(close) > k / 100)\nexit_when(change(close) < k / 100)\n")
+    out = rb.jitter(b, t, code, {}, pct=0.10, n=20, seed=0)
+    assert out["distinct"] >= 1
+    for d in out["draws"]:
+        assert abs(d["settings"]["k"]) >= 0.1 - 1e-9 and -0.5 <= d["settings"]["k"] <= 0.5
+
+
+def test_jitter_with_nothing_to_move(long_px):
+    b, t = _split(long_px)
+    code = ("# hypothesis: closes above the average keep rising\n# setting: n = 50 range 50..50 step 10\n"
+            "long_when(close > sma(close, n))\nexit_when(close < sma(close, n))\n")
+    out = rb.jitter(b, t, code, {}, n=20)
+    assert out["distinct"] == 0 and out["draws"] == [] and out["trials"] == []
+    assert out["test"] is None and out["build"] is None
 
 
 def test_jitter_needs_settings(long_px):
