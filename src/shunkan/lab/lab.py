@@ -42,6 +42,14 @@ LABELS = {"green": "likely fine", "amber": "possibly overfit", "red": "probably 
 CURVES = ("equity", "hold_equity")
 
 
+class UnknownModel(ValueError):
+    pass
+
+
+class NoHypothesis(ValueError):
+    pass
+
+
 def clean(x):
     if isinstance(x, dict):
         return {str(k): clean(v) for k, v in x.items()}
@@ -173,10 +181,10 @@ class Lab:
         p = self._path(name)
         self._seed()
         if not p.exists():
-            raise ValueError(f"no model named {name!r}")
+            raise UnknownModel(f"no model named {name!r}")
         code = p.read_text(encoding="utf-8")
         if sb.hypothesis(code) is None:
-            raise ValueError(f"{name} has no '# hypothesis:' line. Write down what should "
+            raise NoHypothesis(f"{name} has no '# hypothesis:' line. Write down what should "
                              "happen before running it, or any result will look expected.")
         cut = pd.Timestamp(split)
         prepared = []

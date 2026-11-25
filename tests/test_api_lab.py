@@ -1,0 +1,167 @@
+from datetime import date
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+import shunkan.server.api as api
+from shunkan.config import APP_DIR
+
+MODEL = """# hypothesis: closes above the 50-day average keep rising
+long_when(close > sma(close, 50))
+exit_when(close < sma(close, 50))
+"""
+NO_HYP = "long_when(close > sma(close, 50))\nexit_when(close < sma(close, 50))\n"
+
+
+@pytest.fixture
+def client():
+    return TestClient(api.create_app(plugins=[]))
+
+
+def _gate(body):
+    assert body["synthetic"] is True
+    assert "Synthetic prices" in body["data_note"]
+    assert body["prov"]["formula"]
+    assert body["prov"]["caveat"]
+
+
+def test_models_listed_with_tag(client):
+    r = client.get("/api/lab/models")
+    assert r.status_code == 200
+    body = r.json()
+    _gate(body)
+    names = [m["name"] for m in body["models"]]
+    assert names[0] == "01_trend_calm" and len(names) == 6
+    assert all(m["hypothesis"] for m in body["models"])
+
+
+def test_offline_lab_never_touches_app_dir(client):
+    client.get("/api/lab/models")
+    client.post("/api/lab/run", json={"model": "05_golden_cross"})
+    assert not (APP_DIR / "lab").exists()
+
+
+def test_save_and_bad_name(client):
+    r = client.put("/api/lab/models/my_sma", json={"code": MODEL})
+    assert r.status_code == 200
+    _gate(r.json())
+    assert r.json()["model"]["hypothesis"] == "closes above the 50-day average keep rising"
+    assert "my_sma" in [m["name"] for m in client.get("/api/lab/models").json()["models"]]
+    for bad in ("Bad-Name", "a" * 41, "..%2Fx"):
+        r = client.put(f"/api/lab/models/{bad}", json={"code": MODEL})
+        assert r.status_code in (400, 404), bad
+    assert client.put("/api/lab/models/Bad", json={"code": MODEL}).status_code == 400
+
+
+def test_run_refuses_without_hypothesis(client):
+    client.put("/api/lab/models/blind", json={"code": NO_HYP})
+    r = client.post("/api/lab/run", json={"model": "blind"})
+    assert r.status_code == 422
+    assert "hypothesis" in r.json()["detail"]
+    assert client.get("/api/lab/board").json()["board"]["rows"] == []
+
+
+def test_run_unknown_model_and_bad_inputs(client):
+    assert client.post("/api/lab/run", json={"model": "nope"}).status_code == 404
+    assert client.post("/api/lab/run", json={"model": "05_golden_cross",
+                                             "symbols": ["NI FTY"]}).status_code == 400
+    assert client.post("/api/lab/run", json={"model": "05_golden_cross",
+                                             "split": "soon"}).status_code == 400
+    assert client.post("/api/lab/run", json={"model": "05_golden_cross",
+                                             "symbols": []}).status_code == 422
+
+
+def test_run_returns_runs_and_board(client):
+    client.put("/api/lab/models/my_sma", json={"code": MODEL})
+    r = client.post("/api/lab/run", json={"model": "my_sma"})
+    assert r.status_code == 200
+    body = r.json()
+    _gate(body)
+    assert [x["symbol"] for x in body["runs"]] == ["NIFTY", "BANKNIFTY"]
+    assert all(x["data"]["synthetic"] for x in body["runs"])
+    rows = body["board"]["rows"]
+    assert {(x["model"], x["symbol"]) for x in rows} == {("my_sma", "NIFTY"), ("my_sma", "BANKNIFTY")}
+    assert body["board"]["symbols"]["NIFTY"]["trials"]["n"] == 1
+    assert {i["name"] for i in body["prov"]["inputs"]} >= {"NIFTY trials", "BANKNIFTY trials"}
+
+
+def test_one_symbol_and_split(client):
+    r = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["NIFTY"],
+                                          "split": "2018-01-01"})
+    assert r.status_code == 200
+    [run] = r.json()["runs"]
+    assert run["symbol"] == "NIFTY" and run["split"] == "2018-01-01"
+
+
+def test_lab_trials_count_with_app_backtests(client):
+    client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["NIFTY"]})
+    v = client.post("/api/backtest", json={"symbol": "NIFTY", "mode": "validate"}).json()
+    assert v["trials"]["n"] == 2
+    board = client.get("/api/lab/board").json()["board"]
+    assert board["symbols"]["NIFTY"]["trials"]["n"] == 2
+
+
+def test_run_all_returns_board_and_skips(client):
+    client.put("/api/lab/models/blind", json={"code": NO_HYP})
+    r = client.post("/api/lab/run_all")
+    assert r.status_code == 200
+    body = r.json()
+    _gate(body)
+    assert len(body["ran"]) == 6
+    assert body["skipped"] == [{"model": "blind", "error": body["skipped"][0]["error"]}]
+    assert "hypothesis" in body["skipped"][0]["error"]
+    rows = body["board"]["rows"]
+    assert len(rows) == 12
+    dsr = [x["dsr"] for x in rows if x["dsr"] is not None]
+    assert dsr == sorted(dsr, reverse=True)
+    assert body["board"]["gauges"]["backtests"]["value"] == 12
+
+
+def test_board_empty(client):
+    r = client.get("/api/lab/board")
+    assert r.status_code == 200
+    body = r.json()
+    _gate(body)
+    assert body["board"]["rows"] == []
+
+
+class _RealBars:
+    history_source = "test-feed"
+
+    def __init__(self):
+        self.calls = 0
+
+    def history(self, symbol, period="1y", interval="1d"):
+        self.calls += 1
+        n = 3000
+        rng = np.random.default_rng(len(symbol))
+        idx = pd.bdate_range(end=pd.Timestamp(date.today()), periods=n)
+        close = 10000 * np.exp(np.cumsum(rng.normal(0.0003, 0.01, n)))
+        return pd.DataFrame({"open": close, "high": close * 1.01, "low": close * 0.99,
+                             "close": close, "volume": 1000}, index=idx)
+
+
+def test_online_uses_app_dir_ledger_and_store(monkeypatch, tmp_path):
+    import shunkan.store.store as store
+
+    monkeypatch.delenv("SHUNKAN_OFFLINE", raising=False)
+    monkeypatch.setattr("shunkan.data.brokers.get_broker", lambda: None)
+    monkeypatch.setattr(api, "APP_DIR", tmp_path)
+    monkeypatch.setattr(store, "STORE_DIR", tmp_path / "store")
+    feed = _RealBars()
+    monkeypatch.setattr(api, "get_provider", lambda: feed)
+    c = TestClient(api.create_app(plugins=[]))
+    r = c.post("/api/lab/run", json={"model": "05_golden_cross"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["synthetic"] is False
+    assert "test-feed" in body["data_note"]
+    assert (tmp_path / "lab" / "runs.jsonl").exists()
+    assert (tmp_path / "trials.json").exists()
+    stored = pd.read_parquet(tmp_path / "store" / "history" / "_NSEI.parquet")
+    assert set(stored["source"]) == {"test-feed"}
+    calls = feed.calls
+    c.post("/api/lab/run", json={"model": "05_golden_cross"})
+    assert feed.calls == calls

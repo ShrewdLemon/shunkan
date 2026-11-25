@@ -25,7 +25,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from shunkan import __version__
 from shunkan.alerts import AlertBook, desktop_notify, parse_alert
@@ -341,6 +341,16 @@ class ScriptRequest(BaseModel):
     code: str
     period: str = "2y"
     interval: str = "1d"
+
+
+class LabModelRequest(BaseModel):
+    code: str
+
+
+class LabRunRequest(BaseModel):
+    model: str
+    symbols: list[str] = Field(default=["NIFTY", "BANKNIFTY"], min_length=1, max_length=4)
+    split: str = "2020-01-01"
 
 
 class MLTrainRequest(BaseModel):
@@ -1897,6 +1907,108 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 ),
             },
         })
+
+    # -- lab ---------------------------------------------------------------------
+
+    import threading
+
+    lab_box: list = []
+    lab_lock = threading.Lock()
+
+    def _lab():
+        """Online: APP_DIR/lab beside the real store and ledger. Offline: a
+        throwaway folder with an empty store, so synthetic runs never sit
+        beside real ones and real bars never carry the synthetic tag."""
+        with lab_lock:
+            if not lab_box:
+                from shunkan.lab import Lab
+                from shunkan.store import HistoryArchive
+
+                if is_offline():
+                    import atexit
+                    import shutil
+                    import tempfile
+
+                    tmp = Path(tempfile.mkdtemp(prefix="shunkan-lab-"))
+                    atexit.register(shutil.rmtree, tmp, True)
+                    lab_box.append(Lab(tmp / "lab", provider, trials, HistoryArchive(tmp)))
+                else:
+                    lab_box.append(Lab(APP_DIR / "lab", provider, trials, HistoryArchive()))
+            return lab_box[0]
+
+    def _lab_out(rows: list, symbols=("NIFTY", "BANKNIFTY"), **body) -> dict:
+        from shunkan.lab.lab import CFG
+
+        if is_offline():
+            tag = _data_tag(0)
+        else:
+            notes = {r["symbol"]: r["data"]["note"] for r in rows if r.get("data")}
+            tag = {"synthetic": any(r.get("data", {}).get("synthetic") for r in rows),
+                   "data_note": "; ".join(f"{s} {n}" for s, n in notes.items())
+                   or "No Lab runs yet. Runs read the local daily store first."}
+        syms = sorted({*symbols, *(r["symbol"] for r in rows)})
+        inputs = {f"{s} trials": (t.n_trials, t.source)
+                  for s, t in ((s, trials.trials(s)) for s in syms)}
+        inputs |= {"costs": f"{CFG.commission * 1e4:g} bps commission + "
+                            f"{CFG.slippage * 1e4:g} bps slippage a side",
+                   "positions": "long/flat, next-bar fills",
+                   "timing permutations": max((r.get("n_permutations") or 0 for r in rows), default=1000),
+                   "best-of-N permutations": 500}
+        return _clean({**body, **tag, "prov": prov(
+            "passes = timing p < 0.05 and DSR > 0.95 at today's trial count",
+            inputs,
+            "Lab runs: built before the split, scored after it",
+            method="block permutation of the position series against the real bar returns, "
+                   "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
+                   "configuration run on the symbol in this app; both must pass",
+            caveat="the starter models were written after a real-data run, so the test "
+                   "period is not unseen. The timing test cannot see how many models were "
+                   "tried; the DSR and best-of-N do.",
+        )})
+
+    def _lab_call(fn, *a, **k):
+        from shunkan.lab.lab import NoHypothesis, UnknownModel
+
+        try:
+            return fn(*a, **k)
+        except NoHypothesis as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except UnknownModel as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, DataError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/lab/models")
+    def lab_models():
+        return _lab_out([], models=_lab_call(_lab().models))
+
+    @app.put("/api/lab/models/{name}")
+    def lab_save(name: str, req: LabModelRequest):
+        return _lab_out([], model=_lab_call(_lab().save, name, req.code))
+
+    @app.post("/api/lab/run")
+    def lab_run(req: LabRunRequest):
+        runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split)
+        board = _lab().board()
+        return _lab_out(board["rows"], req.symbols, runs=runs, board=board)
+
+    @app.post("/api/lab/run_all")
+    def lab_run_all():
+        lab = _lab()
+        ran, skipped = [], []
+        for m in _lab_call(lab.models):
+            try:
+                _lab_call(lab.run, m["name"])
+                ran.append(m["name"])
+            except HTTPException as exc:
+                skipped.append({"model": m["name"], "error": exc.detail})
+        board = lab.board()
+        return _lab_out(board["rows"], ran=ran, skipped=skipped, board=board)
+
+    @app.get("/api/lab/board")
+    def lab_board():
+        board = _lab().board()
+        return _lab_out(board["rows"], board=board)
 
     # -- quant lab 3d ------------------------------------------------------------
 
