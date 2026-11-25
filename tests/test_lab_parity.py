@@ -1,0 +1,86 @@
+"""Daily India and US equities score exactly as before periods_per_year was
+threaded through the Lab: every field the pre-change Lab returned is equal.
+
+The golden file was written by the pre-change code on these fixed bars
+(SHUNKAN_WRITE_GOLDEN=1 rewrites it; only do that on purpose)."""
+
+import json
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from shunkan.backtest.trials import TrialLedger
+from shunkan.lab import Lab
+from shunkan.store import HistoryArchive
+
+GOLDEN = Path(__file__).parent / "fixtures" / "lab_parity_252.json"
+DROP = {"id", "ts", "seconds"}
+
+
+def _bars(seed: int, n: int = 3200) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range(end=pd.Timestamp("2026-11-20"), periods=n)
+    close = 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.011, n)))
+    return pd.DataFrame({"open": close * (1 + rng.normal(0, 0.002, n)), "high": close * 1.01,
+                         "low": close * 0.99, "close": close, "volume": 1000.0}, index=idx)
+
+
+FRAMES = {"^NSEI": 11, "^NSEBANK": 12, "^GSPC": 13, "^IXIC": 14}
+
+
+class Fixed:
+    history_source = "parity-feed"
+
+    def history(self, symbol, period="1y", interval="1d"):
+        from shunkan.markets import normalize_symbol
+
+        return _bars(FRAMES[normalize_symbol(symbol)])
+
+
+def _strip(x):
+    if isinstance(x, dict):
+        return {k: _strip(v) for k, v in x.items() if k not in DROP}
+    if isinstance(x, list):
+        return [_strip(v) for v in x]
+    return x
+
+
+def _outputs(tmp_path) -> dict:
+    lab = Lab(tmp_path / "lab", Fixed(), TrialLedger(tmp_path / "trials.json"),
+              HistoryArchive(tmp_path / "store"))
+    lab._now = lambda: pd.Timestamp("2026-11-25T10:00:00Z")
+    out = {"run_india": lab.run("05_golden_cross", ("NIFTY", "BANKNIFTY")),
+           "run_us": lab.run("05_golden_cross", ("^GSPC",)),
+           "robust_india": lab.robustness("01_trend_calm", "NIFTY")}
+    us = lab.robustness("01_trend_calm", "^GSPC")
+    out["robust_us"] = {k: v for k, v in us.items() if k not in ("cross", "cross_note", "funnel",
+                                                                   "survived", "verdict",
+                                                                   "trials_added")}
+    board = lab.board()
+    out["board"] = {**board, "rows": {f"{r['model']}|{r['symbol']}": r for r in board["rows"]}}
+    return json.loads(json.dumps(_strip(out)))
+
+
+def _same(old, new, path="$"):
+    if isinstance(old, dict):
+        assert isinstance(new, dict), path
+        for k, v in old.items():
+            assert k in new, f"{path}.{k} missing"
+            _same(v, new[k], f"{path}.{k}")
+    elif isinstance(old, list):
+        assert isinstance(new, list) and len(old) == len(new), path
+        for i, (a, b) in enumerate(zip(old, new)):
+            _same(a, b, f"{path}[{i}]")
+    else:
+        assert old == new, f"{path}: {old!r} != {new!r}"
+
+
+def test_india_and_us_daily_results_are_unchanged(tmp_path):
+    got = _outputs(tmp_path)
+    if os.environ.get("SHUNKAN_WRITE_GOLDEN") == "1":
+        GOLDEN.write_text(json.dumps(got, sort_keys=True))
+        pytest.skip("golden written")
+    _same(json.loads(GOLDEN.read_text()), got)
