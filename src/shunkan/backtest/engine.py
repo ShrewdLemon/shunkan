@@ -28,11 +28,12 @@ from shunkan.backtest.result import BacktestResult, Trade
 
 @dataclass
 class BacktestConfig:
-    initial_cash: float = 1_000_000.0  # ₹10 lakh
+    initial_cash: float = 1_000_000.0  # in the instrument's own currency
     commission: float = 0.0005  # 5 bps per side
     slippage: float = 0.0005  # 5 bps per side
     allow_short: bool = True
     fill_lag: int = 1  # bars from the signal close to the fill close
+    periods_per_year: int = 252  # bars a year, for every annualised number: crypto 365, FX 260
 
 
 def run_backtest(
@@ -88,6 +89,7 @@ def run_backtest(
         trades=trades,
         initial_cash=cfg.initial_cash,
         elapsed_ms=elapsed_ms,
+        periods_per_year=cfg.periods_per_year,
     )
 
 

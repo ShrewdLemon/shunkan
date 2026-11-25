@@ -3,10 +3,12 @@
 The deflated Sharpe is only honest when it counts every look at the data, not
 just the one the user chose to validate. The ledger keeps one entry per
 distinct configuration per instrument, across sessions; re-running the same
-configuration does not add a trial. ^NSEI, NIFTY50 and NIFTY are one bucket:
-new entries go under the canonical name and entries an older version kept
-under another spelling are still counted. A file that cannot be read is moved aside
-and counting restarts, and every later count says so until acknowledged.
+configuration does not add a trial. Every spelling of one instrument is one
+bucket (^NSEI, NIFTY50 and NIFTY; RELIANCE and RELIANCE.NS): new entries go
+under the instrument id (NSE:NIFTY) and entries an older version kept under
+any spelling are still counted, an old bare key for each instrument it could
+have meant. A file that cannot be read is moved aside and counting restarts,
+and every later count says so until acknowledged.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from shunkan._lock import exclusive
 from shunkan.backtest.validate import SearchTrials
-from shunkan.markets import canonical_symbol
+from shunkan.markets import instrument_ids, label, resolve
 
 
 def _norm(v):
@@ -47,6 +49,20 @@ def _sharpe(v) -> float | None:
 
 class TrialLedgerError(RuntimeError):
     pass
+
+
+def _id(symbol: str) -> str:
+    try:
+        return resolve(symbol).id
+    except ValueError:
+        return str(symbol).strip().upper()
+
+
+def _label(iid: str) -> str:
+    try:
+        return label(iid)
+    except ValueError:
+        return iid
 
 
 class TrialLedger:
@@ -142,7 +158,7 @@ class TrialLedger:
     def _bucket(self, sym: str) -> dict[str, float | None]:
         out: dict[str, float | None] = {}
         for key, runs in self._runs.items():
-            if canonical_symbol(key) == sym:
+            if key == sym or sym in instrument_ids(key):
                 for fp, v in runs.items():
                     if out.get(fp) is None:
                         out[fp] = v
@@ -154,7 +170,7 @@ class TrialLedger:
     def record_many(self, symbol: str, items) -> int:
         """Many configurations under one lock and one write: a parameter map
         is a hundred trials, not a hundred rewrites of the file."""
-        sym = canonical_symbol(symbol)
+        sym = _id(symbol)
         with self._locked():
             seen, changed = self._bucket(sym), False
             for config, sharpe in items:
@@ -168,10 +184,10 @@ class TrialLedger:
 
     def count(self, symbol: str) -> int:
         with self._locked():
-            return len(self._bucket(canonical_symbol(symbol)))
+            return len(self._bucket(_id(symbol)))
 
     def trials(self, symbol: str) -> SearchTrials:
-        sym = canonical_symbol(symbol)
+        sym = _id(symbol)
         with self._locked():
             runs = self._bucket(sym)
             note = self._note()
@@ -183,7 +199,7 @@ class TrialLedger:
             sd = math.sqrt(sum((s - mu) ** 2 for s in sharpes) / (len(sharpes) - 1))
             std = max(1.0, sd)
         noun = "configuration" if n == 1 else "configurations"
-        source = f"{n} {noun} run on {sym} in this app"
+        source = f"{n} {noun} run on {_label(sym)} in this app"
         if note:
             source += f"; {note}; `shunkan ack-ledger` clears this note"
         return SearchTrials(n_trials=n, sharpe_std=std, source=source)

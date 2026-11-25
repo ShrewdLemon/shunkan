@@ -1,16 +1,21 @@
-"""Market metadata: Indian symbol normalization and IST trading sessions.
+"""Market metadata: instruments across markets, symbol normalization and
+IST trading sessions.
 
-Shunkan is India-first: bare symbols ("RELIANCE") map to NSE listings
-("RELIANCE.NS" for Yahoo), and index names ("NIFTY", "BANKNIFTY") map to
-their data-source tickers. Symbols with explicit suffixes/prefixes
-(AAPL has none but is whitelisted via fallback, ^GSPC, BTC-USD, RELIANCE.NS)
-pass through untouched.
+One instrument has one id (`NSE:RELIANCE`, `US:AAPL`, `CRYPTO:BTC-USD`):
+the key the trial ledger counts under, the store reads under and the Lab's
+board groups by, whichever spelling was typed. A bare symbol belongs to the
+home market (APP_DIR/settings.json, India unless changed); a qualified one
+(`US:INFY`) or one with a market's own marker (`^GSPC`, `GC=F`, `.NS`)
+belongs where it says. Before markets existed a bare symbol was read
+India-first, so old bare keys and files are read as Indian.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import date, datetime, time
+from functools import lru_cache
 from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -82,7 +87,16 @@ NSE_HYPHENATED = {"BAJAJ-AUTO", "NAM-INDIA", "MCDOWELL-N", "GMRP&UI"}
 
 
 def normalize_symbol(symbol: str) -> str:
-    """Map a user-typed symbol to its Yahoo Finance ticker (India-first)."""
+    """Map a typed symbol to its Yahoo Finance ticker, bare names by the home
+    market. A string no market reads falls back to the India-first rule."""
+    try:
+        yahoo = resolve(symbol).yahoo
+    except ValueError:
+        yahoo = None
+    return yahoo or _india_first(symbol)
+
+
+def _india_first(symbol: str) -> str:
     sym = symbol.strip().upper()
     if sym in INDEX_ALIASES:
         return INDEX_ALIASES[sym]
@@ -100,6 +114,319 @@ def denormalize_symbol(ticker: str) -> str:
         if t == ticker:
             return name
     return ticker.removesuffix(".NS")
+
+
+# ---------------------------------------------------------------------------
+# Instruments: one id per instrument, any market
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Market:
+    code: str
+    name: str
+    currency: str | None
+    periods_per_year: int  # bars a year: exchanges trade ~252 days, crypto 365, FX ~260
+    suffix: str | None  # Yahoo suffix of a listing; None when the market has no listing form
+    flagship: str  # the id the Lab suggests first when this is home
+
+
+MARKETS: dict[str, Market] = {m.code: m for m in (
+    Market("NSE", "India, NSE", "INR", 252, ".NS", "NSE:NIFTY"),
+    Market("BSE", "India, BSE", "INR", 252, ".BO", "BSE:SENSEX"),
+    Market("NFO", "India, NSE futures and options", "INR", 252, None, "NFO:NIFTY"),
+    Market("BFO", "India, BSE futures and options", "INR", 252, None, "BFO:SENSEX"),
+    Market("US", "United States", "USD", 252, "", "US:^GSPC"),
+    Market("CRYPTO", "Crypto", "USD", 365, None, "CRYPTO:BTC-USD"),
+    Market("FX", "Currencies", None, 260, None, "FX:EURUSD"),
+    Market("FUT", "Futures", "USD", 252, None, "FUT:GC"),
+    Market("LSE", "London", "GBp", 252, ".L", "LSE:^FTSE"),
+    Market("XETRA", "Frankfurt", "EUR", 252, ".DE", "XETRA:^GDAXI"),
+    Market("JPX", "Tokyo", "JPY", 252, ".T", "JPX:^N225"),
+    Market("HKEX", "Hong Kong", "HKD", 252, ".HK", "HKEX:^HSI"),
+    Market("TSX", "Toronto", "CAD", 252, ".TO", "TSX:^GSPTSE"),
+    Market("ASX", "Sydney", "AUD", 252, ".AX", "ASX:^AXJO"),
+    Market("SGX", "Singapore", "SGD", 252, ".SI", "SGX:^STI"),
+    Market("GLOBAL", "Other Yahoo tickers", None, 252, None, "US:^GSPC"),
+)}
+HOME_MARKETS = tuple(k for k in MARKETS if k not in ("NFO", "BFO", "GLOBAL"))
+DEFAULT_HOME = "NSE"
+CRYPTO_QUOTES = {"USD", "USDT", "USDC", "EUR", "GBP", "INR", "JPY", "AUD", "CAD", "BTC", "ETH"}
+
+# id, Yahoo ticker, names that mean it from any home market, kind, peer, tradable
+_KNOWN = (
+    ("NSE:NIFTY", "^NSEI", ("NIFTY", "NIFTY50", "NIFTY 50"), "index", "NSE:BANKNIFTY", "NFO:NIFTY"),
+    ("NSE:BANKNIFTY", "^NSEBANK", ("BANKNIFTY", "NIFTY BANK", "BANK NIFTY"), "index", "NSE:NIFTY",
+     "NFO:BANKNIFTY"),
+    ("NSE:FINNIFTY", "NIFTY_FIN_SERVICE.NS", ("FINNIFTY",), "index", "NSE:NIFTY", "NFO:FINNIFTY"),
+    ("NSE:MIDCPNIFTY", "NIFTY_MIDCAP_100.NS", ("MIDCPNIFTY",), "index", "NSE:NIFTY",
+     "NFO:MIDCPNIFTY"),
+    ("NSE:INDIAVIX", "^INDIAVIX", ("INDIAVIX", "INDIA VIX", "VIX"), "index", "NSE:NIFTY", None),
+    ("BSE:SENSEX", "^BSESN", ("SENSEX",), "index", "NSE:NIFTY", "BFO:SENSEX"),
+    ("FX:USDINR", "INR=X", ("USDINR", "USD/INR", "USDINR=X"), "fx", "FX:EURUSD", "FX:USDINR"),
+    ("US:^GSPC", "^GSPC", (), "index", "US:^IXIC", "US:SPY"),
+    ("US:^IXIC", "^IXIC", (), "index", "US:^GSPC", "US:QQQ"),
+    ("US:^NDX", "^NDX", (), "index", "US:^GSPC", "US:QQQ"),
+    ("US:^DJI", "^DJI", (), "index", "US:^GSPC", "US:DIA"),
+    ("US:^RUT", "^RUT", (), "index", "US:^GSPC", "US:IWM"),
+    ("US:^VIX", "^VIX", (), "index", "US:^GSPC", None),
+    ("US:^TNX", "^TNX", (), "rate", "US:^GSPC", None),
+    ("LSE:^FTSE", "^FTSE", (), "index", "XETRA:^GDAXI", None),
+    ("XETRA:^GDAXI", "^GDAXI", (), "index", "LSE:^FTSE", None),
+    ("JPX:^N225", "^N225", (), "index", "HKEX:^HSI", None),
+    ("HKEX:^HSI", "^HSI", (), "index", "JPX:^N225", None),
+    ("TSX:^GSPTSE", "^GSPTSE", (), "index", "US:^GSPC", None),
+    ("ASX:^AXJO", "^AXJO", (), "index", "JPX:^N225", None),
+    ("SGX:^STI", "^STI", (), "index", "HKEX:^HSI", None),
+)
+_BY_ID = {k[0]: k for k in _KNOWN}
+_NAMES: dict[str, str] = {}
+for _k in _KNOWN:
+    for _n in (_k[1], *_k[2]):
+        _NAMES.setdefault(_n, _k[0])
+# A bare name that means a different instrument at home than India-first.
+_HOME_NAMES = {"US": {"VIX": "US:^VIX"}}
+_PEERS = {"CRYPTO:BTC-USD": "CRYPTO:ETH-USD", "FX:EURUSD": "FX:GBPUSD",
+          "FUT:GC": "FUT:SI", "FUT:SI": "FUT:GC", "FUT:CL": "FUT:BZ", "FUT:BZ": "FUT:CL",
+          "FUT:ES": "FUT:NQ", "FUT:NQ": "FUT:ES", "NFO:NIFTY": "NFO:BANKNIFTY"}
+_MARKET_PEER = {"NSE": "NSE:NIFTY", "BSE": "BSE:SENSEX", "NFO": "NFO:NIFTY", "BFO": "BFO:SENSEX",
+                "US": "US:^GSPC", "CRYPTO": "CRYPTO:BTC-USD", "FX": "FX:EURUSD", "FUT": "FUT:GC",
+                "GLOBAL": "US:^GSPC"}
+
+
+@dataclass(frozen=True)
+class Instrument:
+    """One tradable or quoted thing. `aliases` are the spellings older
+    versions stored or counted it under; `peer` is the cross-check the Lab
+    suggests; `tradable` is what one would trade to hold the series (an
+    index's future or ETF, else itself, None when nothing does)."""
+    id: str
+    market: str
+    code: str
+    yahoo: str | None
+    aliases: tuple[str, ...]
+    currency: str | None
+    periods_per_year: int
+    peer: str | None
+    tradable: str | None
+    kind: str
+
+    def label(self, home: str | None = None) -> str:
+        """The shortest spelling that reads back as this instrument from `home`."""
+        home = _home(home)
+        for c in (self.code, self.yahoo):
+            if c and _parse(c, home) == self.id:
+                return c
+        return self.id
+
+    def to_dict(self, home: str | None = None) -> dict:
+        return {"id": self.id, "label": self.label(home), "market": self.market,
+                "market_name": MARKETS[self.market].name, "code": self.code, "yahoo": self.yahoo,
+                "currency": self.currency, "periods_per_year": self.periods_per_year,
+                "peer": self.peer, "peer_label": label(self.peer, home) if self.peer else None,
+                "tradable": self.tradable, "kind": self.kind, "aliases": list(self.aliases)}
+
+
+def _settings_path():
+    from shunkan import config
+
+    return config.APP_DIR / "settings.json"
+
+
+_SETTINGS_SEEN: dict = {}
+
+
+def _settings() -> dict:
+    """APP_DIR/settings.json, re-read only when it changes: normalize_symbol
+    asks for the home market on every quote."""
+    p = _settings_path()
+    try:
+        st = p.stat()
+        stamp = (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _SETTINGS_SEEN.get("stamp") != stamp:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        _SETTINGS_SEEN.update(stamp=stamp, data=data if isinstance(data, dict) else {})
+    return dict(_SETTINGS_SEEN["data"])
+
+
+def home_market() -> str:
+    """The market a bare symbol belongs to. India unless the setting says otherwise."""
+    code = str(_settings().get("home_market", DEFAULT_HOME)).upper()
+    return code if code in HOME_MARKETS else DEFAULT_HOME
+
+
+def set_home_market(code: str) -> str:
+    code = str(code).strip().upper()
+    if code not in HOME_MARKETS:
+        raise ValueError(f"home market {code!r}: one of {', '.join(HOME_MARKETS)}")
+    p = _settings_path()
+    p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**_settings(), "home_market": code}), encoding="utf-8")
+    tmp.replace(p)
+    return code
+
+
+def _home(home: str | None) -> str:
+    return home_market() if home is None else str(home).upper()
+
+
+def _fx(code: str) -> str:
+    code = code.removesuffix("=X").replace("/", "")
+    return "USD" + code if len(code) == 3 else code
+
+
+def _qualify(market: str, code: str) -> str:
+    code = code.strip()
+    if not code:
+        raise ValueError(f"{market}: no symbol after the colon")
+    if f"{market}:{code}" in _BY_ID:
+        return f"{market}:{code}"
+    known = _NAMES.get(code)
+    if known and known.split(":", 1)[0] == market:
+        return known
+    sfx = MARKETS[market].suffix
+    if sfx:
+        code = code.removesuffix(sfx)
+    elif market == "CRYPTO" and "-" not in code:
+        code += "-USD"
+    elif market == "FX":
+        code = _fx(code)
+    elif market == "FUT":
+        code = code.removesuffix("=F")
+    return f"{market}:{code}"
+
+
+def _parse(symbol: str, home: str) -> str:
+    """The id a spelling names from `home`, without building the instrument."""
+    s = " ".join(str(symbol).strip().upper().split())
+    if not s or s == ":":
+        raise ValueError("empty symbol")
+    if ":" in s:
+        market, code = s.split(":", 1)
+        if market not in MARKETS:
+            raise ValueError(f"unknown market {market!r}: one of {', '.join(MARKETS)}")
+        return _qualify(market, code)
+    if s in _HOME_NAMES.get(home, {}):
+        return _HOME_NAMES[home][s]
+    if s in _NAMES:
+        return _NAMES[s]
+    for m in MARKETS.values():
+        if m.suffix and s.endswith(m.suffix) and len(s) > len(m.suffix):
+            return _qualify(m.code, s)
+    if s.endswith("=X"):
+        return _qualify("FX", s)
+    if s.endswith("=F"):
+        return _qualify("FUT", s)
+    if s.startswith("^"):
+        return f"GLOBAL:{s}"
+    if s in NSE_HYPHENATED:
+        return f"NSE:{s}"
+    if "-" in s:
+        return f"CRYPTO:{s}" if s.rsplit("-", 1)[1] in CRYPTO_QUOTES else f"US:{s}"
+    if "." in s:
+        return f"GLOBAL:{s}"
+    return _qualify(home if home in HOME_MARKETS else DEFAULT_HOME, s)
+
+
+@lru_cache(maxsize=4096)
+def _build(iid: str) -> Instrument:
+    market, code = iid.split(":", 1)
+    m = MARKETS[market]
+    if iid in _BY_ID:
+        _, yahoo, names, kind, peer, tradable = _BY_ID[iid]
+    else:
+        names, tradable = (), iid
+        if market in ("NFO", "BFO"):
+            yahoo, kind = None, "future"
+        elif market == "CRYPTO":
+            yahoo, kind = code, "crypto"
+        elif market == "FX":
+            yahoo, kind = (code[3:] if code.startswith("USD") else code) + "=X", "fx"
+        elif market == "FUT":
+            yahoo, kind = code + "=F", "future"
+        elif market == "GLOBAL":
+            yahoo, kind = code, "index" if code.startswith("^") else "listing"
+            tradable = None if code.startswith("^") else iid
+        else:
+            yahoo, kind = code + (m.suffix or ""), "equity"
+        peer = _PEERS.get(iid) or _MARKET_PEER.get(market) or m.flagship
+        if peer == iid:
+            peer = _BY_ID[peer][4] if peer in _BY_ID else None
+    currency = m.currency
+    if market == "CRYPTO":
+        currency = code.rsplit("-", 1)[1] if "-" in code else "USD"
+    elif market == "FX":
+        currency = code[3:] or None
+    elif kind == "rate":
+        currency = None
+    cands = (code, yahoo, *names, *((f"USD{code[3:]}=X",) if market == "FX" else ()))
+    aliases = tuple(dict.fromkeys(c for c in cands if c and c != iid and _legacy(c) == iid))
+    return Instrument(iid, market, code, yahoo, aliases, currency, m.periods_per_year, peer,
+                      tradable, kind)
+
+
+def _legacy(spelling: str) -> str | None:
+    try:
+        return _parse(spelling, DEFAULT_HOME)
+    except ValueError:
+        return None
+
+
+def resolve(symbol: str, home: str | None = None) -> Instrument:
+    """The instrument a typed symbol names: qualified (`US:INFY`), marked
+    (`^GSPC`, `GC=F`, `RELIANCE.NS`), a known name (`NIFTY`), or bare, which
+    belongs to the home market."""
+    return _build(_parse(symbol, _home(home)))
+
+
+def label(iid: str, home: str | None = None) -> str:
+    return resolve(iid).label(home)
+
+
+@lru_cache(maxsize=4096)
+def instrument_ids(key: str) -> frozenset[str]:
+    """Every instrument a stored key may stand for. A qualified key is one
+    instrument. An old bare key was written India-first, with a raw-ticker
+    fallback when the Indian listing had no data, so it counts for both
+    readings: a count is never dropped, and a count kept twice only makes a
+    deflated Sharpe stricter."""
+    try:
+        return frozenset({_parse(key, DEFAULT_HOME), _parse(key, "US")})
+    except ValueError:
+        return frozenset({str(key).strip().upper()})
+
+
+def instrument_id(key: str) -> str:
+    """The one id a stored or typed key is filed under: qualified as written,
+    bare India-first as older versions wrote it."""
+    try:
+        return _parse(key, DEFAULT_HOME)
+    except ValueError:
+        return str(key).strip().upper()
+
+
+def legacy_name(iid: str) -> str:
+    """The name older versions filed this instrument under, so a configuration
+    written into a trial fingerprint before markets existed is still the same
+    configuration: NSE:NIFTY was NIFTY, US:^GSPC was ^GSPC, US:AAPL was AAPL."""
+    inst = resolve(iid)
+    name = inst.label(DEFAULT_HOME)
+    if ":" in name and inst.id in instrument_ids(inst.code):
+        name = inst.code
+    return canonical_symbol(name)
+
+
+def default_symbols(home: str | None = None) -> list[str]:
+    """The home market's flagship and its peer: what the Lab runs when nobody says."""
+    home = _home(home)
+    first = resolve(MARKETS[home].flagship)
+    return [first.label(home), label(first.peer, home)] if first.peer else [first.label(home)]
 
 
 @dataclass

@@ -1,7 +1,10 @@
-"""The Lab: written-down models run on the indices, scored so they can fail.
+"""The Lab: written-down models run on any instrument, scored so they can fail.
 
 Every run is long/flat at the app's default costs, built before the split and
-tested after it, counted in the trial ledger, and kept. The board ranks by the
+tested after it, counted in the trial ledger under the instrument's one id
+(RELIANCE and RELIANCE.NS are one count, one history, one board row), and
+kept. Sharpe and every other annualised number use the instrument's market's
+bars a year: 252 on an exchange, 365 for crypto, 260 for currencies. The board ranks by the
 deflated Sharpe recomputed against today's trial count, not the count when the
 run happened: the first model tried must not keep the pass it got for being
 first.
@@ -27,6 +30,7 @@ import re
 import shutil
 import time
 import uuid
+from dataclasses import replace
 from datetime import date
 from importlib import resources
 from pathlib import Path
@@ -42,17 +46,20 @@ from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
 from shunkan.data.provider import SyntheticProvider
-from shunkan.markets import canonical_symbol
+from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
+                             legacy_name, resolve)
 from shunkan.script import run_script
 from shunkan.script import settings as declared_settings
 from shunkan.script.engine import MAX_SOURCE_CHARS, ScriptError
 from shunkan.store import HistoryArchive
 
 CFG = BacktestConfig(allow_short=False)
-INDEX = {"NIFTY": "^NSEI", "BANKNIFTY": "^NSEBANK"}
 NAME = re.compile(r"[a-z0-9_]{1,40}")
 RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
-SYMBOL = re.compile(r"[A-Z0-9^&._-]{1,30}")
+SYMBOL = re.compile(r"[A-Z0-9^&._=:-]{1,30}")
+DEFAULT_SPLIT = "2020-01-01"
+OFFER_AT = 0.6
+MIN_TEST = 80
 STALE_DAYS = 5
 COLS = ["open", "high", "low", "close", "volume"]
 LABELS = {"green": "likely fine", "amber": "possibly overfit", "red": "probably overfit"}
@@ -77,6 +84,30 @@ class NoHypothesis(ValueError):
 
 class UnknownRun(ValueError):
     pass
+
+
+class ShortBuild(ValueError):
+    """Too little history before the split to search on. `offer` is a split
+    that leaves enough on both sides, or None; using it is a new trial."""
+
+    def __init__(self, msg: str, offer: str | None):
+        super().__init__(msg)
+        self.offer = offer
+
+
+def _iid(key: str) -> str:
+    return instrument_id(key)
+
+
+def _show(r: dict) -> dict:
+    """A stored record as the API shows it: `symbol` is the spelling that
+    reads back as the instrument from the home market, `instrument` its id."""
+    iid = _iid(r["symbol"])
+    return {**r, "symbol": label(iid), "instrument": iid}
+
+
+def _cfg(inst: Instrument) -> BacktestConfig:
+    return replace(CFG, periods_per_year=inst.periods_per_year)
 
 
 def clean(x):
@@ -182,36 +213,43 @@ class Lab:
         tmp.replace(p)
         return self._model(name, code)
 
+    def instrument(self, symbol: str) -> Instrument:
+        sym = str(symbol).strip().upper()
+        if not SYMBOL.fullmatch(sym):
+            raise ValueError(f"symbol {symbol!r} is not a ticker")
+        return resolve(sym)
+
     def history(self, symbol: str) -> tuple[pd.DataFrame, str]:
         """Store first. The provider only fills a gap or a store gone stale, and
         what it fetches is kept; synthetic bars are used but never kept."""
-        sym = str(symbol).upper()
-        if not SYMBOL.fullmatch(sym):
-            raise ValueError(f"symbol {symbol!r} is not a ticker")
-        key = INDEX.get(canonical_symbol(sym), sym)
-        stored = self._frame(self.archive.read(key))
+        inst = self.instrument(symbol)
+        if inst.yahoo is None:
+            raise ValueError(f"{inst.id} has no daily history source yet")
+        stored = self._frame(self.archive.read(inst.id))
         age = (date.today() - stored.index[-1].date()).days if stored is not None else None
         if stored is not None and age <= STALE_DAYS:
             return stored, self._note("store", stored)
         synthetic = isinstance(self.provider, SyntheticProvider)
         if stored is not None and synthetic:
             return stored, self._note("store", stored, f"stale by {age} days; offline, not refreshed")
+        hint = "" if ":" in str(symbol) else (f"; a bare symbol is read on the home market as "
+                                              f"{inst.id}, name another market as US:{inst.code}")
         try:
-            df = self.provider.history(key, period="max", interval="1d")
+            df = self.provider.history(inst.id, period="max", interval="1d")
         except Exception as exc:
             if stored is None:
-                raise ValueError(f"no history for {sym}: {exc}") from exc
+                raise ValueError(f"no history for {inst.id} ({inst.yahoo}): {exc}{hint}") from exc
             return stored, self._note("store", stored, f"stale by {age} days; refresh failed: {exc}")
         if df is None or df.empty:
             if stored is None:
-                raise ValueError(f"no history for {sym}")
+                raise ValueError(f"no history for {inst.id} ({inst.yahoo}){hint}")
             return stored, self._note("store", stored, f"stale by {age} days; refresh returned nothing")
         if synthetic:
             df = df.rename(columns=str.lower)[COLS].astype(float)
             return df, self._note("synthetic (offline)", df, "not real prices")
         src = getattr(self.provider, "history_source", None) or "unknown"
-        self.archive.upsert(key, df, src)
-        fresh = self._frame(self.archive.read(key))
+        self.archive.upsert(inst.id, df, src)
+        fresh = self._frame(self.archive.read(inst.id))
         return fresh, self._note(f"fetched from {src} into store", fresh)
 
     @staticmethod
@@ -248,40 +286,63 @@ class Lab:
         if sig is None:
             raise ValueError(f"{name} never calls long_when, short_when or exit_when")
         test = px[px.index >= cut]
-        if len(test) < 80:
-            raise ValueError(f"{symbol}: only {len(test)} days after {cut.date()}; "
-                             "the timing test needs 80")
-        return canonical_symbol(symbol), px, note, sig, test
+        inst = self.instrument(symbol)
+        if len(test) < MIN_TEST:
+            raise ValueError(f"{inst.label()}: only {len(test)} days after {cut.date()}; "
+                             f"the timing test needs {MIN_TEST}")
+        return inst, px, note, sig, test
 
-    def run(self, name: str, symbols=("NIFTY", "BANKNIFTY"), split: str = "2020-01-01") -> list[dict]:
+    @staticmethod
+    def split_offer(px: pd.DataFrame) -> str | None:
+        """The date 60% into the history, when that leaves a full build and a
+        test the timing test can read; None when the history is too short."""
+        k = int(len(px) * OFFER_AT)
+        if k < MIN_BUILD or len(px) - k < MIN_TEST:
+            return None
+        return str(px.index[k].date())
+
+    def split_info(self, symbol: str, split: str = DEFAULT_SPLIT) -> dict:
+        px, note = self.history(symbol)
+        inst, cut = self.instrument(symbol), pd.Timestamp(split)
+        build = int((px.index < cut).sum())
+        return clean({"symbol": inst.label(), "instrument": inst.id, "split": str(cut.date()),
+                      "build_days": build, "test_days": len(px) - build, "min_build": MIN_BUILD,
+                      "offer": self.split_offer(px) if build < MIN_BUILD else None,
+                      "data": note})
+
+    def run(self, name: str, symbols=None, split: str = DEFAULT_SPLIT) -> list[dict]:
+        """`symbols` defaults to the home market's flagship and its peer."""
         code = self._code(name)
         cut = pd.Timestamp(split)
+        symbols = default_symbols() if symbols is None else symbols
         prepared = [self._prepare(name, code, symbol, cut) for symbol in symbols]
-        return [self._run_one(name, code, sym, px, note, sig, test, cut)
-                for sym, px, note, sig, test in prepared]
+        return [self._run_one(name, code, inst, px, note, sig, test, cut)
+                for inst, px, note, sig, test in prepared]
 
-    def _run_one(self, name, code, symbol, px, note, sig, test, cut) -> dict:
+    def _run_one(self, name, code, inst, px, note, sig, test, cut) -> dict:
+        cfg, sym, ppy = _cfg(inst), inst.id, inst.periods_per_year
         build = px[px.index < cut]
         sig_t = sig.loc[test.index]
-        bt_b = run_backtest(build, sig.loc[build.index], CFG).metrics() if len(build) > 1 else None
-        bt = run_backtest(test, sig_t, CFG)
-        hold = run_backtest(test, pd.Series(1.0, index=test.index), CFG)
+        bt_b = run_backtest(build, sig.loc[build.index], cfg).metrics() if len(build) > 1 else None
+        bt = run_backtest(test, sig_t, cfg)
+        hold = run_backtest(test, pd.Series(1.0, index=test.index), cfg)
         m, hm = bt.metrics(), hold.metrics()
         bar = test["close"].pct_change().fillna(0.0)
 
         split = str(cut.date())
         sha = _sha(code)
-        self.ledger.record(symbol, {"kind": "lab", "model": name, "code": sha,
-                                    "split": split, "symbol": symbol}, m["sharpe"])
-        trials, tinfo = self._count(symbol, self._runs(), {(sha, split)})
+        self.ledger.record(sym, {"kind": "lab", "model": name, "code": sha,
+                                 "split": split, "symbol": legacy_name(sym)}, m["sharpe"])
+        trials, tinfo = self._count(sym, self._runs(), {(sha, split)})
         v = validate(bt, search=trials, bar_returns=bar)
 
-        full = run_backtest(px, sig, CFG)
-        full_hold = run_backtest(px, pd.Series(1.0, index=px.index), CFG)
+        full = run_backtest(px, sig, cfg)
+        full_hold = run_backtest(px, pd.Series(1.0, index=px.index), cfg)
         ts = self._now()
         rid = f"{ts:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
         record = {
-            "id": rid, "ts": ts.isoformat(timespec="seconds"), "model": name, "symbol": symbol,
+            "id": rid, "ts": ts.isoformat(timespec="seconds"), "model": name, "symbol": sym,
+            "market": inst.market, "currency": inst.currency, "periods_per_year": ppy,
             "code_sha256": sha, "hypothesis": sb.hypothesis(code), "params": sb.param_count(code),
             "lint": sb.lint(code), "split": split,
             "data": {"note": note, "synthetic": isinstance(self.provider, SyntheticProvider)
@@ -289,13 +350,13 @@ class Lab:
                      "last": str(px.index[-1].date()), "days": len(px)},
             "test_sharpe": m["sharpe"], "build_sharpe": _sharpe(bt_b), "hold_sharpe": hm["sharpe"],
             "build": bt_b, "test": m, "hold": hm,
-            "sharpe_ci": list(sb.sharpe_ci(bt.returns)),
+            "sharpe_ci": list(sb.sharpe_ci(bt.returns, ppy)),
             "time_under_water": sb.time_under_water(bt.equity),
             "top_trades": sb.top_trades_share(bt.trades),
             "per_year": sb.per_year(bt.returns, hold.returns),
-            "turnover": sb.turnover(bt.positions), "exposure": m["exposure"],
-            "cost_stress": sb.cost_stress(test, sig_t, base=CFG),
-            "breakeven_bps": sb.breakeven_bps(test, sig_t, base=CFG),
+            "turnover": sb.turnover(bt.positions, ppy), "exposure": m["exposure"],
+            "cost_stress": sb.cost_stress(test, sig_t, base=cfg),
+            "breakeven_bps": sb.breakeven_bps(test, sig_t, base=cfg),
             "trials": tinfo,
             "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
             "p_timing": v.permutation.p_value, "timing_significant": v.permutation.significant,
@@ -307,7 +368,8 @@ class Lab:
         frame = pd.DataFrame({"ret": bt.returns, "pos": bt.positions, "bar": bar})
         curves = {"equity": _weekly(full.equity), "hold_equity": _weekly(full_hold.equity)}
         self._store(record, frame, curves)
-        return clean({**record, **curves})
+        offer = self.split_offer(px) if len(build) < MIN_BUILD else None
+        return clean({**_show(record), **curves, "split_offer": offer})
 
     def _store(self, record: dict, frame: pd.DataFrame, curves: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -342,19 +404,22 @@ class Lab:
 
     def _count(self, sym: str, runs: list[dict], extra=()) -> tuple[SearchTrials, dict]:
         """The ledger's count, floored at the distinct (code, split) pairs the
-        runs file holds for the symbol plus the search configurations its
+        runs file holds for the instrument plus the search configurations its
         robustness runs recorded: a lost or restarted ledger must never
-        deflate a run at fewer trials than the Lab itself ran."""
+        deflate a run at fewer trials than the Lab itself ran. `sym` is the
+        instrument id; rows stored under an older spelling count too."""
         t = self.ledger.trials(sym)
         seen = {(r["code_sha256"], r.get("split")) for r in runs
-                if r.get("code_sha256") and canonical_symbol(r["symbol"]) == sym} | set(extra)
+                if r.get("code_sha256") and sym in instrument_ids(r["symbol"])} | set(extra)
         for r in self._robust_lines():
-            seen |= set((r.get("trial_fps") or {}).get(sym) or [])
+            for k, fps in (r.get("trial_fps") or {}).items():
+                if sym in instrument_ids(k):
+                    seen |= set(fps or [])
         info = {"n": t.n_trials, "source": t.source, "spread_used": t.sharpe_std or 1.0,
                 "ledger_n": t.n_trials, "runs_n": len(seen), "set_by": "ledger"}
         if len(seen) <= t.n_trials:
             return t, info
-        src = (f"{len(seen)} distinct model versions and searched settings run on {sym} in "
+        src = (f"{len(seen)} distinct model versions and searched settings run on {label(sym)} in "
                f"the Lab's runs file; the ledger has fewer ({t.source})")
         info.update(n=len(seen), source=src, set_by="runs")
         return SearchTrials(n_trials=len(seen), sharpe_std=t.sharpe_std, source=src), info
@@ -381,19 +446,20 @@ class Lab:
         if r is None or not p.exists():
             raise UnknownRun(f"no run with id {rid!r}")
         keep = ("id", "model", "symbol", "split", "data")
-        return clean({**{k: r.get(k) for k in keep}, **self._curves(rid)})
+        return clean({**_show({k: r.get(k) for k in keep}), **self._curves(rid)})
 
     def board(self, curves: bool = False) -> dict:
+        """One row per model and instrument, the latest run under any spelling;
+        `symbols` is keyed by the spelling the rows show."""
         runs = self._runs()
         latest: dict[tuple[str, str], dict] = {}
         for r in runs:
-            sym = canonical_symbol(r["symbol"])
-            latest[(r["model"], sym)] = {**r, "symbol": sym}
+            latest[(r["model"], _iid(r["symbol"]))] = _show(r)
 
         rows, frames = [], {}
         trials = {s: self._count(s, runs) for s in sorted({s for _, s in latest})}
         for (model, sym), r in latest.items():
-            now, f = self._judge(r, *trials[sym])
+            now, f = self._judge(r, *trials[sym], resolve(sym).periods_per_year)
             if f is not None:
                 frames[(model, sym)] = f
             rows.append(clean({**r, **(self._curves(r["id"]) if curves else {}),
@@ -403,7 +469,8 @@ class Lab:
 
         symbols = {}
         for sym, (t, tinfo) in trials.items():
-            mine = [r for r in rows if r["symbol"] == sym]
+            inst = resolve(sym)
+            mine = [r for r in rows if r["instrument"] == sym]
             srs = [r["test_sharpe"] for r in mine if r.get("test_sharpe") is not None]
             fs = [frames[(r["model"], sym)] for r in mine if (r["model"], sym) in frames]
             n_eff, rho = sb.effective_trials([f["ret"] for f in fs]) if fs else (None, None)
@@ -411,10 +478,13 @@ class Lab:
             if fs:
                 try:
                     best = sb.best_of_n_permutation([f["pos"] for f in fs], [f["bar"] for f in fs],
-                                                    n_permutations=500, seed=0)
+                                                    n_permutations=500, seed=0,
+                                                    periods=inst.periods_per_year)
                 except ValueError as exc:
                     best_note = str(exc)
-            symbols[sym] = {
+            symbols[inst.label()] = {
+                "instrument": sym, "currency": inst.currency,
+                "periods_per_year": inst.periods_per_year,
                 "trials": {k: tinfo[k] for k in ("n", "source", "ledger_n", "runs_n", "set_by")},
                 "measured_spread": float(np.std(srs, ddof=1)) if len(srs) > 1 else None,
                 "spread_used": t.sharpe_std or 1.0,
@@ -436,7 +506,8 @@ class Lab:
         }
         return clean({"rows": rows, "symbols": symbols, "gauges": gauges})
 
-    def _judge(self, r: dict, t: SearchTrials, tinfo: dict) -> tuple[dict, pd.DataFrame | None]:
+    def _judge(self, r: dict, t: SearchTrials, tinfo: dict,
+               periods: int = 252) -> tuple[dict, pd.DataFrame | None]:
         """A saved run deflated at today's trial count, and its returns frame
         (None when there are none to deflate)."""
         now = {"dsr": None, "expected_max_sharpe": None, "passes": False, "trials": tinfo,
@@ -447,7 +518,8 @@ class Lab:
         v = Validation(
             permutation=PermutationResult(r.get("timing_sharpe") or 0.0, np.empty(0),
                                           float(p), r.get("n_permutations", 1000), 20),
-            deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials, trial_sharpe_std=t.sharpe_std),
+            deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials, trial_sharpe_std=t.sharpe_std,
+                                      periods=periods),
             trials=t)
         now.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
                    passes=v.passes, verdict=v.verdict())
@@ -457,9 +529,11 @@ class Lab:
         runs = self._runs()
         out = {}
         for s in symbols:
-            sym = canonical_symbol(s)
-            info = self._count(sym, runs)[1]
-            out[sym] = {k: info[k] for k in ("n", "source", "ledger_n", "runs_n", "set_by")}
+            inst = self.instrument(s)
+            info = self._count(inst.id, runs)[1]
+            out[inst.label()] = {"instrument": inst.id, **{k: info[k] for k in
+                                                           ("n", "source", "ledger_n", "runs_n",
+                                                            "set_by")}}
         return out
 
     @staticmethod
@@ -486,7 +560,7 @@ class Lab:
         return x, y, held, note
 
     def robustness(self, name: str, symbol: str, x: str | None = None, y: str | None = None,
-                   split: str = "2020-01-01") -> dict:
+                   split: str = DEFAULT_SPLIT, cross: str | None = None) -> dict:
         """The model judged on more than one history and one setting.
 
         All searching (the map, jitter, the walk-forward windows' in-sample
@@ -494,26 +568,38 @@ class Lab:
         shown, never searched. The search is recorded in the ledger before
         the stage-1 run on the same symbol, so that run's deflated Sharpe
         pays for it. Results go to robust/<id>.json and one lean line in
-        runs.jsonl, which the board ignores.
+        runs.jsonl, which the board ignores. The cross-check runs the same
+        model on `cross`, the user's pick, else on the instrument's peer.
         """
         t_all = time.perf_counter()
         code = self._code(name)
         cut = pd.Timestamp(split)
         declared = declared_settings(code)
         x, y, held, map_note = self._axes(declared, x, y)
-        sym, px, note, sig, test = self._prepare(name, code, symbol, cut)
+        inst, px, note, sig, test = self._prepare(name, code, symbol, cut)
+        sym, ppy, cfg = inst.id, inst.periods_per_year, _cfg(inst)
         build = px[px.index < cut]
         if len(build) < MIN_BUILD:
-            raise ValueError(f"{sym}: only {len(build)} days before {cut.date()}; the search "
-                             f"needs {MIN_BUILD} days to build on")
-        other = "BANKNIFTY" if sym == "NIFTY" else "NIFTY"
-        try:
-            cross_prep, cross_err = self._prepare(name, code, other, cut), None
-        except ValueError as exc:
-            cross_prep, cross_err = None, str(exc)
+            offer = self.split_offer(px)
+            raise ShortBuild(f"{inst.label()}: only {len(build)} days before {cut.date()}; the "
+                             f"search needs {MIN_BUILD} days to build on"
+                             + (f". Split at {offer} (60% of the history) leaves enough; a new "
+                                "split is a new trial" if offer else ""), offer)
+        other = cross if cross is not None and str(cross).strip() else inst.peer
+        cross_prep, cross_err = None, None
+        if other is None:
+            cross_err = f"{inst.label()} has no peer to cross-check against; pick a symbol"
+        else:
+            if self.instrument(other).id == sym:
+                raise ValueError(f"the cross-check must be another instrument than {inst.label()}")
+            try:
+                cross_prep = self._prepare(name, code, other, cut)
+            except ValueError as exc:
+                cross_err = str(exc)
+        other = label(self.instrument(other).id) if other else "the cross-check"
 
         sha, split_s = _sha(code), str(cut.date())
-        base = {"model": name, "code": sha, "symbol": sym}
+        base = {"model": name, "code": sha, "symbol": legacy_name(sym)}
         secs: dict[str, float] = {}
         added = {"before": self.ledger.count(sym)}
         last = added["before"]
@@ -533,7 +619,7 @@ class Lab:
 
         grid = plateaus = pbo = wf = None
         if x:
-            g = timed("grid", rb.grid, build, test, code, x, y, held)
+            g = timed("grid", rb.grid, build, test, code, x, y, held, periods=ppy)
             ts = np.ravel(g["test_sharpe"])
             record("grid", [({**base, "kind": "lab-grid", "split": split_s, "settings": t["settings"]},
                              ts[k]) for k, t in enumerate(g["trials"])])
@@ -542,9 +628,10 @@ class Lab:
             pbo = timed("pbo", rb.pbo_cscv, g["returns_build"])
             grid = {k: v for k, v in g.items() if k not in ("returns_build", "trials")}
             t0 = time.perf_counter()
-            roll = rb.walk_forward(px, code, x, y, held, WF_IS_YEARS, WF_OOS_MONTHS, split=split_s)
+            roll = rb.walk_forward(px, code, x, y, held, WF_IS_YEARS, WF_OOS_MONTHS, split=split_s,
+                                   periods=ppy)
             anch = rb.walk_forward(px, code, x, y, held, (WF_DEFAULT[0],), (WF_DEFAULT[1],),
-                                   anchored=True, split=split_s)
+                                   anchored=True, split=split_s, periods=ppy)
             secs["walk_forward"] = time.perf_counter() - t0
             ranges = {x: g["xs"], y: g["ys"]}
             record("walk_forward", [
@@ -558,7 +645,8 @@ class Lab:
 
         jit = None
         if declared:
-            j = timed("jitter", rb.jitter, build, test, code, {}, JITTER_PCT, JITTER_N)
+            j = timed("jitter", rb.jitter, build, test, code, {}, JITTER_PCT, JITTER_N,
+                      periods=ppy)
             record("jitter", [({**base, "kind": "lab-jitter", "split": split_s,
                                 "settings": d["settings"]}, d["test_sharpe"]) for d in j["draws"]])
             jit = {k: v for k, v in j.items() if k != "trials"}
@@ -566,25 +654,26 @@ class Lab:
             added["jitter"] = 0
 
         t0 = time.perf_counter()
-        run = self._run_one(name, code, sym, px, note, sig, test, cut)
+        run = self._run_one(name, code, inst, px, note, sig, test, cut)
         secs["run"] = time.perf_counter() - t0
         added["run"] = self.ledger.count(sym) - last
         added["after"] = last + added["run"]
 
         t0 = time.perf_counter()
-        bt = run_backtest(test, sig.loc[test.index], CFG)
+        bt = run_backtest(test, sig.loc[test.index], cfg)
         mc = rb.trade_monte_carlo(bt.trades)
-        rand = rb.random_entry(test, bt.positions)
+        rand = rb.random_entry(test, bt.positions, periods=ppy)
         secs["trade_mc_random_entry"] = time.perf_counter() - t0
 
         cross, cross_added = None, None
         if cross_prep is not None:
             t0 = time.perf_counter()
-            before = self.ledger.count(cross_prep[0])
+            cid = cross_prep[0].id
+            before = self.ledger.count(cid)
             c = self._run_one(name, code, *cross_prep, cut)
-            n = self.ledger.count(cross_prep[0])
+            n = self.ledger.count(cid)
             cross_added = {"before": before, "run": n - before, "after": n}
-            cross = {"symbol": c["symbol"], **{k: c.get(k) for k in SUMMARY}}
+            cross = {"symbol": cid, **{k: c.get(k) for k in SUMMARY}}
             secs["cross"] = time.perf_counter() - t0
 
         if pbo and pbo.get("logits"):
@@ -593,15 +682,17 @@ class Lab:
             rand["null_sharpes"] = [round(v, 4) for v in rand["null_sharpes"]]
         why = (map_note if not x else None, None if declared else
                "the model declares 0 settings, so there is nothing to nudge")
-        steps = self._funnel(sb.hypothesis(code), sym, run, plateaus, pbo, wf, rand, jit, cross,
-                             why, cross_err or f"{other} not run")
+        steps = self._funnel(sb.hypothesis(code), inst.label(), run, plateaus, pbo, wf, rand, jit,
+                             cross and {**cross, "symbol": label(cross["symbol"])}, why,
+                             cross_err or f"{other} not run")
         out, survived, verdict = self._read_funnel(steps)
         secs["total"] = time.perf_counter() - t_all
         ts_now = self._now()
         rid = f"{ts_now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
         result = clean({
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
-            "model": name, "symbol": sym, "code_sha256": sha, "split": split_s,
+            "model": name, "symbol": sym, "market": inst.market, "currency": inst.currency,
+            "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
             "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,
@@ -726,56 +817,66 @@ class Lab:
                 fh.write(json.dumps(line, separators=(",", ":")) + "\n")
 
     def robustness_latest(self, name: str, symbol: str) -> dict:
-        sym = str(symbol).upper()
+        sym = str(symbol).strip().upper()
         if not isinstance(name, str) or not NAME.fullmatch(name) or not SYMBOL.fullmatch(sym):
             raise UnknownRun(f"no robustness run for {name!r} on {symbol!r}")
-        sym = canonical_symbol(sym)
+        try:
+            sym = resolve(sym).id
+        except ValueError as exc:
+            raise UnknownRun(f"no robustness run for {name!r} on {symbol!r}") from exc
         for r in reversed(self._robust_lines()):
-            if r["model"] == name and canonical_symbol(r["symbol"]) == sym \
-                    and RUN_ID.fullmatch(str(r["id"])):
+            if r["model"] == name and _iid(r["symbol"]) == sym and RUN_ID.fullmatch(str(r["id"])):
                 try:
                     saved = json.loads((self.root / "robust" / f"{r['id']}.json").read_text())
                 except (OSError, ValueError):
                     continue
                 return self._judge_robust(saved)
-        raise UnknownRun(f"no robustness run for {name} on {sym}")
+        raise UnknownRun(f"no robustness run for {name} on {label(sym)}")
 
     def _judge_robust(self, saved: dict) -> dict:
         """A saved robustness run with its DSR steps, PBO reading and verdict
         rebuilt at today's trial count and today's rules, as the board does;
         the run-time values stay as *_at_run. A funnel frozen at the N it ran
-        at would keep a pass the board has since taken away."""
+        at would keep a pass the board has since taken away. Saved under the
+        instrument id (older files: a spelling), shown by its label."""
         runs = self._runs()
+
+        def shown(summary):
+            return _show(summary) if summary and summary.get("symbol") else summary
 
         def now(summary, sym):
             if not summary:
                 return summary
             same = [r for r in runs if r["model"] == saved["model"]
-                    and canonical_symbol(r["symbol"]) == sym
+                    and _iid(r["symbol"]) == sym
                     and r.get("code_sha256") == saved["code_sha256"]
                     and r.get("split") == saved["split"]]
             r = same[-1] if same else next((r for r in runs if r["id"] == summary.get("id")), None)
             if r is None:
-                return summary
-            judged, _ = self._judge(r, *self._count(sym, runs))
+                return shown(summary)
+            judged, _ = self._judge(r, *self._count(sym, runs), resolve(sym).periods_per_year)
             r = {**r, **judged}
-            return clean({"symbol": sym, **{k: r.get(k) for k in SUMMARY}})
+            return clean({"symbol": label(sym), "instrument": sym,
+                          **{k: r.get(k) for k in SUMMARY}})
 
-        sym = canonical_symbol(saved["symbol"])
+        sym = _iid(saved["symbol"])
         run = now(saved["run"], sym)
-        cross = now(saved.get("cross"), canonical_symbol((saved.get("cross") or {}).get("symbol", "")))
+        cross = now(saved.get("cross"), _iid((saved.get("cross") or {}).get("symbol") or "-"))
         pbo = saved.get("pbo")
         if pbo and pbo.get("pbo") is not None:
             pbo = {**pbo, "verdict": rb.pbo_verdict(pbo["pbo"])}
-        other = "BANKNIFTY" if sym == "NIFTY" else "NIFTY"
+        peer = resolve(sym).peer
+        other = label(peer) if peer else "the cross-check"
         whys = (saved.get("map_note") if not saved.get("x") else None,
                 None if saved.get("settings") else
                 "the model declares 0 settings, so there is nothing to nudge")
-        steps = self._funnel(saved.get("hypothesis"), sym, run, saved.get("plateau"), pbo,
+        steps = self._funnel(saved.get("hypothesis"), label(sym), run, saved.get("plateau"), pbo,
                              saved.get("walk_forward"), saved["random_entry"], saved.get("jitter"),
                              cross, whys, saved.get("cross_note") or f"{other} not run")
         out, survived, verdict = self._read_funnel(steps)
-        return {**saved, **{f"{k}_at_run": saved.get(k)
-                            for k in ("run", "cross", "funnel", "survived", "verdict")},
+        added = {label(_iid(k)): v for k, v in (saved.get("trials_added") or {}).items()}
+        return {**saved, **{f"{k}_at_run": saved.get(k) for k in ("funnel", "survived", "verdict")},
+                "run_at_run": shown(saved.get("run")), "cross_at_run": shown(saved.get("cross")),
+                "symbol": label(sym), "instrument": sym, "trials_added": added,
                 "run": run, "cross": cross, "pbo": pbo, "funnel": out, "survived": survived,
                 "verdict": verdict}

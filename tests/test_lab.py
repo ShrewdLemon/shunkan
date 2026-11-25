@@ -293,7 +293,7 @@ def test_stale_store_fetches_and_upserts(tmp_path):
     lab = _lab(tmp_path, provider=feed)
     lab.archive.upsert("^NSEBANK", _bars(date.today() - timedelta(days=30), 300), "yahoo/nse")
     df, note = lab.history("BANKNIFTY")
-    assert feed.calls == [("^NSEBANK", "max")]
+    assert feed.calls == [("NSE:BANKNIFTY", "max")]
     stored = lab.archive.read("^NSEBANK")
     assert pd.to_datetime(stored["date"]).max().date() >= date.today() - timedelta(days=4)
     assert stored["source"].iloc[-1] == "test-feed"
@@ -524,8 +524,16 @@ def test_robustness_shape_and_saved(robust):
     assert all(isinstance(f["detail"], str) and f["detail"] for f in r["funnel"])
     saved = json.loads((lab.root / "robust" / f"{r['id']}.json").read_text())
     at_run = ("run", "cross", "funnel", "survived", "verdict")
-    assert saved == {**{k: v for k, v in r.items() if not k.endswith("_at_run")},
-                     **{k: r[f"{k}_at_run"] for k in at_run}, "pbo": saved["pbo"]}
+
+    def stored(x):
+        return {**{k: v for k, v in x.items() if k != "instrument"}, "symbol": x["instrument"]}
+
+    exp = {**{k: v for k, v in r.items() if not k.endswith("_at_run")},
+           **{k: r[f"{k}_at_run"] for k in at_run}, "pbo": saved["pbo"]}
+    exp = {**stored(exp), "run": stored(exp["run"]), "cross": stored(exp["cross"]),
+           "trials_added": {"NSE:NIFTY": r["trials_added"]["NIFTY"],
+                            "NSE:BANKNIFTY": r["trials_added"]["BANKNIFTY"]}}
+    assert saved == exp and saved["symbol"] == r["instrument"] == "NSE:NIFTY"
     assert saved["pbo"]["verdict"] == r["pbo"]["verdict"]
     assert r["run"]["dsr"] == pytest.approx(r["run_at_run"]["dsr"])
     assert [f["status"] for f in r["funnel"]] == [f["status"] for f in r["funnel_at_run"]]
@@ -551,7 +559,7 @@ def test_robustness_counts_every_visible_result(robust):
     assert r["trials_added"]["BANKNIFTY"] == {"before": 0, "run": 1, "after": 1}
     assert r["cross"]["trials"]["n"] == 1
     sha = r["code_sha256"]
-    fps = lab.ledger._bucket("NIFTY")
+    fps = lab.ledger._bucket("NSE:NIFTY")
     cell = {"kind": "lab-grid", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
             "split": "2020-01-01", "settings": {"trend": 125, "volwin": 35}}
     assert _fp(cell) in fps
@@ -720,3 +728,161 @@ def test_models_list_declared_settings_and_survive_a_bad_one(tmp_path):
                           "long_when(close > sma(close, n))\nexit_when(close < sma(close, n))\n")
     assert one["settings"] == [{"name": "n", "default": 50, "lo": 30, "hi": 70, "step": 10,
                                 "values": [30, 40, 50, 60, 70], "int": True}]
+
+
+# -- any market --------------------------------------------------------------------------------
+
+
+class Many:
+    """A feed that serves fixed bars per Yahoo ticker and records what it was asked."""
+    history_source = "test-feed"
+
+    def __init__(self, frames):
+        self.frames, self.calls = frames, []
+
+    def history(self, symbol, period="1y", interval="1d"):
+        from shunkan.markets import normalize_symbol
+
+        self.calls.append(symbol)
+        return self.frames[normalize_symbol(symbol)]
+
+
+def _stored(lab, name, df, captured, source="yahoo"):
+    lab.archive.root.mkdir(parents=True, exist_ok=True)
+    raw = df.reset_index(names="date").assign(source=source, captured_at=captured)
+    raw.to_parquet(lab.archive._path(name), index=False)
+
+
+def test_reliance_and_reliance_ns_read_one_long_history_and_count_once(tmp_path):
+    lab = _lab(tmp_path, provider=NoFeed())
+    full = _bars(date.today() - timedelta(days=1), 3000, seed=4)
+    _stored(lab, "RELIANCE", full.iloc[:2700], "2025-08-01T00:00:00+00:00")
+    _stored(lab, "RELIANCE.NS", full.iloc[-316:], "2026-11-20T00:00:00+00:00")
+    a, _ = lab.history("RELIANCE.NS")
+    b, note = lab.history("RELIANCE")
+    assert len(a) == len(b) == 3000 and a.equals(b) and "store" in note
+    lab.save("m", MODEL)
+    r1 = lab.run("m", ("RELIANCE.NS",))[0]
+    r2 = lab.run("m", ("NSE:RELIANCE",))[0]
+    assert r1["symbol"] == r2["symbol"] == "RELIANCE" and r1["instrument"] == "NSE:RELIANCE"
+    assert r1["data"]["days"] == 3000 and r1["currency"] == "INR" and r1["periods_per_year"] == 252
+    assert lab.ledger.count("RELIANCE") == 1 and r2["trials"]["n"] == 1
+    rows = lab.board()["rows"]
+    assert [(r["symbol"], r["instrument"]) for r in rows] == [("RELIANCE", "NSE:RELIANCE")]
+
+
+def test_old_runs_under_another_spelling_join_the_instrument(tmp_path):
+    lab = _lab(tmp_path)
+    lab.save("m", MODEL)
+    lab.run("m", symbols=("NIFTY",))
+    text = (tmp_path / "lab" / "runs.jsonl").read_text()
+    (tmp_path / "lab" / "runs.jsonl").write_text(text.replace('"symbol":"NSE:NIFTY"',
+                                                              '"symbol":"^NSEI"'))
+    b = lab.board()
+    assert [(r["symbol"], r["instrument"]) for r in b["rows"]] == [("NIFTY", "NSE:NIFTY")]
+    assert b["symbols"]["NIFTY"]["trials"]["runs_n"] == 1
+
+
+def test_crypto_annualises_over_365_days(tmp_path):
+    from shunkan.analytics import stats
+
+    btc = _bars(date.today(), 2600, seed=5)
+    lab = _lab(tmp_path, provider=Many({"BTC-USD": btc}))
+    lab.save("m", MODEL)
+    r = lab.run("m", ("BTC-USD",))[0]
+    assert r["instrument"] == "CRYPTO:BTC-USD" and r["periods_per_year"] == 365
+    assert r["currency"] == "USD"
+    ret = lab._returns(r["id"])["ret"]
+    assert r["test_sharpe"] == pytest.approx(stats.sharpe(ret, periods_per_year=365))
+    assert r["test_sharpe"] == pytest.approx(stats.sharpe(ret) * (365 / 252) ** 0.5)
+    assert r["test"]["cagr"] == pytest.approx(stats.cagr(
+        (1 + ret).cumprod(), 365), rel=1e-6)
+    b = lab.board()
+    assert b["symbols"]["BTC-USD"]["periods_per_year"] == 365
+    assert b["rows"][0]["dsr"] == pytest.approx(r["dsr"])
+
+
+def test_robustness_annualises_by_the_market(tmp_path):
+    btc = _bars(date.today(), 2600, seed=5)
+    eth = _bars(date.today(), 2600, seed=6)
+    lab = _lab(tmp_path, provider=Many({"BTC-USD": btc, "ETH-USD": eth}))
+    r = lab.robustness("01_trend_calm", "BTC-USD")
+    assert r["cross"]["symbol"] == "ETH-USD" and r["periods_per_year"] == 365
+    g = r["grid"]
+    run = r["run"]
+    i, j = g["default"]["i"], g["default"]["j"]
+    assert g["test_sharpe"][i][j] == pytest.approx(run["test_sharpe"], rel=1e-9)
+    assert r["random_entry"]["model_sharpe"] == pytest.approx(run["test_sharpe"], rel=1e-9)
+
+
+def test_us_symbols_never_try_an_indian_listing(tmp_path, monkeypatch):
+    from shunkan import markets
+
+    aapl = _bars(date.today(), 2000, seed=7)
+    feed = Many({"AAPL": aapl})
+    lab = _lab(tmp_path, provider=feed)
+    lab.save("m", MODEL)
+    r = lab.run("m", ("US:AAPL",))[0]
+    assert feed.calls == ["US:AAPL"] and r["symbol"] == "US:AAPL" and r["currency"] == "USD"
+    assert (tmp_path / "store" / "history" / "US_AAPL.parquet").exists()
+    with pytest.raises(ValueError, match="US:AAPL"):
+        lab.run("m", ("AAPL",))
+    monkeypatch.setattr(markets, "home_market", lambda: "US")
+    again = lab.run("m", ("AAPL",))[0]
+    assert again["symbol"] == "AAPL" and again["instrument"] == "US:AAPL"
+    assert lab.ledger.count("US:AAPL") == 1 and again["trials"]["n"] == 1
+
+
+def test_equals_and_colon_tickers_are_accepted(tmp_path):
+    lab = _lab(tmp_path, provider=Many({"GC=F": _bars(date.today(), 1800, seed=8),
+                                        "EURUSD=X": _bars(date.today(), 1800, seed=9)}))
+    lab.save("m", MODEL)
+    gold, fx = lab.run("m", ("GC=F", "FX:EURUSD"))
+    assert (gold["symbol"], gold["instrument"]) == ("GC=F", "FUT:GC")
+    assert (fx["symbol"], fx["instrument"], fx["periods_per_year"]) == (
+        "EURUSD=X", "FX:EURUSD", 260)
+    for bad in ("GC F", "../x", "MARS:X", "A" * 31):
+        with pytest.raises(ValueError):
+            lab.run("m", (bad,))
+
+
+def test_cross_check_is_the_users_pick_else_the_peer(tmp_path):
+    lab = _lab(tmp_path)
+    mine = lab.robustness("05_golden_cross", "NIFTY", cross="^GSPC")
+    assert mine["cross"]["symbol"] == "^GSPC" and mine["cross"]["instrument"] == "US:^GSPC"
+    assert "^GSPC" in mine["funnel"][-1]["detail"]
+    assert set(mine["trials_added"]) == {"NIFTY", "^GSPC"}
+    peer = lab.robustness("05_golden_cross", "^GSPC")
+    assert peer["cross"]["symbol"] == "^IXIC"
+    assert lab.robustness_latest("05_golden_cross", "NIFTY")["cross"]["symbol"] == "^GSPC"
+    with pytest.raises(ValueError, match="another instrument"):
+        lab.robustness("05_golden_cross", "NIFTY", cross="^NSEI")
+
+
+def test_short_build_history_offers_a_split_that_is_a_new_trial(tmp_path):
+    from shunkan.lab.lab import ShortBuild
+
+    young = _bars(date.today(), 1300, seed=10)
+    lab = _lab(tmp_path, provider=Many({"ZOMATO.NS": young, "^NSEI": young}))
+    lab.save("m", MODEL)
+    first = lab.run("m", ("ZOMATO",), split=str(young.index[0].date()))[0]
+    assert first["split_offer"] == str(young.index[int(1300 * 0.6)].date())
+    with pytest.raises(ShortBuild) as e:
+        lab.robustness("05_golden_cross", "ZOMATO", split=str(young.index[100].date()))
+    offer = e.value.offer
+    assert offer == first["split_offer"] and offer in str(e.value)
+    assert lab.split_info("ZOMATO", str(young.index[100].date()))["offer"] == offer
+    n = lab.ledger.count("ZOMATO")
+    lab.run("m", ("ZOMATO",), split=offer)
+    assert lab.ledger.count("ZOMATO") == n + 1
+    assert lab.robustness("05_golden_cross", "ZOMATO", split=offer)["split"] == offer
+
+
+def test_defaults_come_from_the_home_market(tmp_path, monkeypatch):
+    from shunkan import markets
+
+    frames = {"^GSPC": _bars(date.today(), 2000, seed=11), "^IXIC": _bars(date.today(), 2000, 12)}
+    lab = _lab(tmp_path, provider=Many(frames))
+    lab.save("m", MODEL)
+    monkeypatch.setattr(markets, "home_market", lambda: "US")
+    assert [r["symbol"] for r in lab.run("m")] == ["^GSPC", "^IXIC"]

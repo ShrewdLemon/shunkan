@@ -289,3 +289,106 @@ def test_snapshot_dedup_must_key_on_expiry_not_just_timestamp(tmp_path):
     assert got is not None
     assert set(got["expiry"]) == {"2026-08-18", "2026-09-29"}, (
         "second expiry was dropped: dedup is keying on ts alone")
+
+
+# -- history archive: one instrument, every spelling ---------------------------
+
+
+def _hist(start, n, scale=1.0, captured="2026-01-01T00:00:00+00:00", source="yahoo"):
+    idx = pd.bdate_range(start, periods=n)
+    close = (100 + np.arange(n, dtype=float)) * scale
+    return pd.DataFrame({"date": idx, "open": close, "high": close * 1.01, "low": close * 0.99,
+                         "close": close, "volume": 1000.0, "source": source,
+                         "captured_at": captured})
+
+
+def _plant(archive, name, df):
+    archive.root.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(archive._path(name), index=False)
+
+
+def test_reliance_and_reliance_ns_read_one_long_history(tmp_path):
+    from shunkan.store import HistoryArchive
+
+    a = HistoryArchive(tmp_path)
+    full = _hist("2000-01-03", 640, captured="2025-01-01T00:00:00+00:00")
+    long = full.iloc[:600]
+    short = _hist("2000-01-03", 640, scale=1.04, captured="2026-11-20T00:00:00+00:00",
+                  source="yahoo-new").iloc[540:].reset_index(drop=True)
+    _plant(a, "RELIANCE", long)
+    _plant(a, "RELIANCE.NS", short)
+    one, two, three = a.read("RELIANCE"), a.read("RELIANCE.NS"), a.read("NSE:RELIANCE")
+    assert one.equals(two) and one.equals(three)
+    assert len(one) == 640 and one["date"].is_unique and one["date"].is_monotonic_increasing
+    tail = one[one["date"].isin(short["date"])]
+    assert (tail["source"] == "yahoo-new").all()
+    r = one["close"].pct_change().iloc[1:]
+    assert r.abs().max() < 0.02, "the older basis is rebased onto the newest, no splice jump"
+    assert one["rebased"].iloc[0] == pytest.approx(1.04) and one["rebased"].iloc[-1] == 1.0
+    assert (tmp_path / "history" / "NSE_RELIANCE.parquet").exists()
+    assert len(pd.read_parquet(a._path("RELIANCE"))) == 600
+    assert len(pd.read_parquet(a._path("RELIANCE.NS"))) == 100
+
+
+def test_newest_row_wins_and_a_clean_read_does_not_rewrite(tmp_path):
+    from shunkan.store import HistoryArchive
+
+    a = HistoryArchive(tmp_path)
+    old = _hist("2024-01-01", 30, captured="2025-01-01T00:00:00+00:00")
+    new = old.copy()
+    new.loc[10, ["open", "high", "low", "close"]] = 999.0
+    new["captured_at"] = "2026-01-01T00:00:00+00:00"
+    _plant(a, "^NSEI", old)
+    _plant(a, "NIFTY", new.iloc[5:15])
+    got = a.read("NIFTY50")
+    assert len(got) == 30 and got.loc[10, "close"] == 999.0
+    p = tmp_path / "history" / "NSE_NIFTY.parquet"
+    stamp = p.stat().st_mtime_ns
+    assert a.read("NSE:NIFTY").equals(got) and p.stat().st_mtime_ns == stamp
+
+
+def test_writes_go_where_india_first_readers_expect(tmp_path, monkeypatch):
+    from shunkan import markets
+    from shunkan.store import HistoryArchive
+
+    a = HistoryArchive(tmp_path)
+    h = _hist("2024-01-01", 20).set_index("date")
+    a.upsert("RELIANCE.NS", h, "yahoo")
+    a.upsert("NSE:INFY", h, "yahoo")
+    assert (tmp_path / "history" / "RELIANCE.NS.parquet").exists()
+    assert (tmp_path / "history" / "NSE_INFY.parquet").exists()
+    monkeypatch.setattr(markets, "home_market", lambda: "US")
+    a.upsert("TCS", h * 3, "yahoo")
+    assert (tmp_path / "history" / "US_TCS.parquet").exists()
+    assert not (tmp_path / "history" / "TCS.parquet").exists()
+    assert a.read("NSE:TCS") is None and len(a.read("US:TCS")) == 20
+
+
+def test_unparseable_symbols_keep_the_plain_file(tmp_path):
+    from shunkan.store import HistoryArchive
+
+    a = HistoryArchive(tmp_path)
+    assert a.read("") is None
+    a.upsert("XX:FOO", _hist("2024-01-01", 5).set_index("date"), "yahoo")
+    assert len(a.read("XX:FOO")) == 5
+
+
+def test_every_capture_is_rebased_through_the_ones_it_overlaps(tmp_path):
+    """ONGC.NS held 1-year refreshes captured months apart: its oldest rows were
+    on the old dividend basis, its newest on the new one. Rebasing per file put
+    a 4% step at the seam; per capture, chained through overlaps, leaves none."""
+    from shunkan.store import HistoryArchive
+
+    a = HistoryArchive(tmp_path)
+    full = _hist("2020-01-01", 400, captured="2025-01-01T00:00:00+00:00")
+    new = _hist("2020-01-01", 400, scale=0.96, captured="2026-03-01T00:00:00+00:00")
+    mid = full.iloc[200:250].assign(captured_at="2025-06-01T00:00:00+00:00")
+    _plant(a, "ONGC", full.iloc[:300])
+    _plant(a, "ONGC.NS", pd.concat([mid, new.iloc[250:]], ignore_index=True))
+    u = a.read("ONGC")
+    assert len(u) == 400
+    assert u["close"].pct_change().iloc[1:].abs().max() < 0.011
+    assert u["close"].iloc[-1] == pytest.approx(new["close"].iloc[-1])
+    assert u["close"].iloc[0] == pytest.approx(new["close"].iloc[0])
+    a.upsert("NSE:ONGC", _hist("2021-08-02", 5).set_index("date"), "yahoo")
+    assert a.read("ONGC")["rebased"].notna().all()

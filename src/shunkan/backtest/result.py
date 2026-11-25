@@ -46,6 +46,7 @@ class BacktestResult:
     trades: list[Trade] = field(default_factory=list)
     initial_cash: float = 10_000.0
     elapsed_ms: float = 0.0
+    periods_per_year: int = stats.TRADING_DAYS
 
     @property
     def final_equity(self) -> float:
@@ -57,13 +58,14 @@ class BacktestResult:
 
     def metrics(self) -> dict[str, float]:
         trade_rets = [t.return_pct for t in self.trades]
+        n = self.periods_per_year
         return {
             "total_return": self.total_return,
-            "cagr": stats.cagr(self.equity),
-            "sharpe": stats.sharpe(self.returns),
-            "sortino": stats.sortino(self.returns),
-            "calmar": stats.calmar(self.equity),
-            "volatility": stats.volatility(self.returns),
+            "cagr": stats.cagr(self.equity, n),
+            "sharpe": stats.sharpe(self.returns, periods_per_year=n),
+            "sortino": stats.sortino(self.returns, periods_per_year=n),
+            "calmar": stats.calmar(self.equity, n),
+            "volatility": stats.volatility(self.returns, n),
             "max_drawdown": stats.max_drawdown(self.equity),
             "win_rate": stats.win_rate(trade_rets),
             "profit_factor": stats.profit_factor(trade_rets),

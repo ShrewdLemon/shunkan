@@ -80,9 +80,10 @@ class YFinanceProvider:
         ensure_dirs()
 
     def history(self, symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
-        """India-first: 'RELIANCE' resolves to RELIANCE.NS, 'NIFTY' to ^NSEI.
-        If the .NS-normalized form has no data, the raw symbol is retried so
-        US tickers like AAPL keep working without a suffix."""
+        """Bare symbols by the home market: on India 'RELIANCE' is RELIANCE.NS
+        and 'NIFTY' ^NSEI, and when the .NS form has no data the raw symbol is
+        retried so a bare AAPL keeps working. A qualified id (US:AAPL) names
+        its own ticker and is never tried as an Indian listing."""
         raw = symbol.upper()
         symbol = normalize_symbol(raw)
         cached = self._read_cache(symbol, period, interval)
@@ -235,6 +236,8 @@ class SyntheticProvider:
 
     def history(self, symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
         symbol = symbol.upper()
+        if ":" in symbol:
+            symbol = normalize_symbol(symbol)  # NSE:NIFTY draws the bars ^NSEI always drew
         n = self.PERIOD_BARS.get(period, 252)
         seed = int(hashlib.sha1(symbol.encode()).hexdigest()[:8], 16)
         rng = np.random.default_rng(seed)

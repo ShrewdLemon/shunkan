@@ -131,7 +131,7 @@ def turnover(positions: pd.Series, periods: int = 252) -> float:
 
 def _run(hist, signal, base: BacktestConfig, commission: float, slippage: float):
     res = run_backtest(hist, signal, replace(base, commission=commission, slippage=slippage))
-    return res, stats.sharpe(res.returns)
+    return res, stats.sharpe(res.returns, periods_per_year=base.periods_per_year)
 
 
 def cost_stress(hist, signal, multipliers=(0, 1, 2, 3),
@@ -145,7 +145,7 @@ def cost_stress(hist, signal, multipliers=(0, 1, 2, 3),
     for m in multipliers:
         res, sr = _run(hist, signal, base, base.commission * m, base.slippage * m)
         rows.append({"mult": m, "bps_side": (base.commission + base.slippage) * m * 1e4,
-                     "cagr": stats.cagr(res.equity), "sharpe": sr})
+                     "cagr": stats.cagr(res.equity, base.periods_per_year), "sharpe": sr})
     return rows
 
 
@@ -200,7 +200,7 @@ def effective_trials(returns: list[pd.Series]) -> tuple[float, float]:
 
 def best_of_n_permutation(positions: list[pd.Series], bar_returns: list[pd.Series],
                           n_permutations: int = 1000, block_size: int = 20,
-                          seed: int = 0) -> dict:
+                          seed: int = 0, periods: int = 252) -> dict:
     """The search-aware counterpart of the single-model timing test.
 
     `validate.permutation_test` asks whether one model's timing beats random
@@ -227,7 +227,7 @@ def best_of_n_permutation(positions: list[pd.Series], bar_returns: list[pd.Serie
     if not pos_l:
         raise ValueError("no models")
 
-    observed = max(sharpe(p * r) for p, r in zip(pos_l, ret_l))
+    observed = max(sharpe(p * r, periods) for p, r in zip(pos_l, ret_l))
 
     blocks = []
     for p in pos_l:
@@ -244,7 +244,7 @@ def best_of_n_permutation(positions: list[pd.Series], bar_returns: list[pd.Serie
         best = -np.inf
         for b, p, r in zip(blocks, pos_l, ret_l):
             order = perm if shared else rng.permutation(b.shape[0])
-            best = max(best, sharpe(b[order].ravel()[:len(p)] * r))
+            best = max(best, sharpe(b[order].ravel()[:len(p)] * r, periods))
         nulls[i] = best
 
     p_value = float((np.sum(nulls >= observed) + 1) / (n_permutations + 1))

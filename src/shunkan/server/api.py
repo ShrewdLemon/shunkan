@@ -37,6 +37,7 @@ from shunkan.markets import (
     GLOBAL_PULSE,
     INDIA_PULSE,
     IST,
+    default_symbols,
     denormalize_symbol,
     session_phase,
 )
@@ -349,7 +350,12 @@ class LabModelRequest(BaseModel):
 
 class LabRunRequest(BaseModel):
     model: str
-    symbols: list[str] = Field(default=["NIFTY", "BANKNIFTY"], min_length=1, max_length=4)
+    symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
+    split: str = "2020-01-01"
+
+
+class LabRunAllRequest(BaseModel):
+    symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
     split: str = "2020-01-01"
 
 
@@ -359,6 +365,11 @@ class LabRobustRequest(BaseModel):
     x: str | None = None
     y: str | None = None
     split: str = "2020-01-01"
+    cross: str | None = None
+
+
+class HomeMarketRequest(BaseModel):
+    market: str
 
 
 class MLTrainRequest(BaseModel):
@@ -1944,8 +1955,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                     lab_box.append(Lab(APP_DIR / "lab", provider, trials, HistoryArchive()))
             return lab_box[0]
 
-    def _lab_out(rows: list, symbols=("NIFTY", "BANKNIFTY"), how: dict | None = None,
-                 **body) -> dict:
+    def _lab_out(rows: list, symbols=(), how: dict | None = None, **body) -> dict:
         from shunkan.lab.lab import CFG
 
         if is_offline():
@@ -1955,9 +1965,15 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             tag = {"synthetic": any(r.get("data", {}).get("synthetic") for r in rows),
                    "data_note": "; ".join(f"{s} {n}" for s, n in notes.items())
                    or "No Lab runs yet. Runs read the local daily store first."}
-        from shunkan.markets import canonical_symbol
+        from shunkan.markets import resolve
 
-        syms = sorted({canonical_symbol(s) for s in (*symbols, *(r["symbol"] for r in rows))})
+        def shown(s):
+            try:
+                return resolve(s).label()
+            except ValueError:
+                return str(s).upper()
+
+        syms = sorted({shown(s) for s in (*symbols, *(r["symbol"] for r in rows))})
         floor = ((body.get("board") or {}).get("symbols")
                  or {k: {"trials": v} for k, v in (body.get("trials") or {}).items()})
         inputs = {f"{s} trials": ((floor[s]["trials"]["n"], floor[s]["trials"]["source"]) if s in floor
@@ -1972,9 +1988,11 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             "formula": "passes = timing p < 0.05 and DSR > 0.95 at today's trial count",
             "method": "block permutation of the position series against the real bar returns, "
                       "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
-                      "configuration run on the index in this app under any spelling (^NSEI is "
-                      "NIFTY), never fewer than the distinct model versions in the Lab's runs "
-                      "file; both must pass",
+                      "configuration run on the instrument in this app under any spelling "
+                      "(RELIANCE and RELIANCE.NS are one count), never fewer than the distinct "
+                      "model versions in the Lab's runs file; both must pass. Sharpe is "
+                      "annualised by the market's bars a year: 252 on exchanges, 365 for "
+                      "crypto, 260 for currencies",
             **(how or {})}
         return _clean({**body, **tag, "prov": prov(
             how["formula"], inputs, "Lab runs: built before the split, scored after it",
@@ -2015,17 +2033,18 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         return _lab_out(board["rows"], req.symbols, runs=runs, board=board)
 
     @app.post("/api/lab/run_all")
-    def lab_run_all(curves: bool = False):
+    def lab_run_all(req: LabRunAllRequest | None = None, curves: bool = False):
         lab = _lab()
+        req = req or LabRunAllRequest()
         ran, skipped = [], []
         for m in _lab_call(lab.models):
             try:
-                _lab_call(lab.run, m["name"])
+                _lab_call(lab.run, m["name"], tuple(req.symbols), req.split)
                 ran.append(m["name"])
             except HTTPException as exc:
                 skipped.append({"model": m["name"], "error": exc.detail})
         board = lab.board(curves=curves)
-        return _lab_out(board["rows"], ran=ran, skipped=skipped, board=board)
+        return _lab_out(board["rows"], req.symbols, ran=ran, skipped=skipped, board=board)
 
     @app.get("/api/lab/board")
     def lab_board(curves: bool = False):
@@ -2044,8 +2063,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                   "Zhu, S = 16); a walk-forward cluster over 2-4y in-sample x 6-12m out, rolling, "
                   "plus anchored 3y/12m (each design one trial); 50 jitter draws at +-10% (each a "
                   "trial); trade Monte Carlo and random entries on the default test run; the same "
-                  "model on the other index. The stage-1 DSR is deflated after the search is "
-                  "recorded.",
+                  "model on the cross-check symbol (the user's pick, else the instrument's "
+                  "peer). The stage-1 DSR is deflated after the search is recorded.",
     }
 
     def _robust_out(lab, res: dict) -> dict:
@@ -2055,13 +2074,46 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     @app.post("/api/lab/robustness")
     def lab_robustness(req: LabRobustRequest):
         lab = _lab()
-        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split)
+        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split, req.cross)
         return _robust_out(lab, res)
 
     @app.get("/api/lab/robustness/{model}/{symbol}")
     def lab_robustness_latest(model: str, symbol: str):
         lab = _lab()
         return _robust_out(lab, _lab_call(lab.robustness_latest, model, symbol))
+
+    @app.get("/api/lab/instrument/{symbol}")
+    def lab_instrument(symbol: str):
+        """What a typed symbol names: its id, market, currency, bars a year,
+        the cross-check the Lab suggests and what one would trade."""
+        return _clean(_lab_call(lambda: _lab().instrument(symbol).to_dict()))
+
+    @app.get("/api/lab/split/{symbol}")
+    def lab_split(symbol: str, split: str = "2020-01-01"):
+        """Build and test days either side of a split, and a split to offer
+        when the build side is too short to search on."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().split_info, symbol, split))
+
+    @app.get("/api/markets")
+    def markets_list():
+        from shunkan import markets as mk
+
+        home = mk.home_market()
+        return {"home": home, "defaults": mk.default_symbols(home),
+                "markets": [{"code": m.code, "name": m.name, "currency": m.currency,
+                             "periods_per_year": m.periods_per_year,
+                             "flagship": mk.label(m.flagship, home), "home_ok": m.code in
+                             mk.HOME_MARKETS} for m in mk.MARKETS.values()]}
+
+    @app.put("/api/markets/home")
+    def markets_set_home(req: HomeMarketRequest):
+        from shunkan import markets as mk
+
+        try:
+            mk.set_home_market(req.market)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return markets_list()
 
     # -- quant lab 3d ------------------------------------------------------------
 

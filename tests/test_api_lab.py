@@ -190,7 +190,7 @@ def test_online_uses_app_dir_ledger_and_store(monkeypatch, tmp_path):
     assert "test-feed" in body["data_note"]
     assert (tmp_path / "lab" / "runs.jsonl").exists()
     assert (tmp_path / "trials.json").exists()
-    stored = pd.read_parquet(tmp_path / "store" / "history" / "_NSEI.parquet")
+    stored = pd.read_parquet(tmp_path / "store" / "history" / "NSE_NIFTY.parquet")
     assert set(stored["source"]) == {"test-feed"}
     calls = feed.calls
     c.post("/api/lab/run", json={"model": "05_golden_cross"})
@@ -282,3 +282,50 @@ def test_lab_robustness_view_renders_the_real_result(client, tmp_path):
     js = Path(__file__).parent / "lab_robust_render_test.js"
     out = subprocess.run(["node", str(js), str(fixture)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_any_symbol_runs_and_run_all_takes_symbols(client):
+    r = client.post("/api/lab/run", json={"model": "05_golden_cross",
+                                          "symbols": ["GC=F", "US:AAPL", "BTC-USD"]})
+    assert r.status_code == 200, r.text
+    runs = r.json()["runs"]
+    assert [(x["symbol"], x["instrument"], x["periods_per_year"]) for x in runs] == [
+        ("GC=F", "FUT:GC", 252), ("US:AAPL", "US:AAPL", 252), ("BTC-USD", "CRYPTO:BTC-USD", 365)]
+    assert {i["name"] for i in r.json()["prov"]["inputs"]} >= {"GC=F trials", "US:AAPL trials"}
+    body = client.post("/api/lab/run_all", json={"symbols": ["^GSPC"]}).json()
+    assert len(body["ran"]) == 6
+    assert {x["symbol"] for x in body["board"]["rows"]} == {"GC=F", "US:AAPL", "BTC-USD", "^GSPC"}
+    assert client.post("/api/lab/run_all", json={"symbols": []}).status_code == 422
+
+
+def test_robustness_takes_the_users_cross_check(client):
+    r = client.post("/api/lab/robustness", json={"model": "05_golden_cross", "symbol": "NIFTY",
+                                                 "cross": "^GSPC"})
+    assert r.status_code == 200, r.text
+    res = r.json()["robustness"]
+    assert res["cross"]["symbol"] == "^GSPC" and set(res["trials_added"]) == {"NIFTY", "^GSPC"}
+    assert set(r.json()["trials"]) == {"NIFTY", "^GSPC"}
+    d = client.post("/api/lab/robustness", json={"model": "05_golden_cross", "symbol": "US:AAPL"})
+    assert d.json()["robustness"]["cross"]["symbol"] == "^GSPC"
+    same = client.post("/api/lab/robustness", json={"model": "05_golden_cross", "symbol": "NIFTY",
+                                                    "cross": "NIFTY50"})
+    assert same.status_code == 400 and "another instrument" in same.json()["detail"]
+    got = client.get("/api/lab/robustness/05_golden_cross/US:AAPL")
+    assert got.status_code == 200 and got.json()["robustness"]["instrument"] == "US:AAPL"
+
+
+def test_instrument_split_and_home_market_endpoints(client, monkeypatch, tmp_path):
+    i = client.get("/api/lab/instrument/RELIANCE.NS").json()
+    assert (i["id"], i["label"], i["currency"], i["peer_label"]) == (
+        "NSE:RELIANCE", "RELIANCE", "INR", "NIFTY")
+    assert client.get("/api/lab/instrument/MARS:X").status_code == 400
+    sp = client.get("/api/lab/split/NIFTY").json()
+    assert sp["instrument"] == "NSE:NIFTY" and sp["build_days"] + sp["test_days"] > 0
+    monkeypatch.setattr("shunkan.config.APP_DIR", tmp_path)
+    m = client.get("/api/markets").json()
+    assert m["home"] == "NSE" and m["defaults"] == ["NIFTY", "BANKNIFTY"]
+    assert client.put("/api/markets/home", json={"market": "MARS"}).status_code == 400
+    us = client.put("/api/markets/home", json={"market": "US"}).json()
+    assert us["home"] == "US" and us["defaults"] == ["^GSPC", "^IXIC"]
+    runs = client.post("/api/lab/run", json={"model": "05_golden_cross"}).json()["runs"]
+    assert [x["symbol"] for x in runs] == ["^GSPC", "^IXIC"]

@@ -379,14 +379,17 @@ class Validation:
 
 
 def validate(result, search=None, bar_returns=None,
-             n_permutations: int = 1000, periods: int = 252) -> Validation:
+             n_permutations: int = 1000, periods: int | None = None) -> Validation:
     """Run both tests on a BacktestResult.
 
     `search` is the OptimizationResult or SwarmResult that produced this
     strategy, and the trial count is read off it. Pass None only when the
     strategy really was a single hypothesis with no search behind it, because
-    that is the assumption that makes deflation say yes.
+    that is the assumption that makes deflation say yes. `periods` defaults
+    to the bars a year the backtest ran at.
     """
+    if periods is None:
+        periods = getattr(result, "periods_per_year", 252)
     t = trials_of(search)
     if bar_returns is None:
         # Back out the market's own bar returns from the strategy's, so the

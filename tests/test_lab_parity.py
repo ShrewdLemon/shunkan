@@ -2,7 +2,9 @@
 threaded through the Lab: every field the pre-change Lab returned is equal.
 
 The golden file was written by the pre-change code on these fixed bars
-(SHUNKAN_WRITE_GOLDEN=1 rewrites it; only do that on purpose)."""
+(SHUNKAN_WRITE_GOLDEN=1 rewrites it; only do that on purpose). That code
+cross-checked every symbol but BANKNIFTY on NIFTY, so ^GSPC names NIFTY as
+its cross-check here to run the same work."""
 
 import json
 import os
@@ -55,7 +57,7 @@ def _outputs(tmp_path) -> dict:
     out = {"run_india": lab.run("05_golden_cross", ("NIFTY", "BANKNIFTY")),
            "run_us": lab.run("05_golden_cross", ("^GSPC",)),
            "robust_india": lab.robustness("01_trend_calm", "NIFTY")}
-    us = lab.robustness("01_trend_calm", "^GSPC")
+    us = lab.robustness("01_trend_calm", "^GSPC", cross="NIFTY")
     out["robust_us"] = {k: v for k, v in us.items() if k not in ("cross", "cross_note", "funnel",
                                                                    "survived", "verdict",
                                                                    "trials_added")}

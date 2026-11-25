@@ -446,6 +446,63 @@ def store_stats(root: Path | None = None) -> dict:
 # ---------------------------------------------------------------------------
 
 
+PRICE_COLS = ("open", "high", "low", "close")
+
+
+def _union(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """Rows of every frame by date, the latest captured_at winning a date,
+    every capture rebased onto the newest one (see HistoryArchive)."""
+    parts = []
+    for k, df in enumerate(frames):
+        d = df.copy()
+        d["date"] = pd.to_datetime(d["date"])
+        d["_cap"] = d["captured_at"].astype(str) if "captured_at" in d else ""
+        d["_k"] = k
+        parts.append(d)
+    rows = pd.concat(parts, ignore_index=True)
+    rows["_b"] = rows["_k"].astype(str) + "|" + rows["_cap"]
+    if "close" in rows:
+        groups = rows.groupby("_b", sort=False)
+        close = {b: g.drop_duplicates("date", keep="last").set_index("date")["close"].astype(float)
+                 for b, g in groups}
+        cap = {b: g["_cap"].iloc[0] for b, g in groups}
+        anchor = max(close, key=lambda b: (cap[b], b))
+        factor, todo = {anchor: 1.0}, [anchor]
+        while todo:
+            a = todo.pop(0)
+            for b in close:
+                if b in factor:
+                    continue
+                both = close[a].index.intersection(close[b].index)
+                q = (close[a].loc[both] / close[b].loc[both]).to_numpy()
+                q = q[np.isfinite(q) & (q > 0)]
+                if len(q):
+                    f = factor[a] * float(np.median(q))
+                    factor[b] = 1.0 if abs(f - 1.0) <= 1e-9 else f
+                    todo.append(b)
+        f = rows["_b"].map(factor).fillna(1.0).to_numpy()
+        if (f != 1.0).any():
+            cols = [c for c in PRICE_COLS if c in rows]
+            rows[cols] = rows[cols].astype(float).mul(f, axis=0)
+            prior = rows["rebased"].fillna(1.0).to_numpy() if "rebased" in rows else 1.0
+            rows["rebased"] = prior * f
+    out = rows.sort_values(["date", "_cap", "_k"], kind="stable")
+    out = out.drop_duplicates("date", keep="last")
+    out = out.drop(columns=["_cap", "_k", "_b"])
+    if "rebased" in out:
+        out["rebased"] = out["rebased"].fillna(1.0)
+    return out.reset_index(drop=True)
+
+
+def _news(own: pd.DataFrame, other: pd.DataFrame) -> bool:
+    """Whether `other` holds a date `own` lacks or a later capture of one it has."""
+    o = own[["date"]].assign(c=own["captured_at"].astype(str) if "captured_at" in own else "")
+    x = other[["date"]].assign(c=other["captured_at"].astype(str) if "captured_at" in other else "")
+    o["date"], x["date"] = pd.to_datetime(o["date"]), pd.to_datetime(x["date"])
+    m = x.merge(o.drop_duplicates("date", keep="last"), on="date", how="left", suffixes=("", "_o"))
+    return bool((m["c_o"].isna() | (m["c"] > m["c_o"])).any())
+
+
 class HistoryArchive:
     """Daily-candle archive under store/history/SYMBOL.parquet.
 
@@ -454,14 +511,39 @@ class HistoryArchive:
     terminal runs — bulk exports can then come from disk even when a source
     throttles. Real data only: the loop never runs in offline mode, and
     upsert() refuses rows from a synthetic source.
+
+    One instrument, one history: read() takes any spelling and unions every
+    file an older version kept it under (RELIANCE and RELIANCE.NS, ^NSEI and
+    NIFTY) by date, the newest capture winning a clash, then keeps the union
+    under the instrument id. Files captured at different times can carry
+    different dividend adjustments (ONGC's two files sat 4% apart, and each
+    file is itself a patchwork of 1-year refreshes), so every capture (one
+    file, one captured_at) is first rebased onto the newest capture by the
+    median price ratio on dates they share, chained through captures that
+    overlap: spliced as they are, each seam would read as a one-day return.
+    A capture that shares no date with any other keeps its prices.
+    `rebased` keeps the factor each row was scaled by.
     """
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = (root or STORE_DIR) / "history"
 
     def _path(self, symbol: str) -> Path:
-        safe = symbol.replace("/", "_").replace("^", "_").replace("=", "_")
+        safe = symbol.replace("/", "_").replace("^", "_").replace("=", "_").replace(":", "_")
         return self.root / f"{safe}.parquet"
+
+    @staticmethod
+    def _key(symbol: str) -> str:
+        """Where a write lands: the spelling as typed while it still means what
+        it meant India-first (every reader of the old files keeps working),
+        else the instrument id, so a US INFY never lands in India's INFY file."""
+        from shunkan.markets import instrument_id, resolve
+
+        try:
+            iid = resolve(symbol).id
+        except ValueError:
+            return symbol
+        return symbol if instrument_id(symbol) == iid else iid
 
     def upsert(self, symbol: str, df: pd.DataFrame, source: str) -> int:
         """Merge daily candles by date (newest wins). Returns rows on disk."""
@@ -478,19 +560,38 @@ class HistoryArchive:
         fresh["source"] = source
         fresh["captured_at"] = _now_utc().isoformat(timespec="seconds")
 
-        prior = _read_parquet(self._path(symbol))
+        path = self._path(self._key(symbol))
+        prior = _read_parquet(path)
         if prior is not None:
             merged = pd.concat([prior, fresh], ignore_index=True)
             merged["date"] = pd.to_datetime(merged["date"])
             merged = merged.drop_duplicates(subset="date", keep="last")
+            if "rebased" in merged:
+                merged["rebased"] = merged["rebased"].fillna(1.0)
         else:
             merged = fresh
         merged = merged.sort_values("date").reset_index(drop=True)
-        _write_parquet(self._path(symbol), merged)
+        _write_parquet(path, merged)
         return len(merged)
 
     def read(self, symbol: str) -> pd.DataFrame | None:
-        return _read_parquet(self._path(symbol))
+        from shunkan.markets import resolve
+
+        try:
+            inst = resolve(symbol)
+        except ValueError:
+            return _read_parquet(self._path(symbol))
+        frames = [(n, df) for n in dict.fromkeys((inst.id, *inst.aliases))
+                  if (df := _read_parquet(self._path(n))) is not None and not df.empty]
+        if not frames:
+            return None
+        own = frames[0][1] if frames[0][0] == inst.id else None
+        if own is not None and not any(_news(own, df) for _, df in frames[1:]):
+            return own
+        merged = _union([df for _, df in frames])
+        if own is None or not merged.equals(own.reset_index(drop=True)):
+            _write_parquet(self._path(inst.id), merged)
+        return merged
 
     def stats(self) -> dict:
         out, total = {}, 0

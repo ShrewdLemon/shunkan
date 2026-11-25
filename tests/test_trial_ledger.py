@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 import shunkan
 from shunkan.backtest import get_strategy
 from shunkan.backtest import trials as trials_mod
-from shunkan.backtest.trials import TrialLedger, TrialLedgerError
+from shunkan.backtest.trials import TrialLedger, fingerprint, TrialLedgerError
 from shunkan.server import create_app
 
 
@@ -322,7 +322,7 @@ def test_index_spellings_are_one_bucket(tmp_path):
         assert led.count(s) == 3 and led.trials(s).n_trials == 3
     assert led.count("BANKNIFTY") == 1
     assert "3 configurations run on NIFTY" in led.trials("^NSEI").source
-    assert set(json.loads((tmp_path / "trials.json").read_text())) == {"NIFTY", "BANKNIFTY"}
+    assert set(json.loads((tmp_path / "trials.json").read_text())) == {"NSE:NIFTY", "NSE:BANKNIFTY"}
 
 
 def test_old_entries_under_an_alias_still_count(tmp_path):
@@ -339,3 +339,20 @@ def test_old_entries_under_an_alias_still_count(tmp_path):
     assert TrialLedger(p).count("^NSEI") == 4
     disk = json.loads(p.read_text())
     assert set(disk["^NSEI"]) == {"f1", "f2"}
+
+
+def test_new_entries_go_under_the_instrument_id_and_old_keys_keep_counting(tmp_path):
+    p = tmp_path / "trials.json"
+    p.write_text(json.dumps({"RELIANCE": {"r1": 0.5}, "RELIANCE.NS": {"r2": 0.1, "r1": None},
+                             "AAPL": {"a1": 1.0}, "BTC-USD": {"b1": 0.2}}))
+    led = TrialLedger(p)
+    assert led.count("RELIANCE") == led.count("NSE:RELIANCE") == led.count("RELIANCE.NS") == 2
+    assert led.count("US:AAPL") == 1 and led.count("NSE:AAPL") == 1
+    assert led.count("CRYPTO:BTC-USD") == led.count("BTC-USD") == 1
+    assert led.record("RELIANCE.NS", {"new": 1}, 0.3) == 3
+    assert led.record("US:AAPL", {"new": 1}, 0.3) == 2 and led.count("NSE:AAPL") == 1
+    disk = json.loads(p.read_text())
+    assert disk["NSE:RELIANCE"] == {fingerprint({"new": 1}): 0.3}
+    assert disk["RELIANCE"] == {"r1": 0.5} and disk["RELIANCE.NS"] == {"r2": 0.1, "r1": None}
+    assert "3 configurations run on RELIANCE" in led.trials("NSE:RELIANCE").source
+    assert led.count("INFY") == 0 and led.count("NI FTY") == 0

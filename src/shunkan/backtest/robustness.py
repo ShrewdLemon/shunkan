@@ -51,7 +51,7 @@ def _kernel(sig: np.ndarray, close: np.ndarray, cost: float = COST) -> np.ndarra
     return pos * bar - turn * cost
 
 
-def _sharpe_rows(r: np.ndarray) -> np.ndarray:
+def _sharpe_rows(r: np.ndarray, periods: int = PERIODS) -> np.ndarray:
     """stats.sharpe per row, its near-zero-spread guard included."""
     r = np.atleast_2d(r)
     if r.shape[1] < 2:
@@ -60,11 +60,11 @@ def _sharpe_rows(r: np.ndarray) -> np.ndarray:
     sd = r.std(axis=1, ddof=1)
     ok = sd > np.maximum(np.abs(mu), 1.0) * 1e-12
     out = np.zeros(r.shape[0])
-    out[ok] = mu[ok] / sd[ok] * math.sqrt(PERIODS)
+    out[ok] = mu[ok] / sd[ok] * math.sqrt(periods)
     return out
 
 
-def _cagr_rows(r: np.ndarray) -> np.ndarray:
+def _cagr_rows(r: np.ndarray, periods: int = PERIODS) -> np.ndarray:
     """stats.cagr of the equity each row compounds to. The engine's equity
     starts after the first bar's return, so the first bar is left out."""
     r = np.atleast_2d(r)
@@ -72,7 +72,7 @@ def _cagr_rows(r: np.ndarray) -> np.ndarray:
     if n < 2:
         return np.zeros(r.shape[0])
     total = np.prod(1.0 + r[:, 1:], axis=1)
-    years = (n - 1) / PERIODS
+    years = (n - 1) / periods
     with np.errstate(invalid="ignore"):
         out = np.where(total > 0, np.abs(total) ** (1.0 / years) - 1.0, -1.0)
     return out
@@ -125,7 +125,7 @@ def _join(hist_build: pd.DataFrame, hist_test: pd.DataFrame) -> pd.DataFrame:
 
 
 def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y: str,
-         others: dict) -> dict:
+         others: dict, periods: int = PERIODS) -> dict:
     """Every (x, y) combination of the declared ranges, run on BUILD and on TEST.
 
     Only the build numbers may be used to choose; the test numbers are shown
@@ -147,8 +147,8 @@ def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y
     nb = len(hist_build)
     rb_, rt_ = _kernel(sig[:, :nb], close[:nb]), _kernel(sig[:, nb:], close[nb:])
     shape = (len(xs), len(ys))
-    bs, ts = _sharpe_rows(rb_).reshape(shape), _sharpe_rows(rt_).reshape(shape)
-    bc, tc = _cagr_rows(rb_).reshape(shape), _cagr_rows(rt_).reshape(shape)
+    bs, ts = _sharpe_rows(rb_, periods).reshape(shape), _sharpe_rows(rt_, periods).reshape(shape)
+    bc, tc = _cagr_rows(rb_, periods).reshape(shape), _cagr_rows(rt_, periods).reshape(shape)
     keys = [f"{x}={c[x]},{y}={c[y]}" for c in combos]
     pi, pj = np.unravel_index(int(np.argmax(bs)), shape)
     di, dj = xs.index(declared[x]["default"]), ys.index(declared[y]["default"])
@@ -307,7 +307,7 @@ def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> d
 
 
 def _walk(sig: np.ndarray, close: np.ndarray, windows: list[tuple[int, int, int, int]],
-          picks: list[int] | None = None) -> list[dict]:
+          picks: list[int] | None = None, periods: int = PERIODS) -> list[dict]:
     """Per window (is_a, is_b, oos_a, oos_b) as bar positions: pick the row with
     the best in-sample Sharpe, freeze it, and run it out of sample. Each slice
     starts flat, as the engine's walk-forward does. `picks` forces the choice,
@@ -315,12 +315,12 @@ def _walk(sig: np.ndarray, close: np.ndarray, windows: list[tuple[int, int, int,
     out = []
     for w, (a, b, c, d) in enumerate(windows):
         r_is = _kernel(sig[:, a:b], close[a:b])
-        sr = _sharpe_rows(r_is)
+        sr = _sharpe_rows(r_is, periods)
         k = int(np.argmax(sr)) if picks is None else int(picks[w])
         oos = _kernel(sig[k:k + 1, c:d], close[c:d])[0]
         out.append({"pick": k, "is_sharpes": sr, "is_sharpe": float(sr[k]),
-                    "is_ann": float(_cagr_rows(r_is[k:k + 1])[0]), "oos": oos,
-                    "oos_sharpe": float(_sharpe_rows(oos[None])[0])})
+                    "is_ann": float(_cagr_rows(r_is[k:k + 1], periods)[0]), "oos": oos,
+                    "oos_sharpe": float(_sharpe_rows(oos[None], periods)[0])})
     return out
 
 
@@ -344,7 +344,7 @@ def _day(ts) -> str:
 
 def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dict,
                  is_years=(2, 3, 4), oos_months=(6, 12), anchored: bool = False,
-                 split: str = "2020-01-01") -> dict:
+                 split: str = "2020-01-01", periods: int = PERIODS) -> dict:
     """Walk-forward as its own out-of-sample design, over the whole history.
 
     For every (in-sample years, out-of-sample months) pair, the cluster grid,
@@ -381,7 +381,7 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
     cluster, trials, default = [], [], None
     for iy, om in pairs:
         wins = _windows(idx, iy, om, anchored)
-        runs = _walk(sig, close, wins)
+        runs = _walk(sig, close, wins, periods=periods)
         rows, rets = [], []
         for (a, b, c, d), r in zip(wins, runs):
             first, last = idx[c], idx[d - 1]
@@ -406,19 +406,20 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
             stitched = pd.concat(rets)
             arr = stitched.to_numpy()[None]
             is_ann = float(np.mean([r["is_ann"] for r in runs]))
-            oos_ann = float(_cagr_rows(arr)[0])
+            oos_ann = float(_cagr_rows(arr, periods)[0])
             picks = [tuple(w["pick"].values()) for w in rows]
             changes = sum(p != q for p, q in zip(picks, picks[1:]))
             tail = stitched[stitched.index >= cut].to_numpy()
             row.update({
-                "oos_sharpe": float(_sharpe_rows(arr)[0]), "oos_cagr": oos_ann,
+                "oos_sharpe": float(_sharpe_rows(arr, periods)[0]), "oos_cagr": oos_ann,
                 "is_ann_return": is_ann, "oos_ann_return": oos_ann,
                 "wfe": oos_ann / is_ann if is_ann > 0 else None,
                 "share_profitable": float(np.mean([w["oos_return"] > 0 for w in rows])),
                 "pick_changes": int(changes),
                 "stability": 1.0 - changes / (len(rows) - 1) if len(rows) > 1 else 1.0,
                 "test_windows": sum(w["period"] == "test" for w in rows),
-                "test_oos_sharpe": float(_sharpe_rows(tail[None])[0]) if len(tail) > 1 else None,
+                "test_oos_sharpe": (float(_sharpe_rows(tail[None], periods)[0])
+                                    if len(tail) > 1 else None),
             })
             if (iy, om) == want:
                 bar = pd.Series(close, index=idx).pct_change().loc[stitched.index]
@@ -508,7 +509,8 @@ def _place(lengths: np.ndarray, t: int, rng) -> np.ndarray:
     return np.cumsum(mark)[:t]
 
 
-def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: int = 0) -> dict:
+def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: int = 0,
+                 periods: int = PERIODS) -> dict:
     """The model against random strategies with the same entries and holds.
 
     `positions` is the position held each bar (BacktestResult.positions).
@@ -528,7 +530,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
     def rets(p):
         return p * bar - np.abs(np.diff(p, axis=-1, prepend=0.0)) * COST
 
-    model = float(_sharpe_rows(rets(pos)[None])[0])
+    model = float(_sharpe_rows(rets(pos)[None], periods)[0])
     runs = _runs(pos)
     base = {"model_sharpe": model, "n_entries": int(len(runs)),
             "bars_held": int(runs[:, 1].sum()) if len(runs) else 0, "n": n}
@@ -537,7 +539,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
                 "reason": "the model never entered"}
     rng = np.random.default_rng(seed)
     sims = np.vstack([_place(runs[:, 1], len(pos), rng) for _ in range(n)])
-    null = _sharpe_rows(rets(sims))
+    null = _sharpe_rows(rets(sims), periods)
     p = float((np.sum(null >= model) + 1) / (n + 1))
     return {**base, "null_sharpes": null.tolist(),
             "null": {f"p{q}": float(np.percentile(null, q)) for q in (5, 50, 95)},
@@ -550,7 +552,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
 
 
 def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, settings: dict,
-           pct: float = 0.10, n: int = 50, seed: int = 0) -> dict:
+           pct: float = 0.10, n: int = 50, seed: int = 0, periods: int = PERIODS) -> dict:
     """Nudge every declared setting at once by up to +-pct and run it again.
 
     A model whose test Sharpe needs its exact numbers is a fit, not an idea.
@@ -603,8 +605,8 @@ def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, setting
     sig = _signals(code, full, combos)
     close = _close(full)
     nb = len(hist_build)
-    bs = _sharpe_rows(_kernel(sig[:, :nb], close[:nb]))
-    ts = _sharpe_rows(_kernel(sig[:, nb:], close[nb:]))
+    bs = _sharpe_rows(_kernel(sig[:, :nb], close[:nb]), periods)
+    ts = _sharpe_rows(_kernel(sig[:, nb:], close[nb:]), periods)
 
     def q(v):
         return {"min": float(v.min()), "median": float(np.median(v)), "max": float(v.max()),
