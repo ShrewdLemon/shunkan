@@ -5,6 +5,17 @@ tested after it, counted in the trial ledger, and kept. The board ranks by the
 deflated Sharpe recomputed against today's trial count, not the count when the
 run happened: the first model tried must not keep the pass it got for being
 first.
+
+A robustness run searches the model's declared settings, and every result it
+shows is a trial: each cell of the parameter map (seen on the build and test
+maps), each jitter draw (seen in its distribution), and each walk-forward
+design (one in-sample years x out-of-sample months pair, rolling or anchored)
+is one ledger configuration on the symbol. A walk-forward design is one trial,
+not one per in-sample window backtest: the window searches are one selection
+procedure whose output is already out of sample, and counting them (about
+12,000 per symbol) would wreck every other model's deflated Sharpe without
+measuring any choice the user made. The stage-1 run inside it is deflated
+after the search is recorded, so the search is counted against it.
 """
 
 from __future__ import annotations
@@ -14,6 +25,7 @@ import json
 import math
 import re
 import shutil
+import time
 import uuid
 from datetime import date
 from importlib import resources
@@ -23,14 +35,16 @@ import numpy as np
 import pandas as pd
 
 from shunkan._lock import exclusive
+from shunkan.backtest import robustness as rb
 from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.engine import BacktestConfig, run_backtest
-from shunkan.backtest.trials import TrialLedger
+from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
 from shunkan.data.provider import SyntheticProvider
 from shunkan.markets import canonical_symbol
 from shunkan.script import run_script
+from shunkan.script import settings as declared_settings
 from shunkan.script.engine import MAX_SOURCE_CHARS
 from shunkan.store import HistoryArchive
 
@@ -43,6 +57,12 @@ STALE_DAYS = 5
 COLS = ["open", "high", "low", "close", "volume"]
 LABELS = {"green": "likely fine", "amber": "possibly overfit", "red": "probably overfit"}
 CURVES = ("equity", "hold_equity")
+SUMMARY = ("id", "test_sharpe", "build_sharpe", "hold_sharpe", "dsr", "expected_max_sharpe",
+           "p_timing", "timing_significant", "passes", "verdict", "trials")
+WF_IS_YEARS, WF_OOS_MONTHS, WF_DEFAULT = (2, 3, 4), (6, 12), (3, 12)
+JITTER_PCT, JITTER_N = 0.10, 50
+MIN_BUILD = 252
+ROBUST = "robustness"
 
 
 class UnknownModel(ValueError):
@@ -190,7 +210,7 @@ class Lab:
         span = f"{df.index[0].date()} to {df.index[-1].date()}, {len(df):,} days"
         return f"{head}: {span}" + (f"; {extra}" if extra else "")
 
-    def run(self, name: str, symbols=("NIFTY", "BANKNIFTY"), split: str = "2020-01-01") -> list[dict]:
+    def _code(self, name: str) -> str:
         p = self._path(name)
         self._seed()
         if not p.exists():
@@ -199,18 +219,23 @@ class Lab:
         if sb.hypothesis(code) is None:
             raise NoHypothesis(f"{name} has no '# hypothesis:' line. Write down what should "
                              "happen before running it, or any result will look expected.")
+        return code
+
+    def _prepare(self, name: str, code: str, symbol: str, cut: pd.Timestamp):
+        px, note = self.history(symbol)
+        sig = run_script(code, px).signal
+        if sig is None:
+            raise ValueError(f"{name} never calls long_when, short_when or exit_when")
+        test = px[px.index >= cut]
+        if len(test) < 80:
+            raise ValueError(f"{symbol}: only {len(test)} days after {cut.date()}; "
+                             "the timing test needs 80")
+        return canonical_symbol(symbol), px, note, sig, test
+
+    def run(self, name: str, symbols=("NIFTY", "BANKNIFTY"), split: str = "2020-01-01") -> list[dict]:
+        code = self._code(name)
         cut = pd.Timestamp(split)
-        prepared = []
-        for symbol in symbols:
-            px, note = self.history(symbol)
-            sig = run_script(code, px).signal
-            if sig is None:
-                raise ValueError(f"{name} never calls long_when, short_when or exit_when")
-            test = px[px.index >= cut]
-            if len(test) < 80:
-                raise ValueError(f"{symbol}: only {len(test)} days after {cut.date()}; "
-                                 "the timing test needs 80")
-            prepared.append((canonical_symbol(symbol), px, note, sig, test))
+        prepared = [self._prepare(name, code, symbol, cut) for symbol in symbols]
         return [self._run_one(name, code, sym, px, note, sig, test, cut)
                 for sym, px, note, sig, test in prepared]
 
@@ -275,7 +300,7 @@ class Lab:
             with self.runs_path.open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
 
-    def _runs(self) -> list[dict]:
+    def _lines(self) -> list[dict]:
         if not self.runs_path.exists():
             return []
         out = []
@@ -288,19 +313,28 @@ class Lab:
                 out.append(r)
         return out
 
+    def _runs(self) -> list[dict]:
+        return [r for r in self._lines() if r.get("kind") != ROBUST]
+
+    def _robust_lines(self) -> list[dict]:
+        return [r for r in self._lines() if r.get("kind") == ROBUST]
+
     def _count(self, sym: str, runs: list[dict], extra=()) -> tuple[SearchTrials, dict]:
         """The ledger's count, floored at the distinct (code, split) pairs the
-        runs file holds for the symbol: a lost or restarted ledger must never
+        runs file holds for the symbol plus the search configurations its
+        robustness runs recorded: a lost or restarted ledger must never
         deflate a run at fewer trials than the Lab itself ran."""
         t = self.ledger.trials(sym)
         seen = {(r["code_sha256"], r.get("split")) for r in runs
                 if r.get("code_sha256") and canonical_symbol(r["symbol"]) == sym} | set(extra)
+        for r in self._robust_lines():
+            seen |= set((r.get("trial_fps") or {}).get(sym) or [])
         info = {"n": t.n_trials, "source": t.source, "spread_used": t.sharpe_std or 1.0,
                 "ledger_n": t.n_trials, "runs_n": len(seen), "set_by": "ledger"}
         if len(seen) <= t.n_trials:
             return t, info
-        src = (f"{len(seen)} distinct model versions run on {sym} in the Lab's runs file; "
-               f"the ledger has fewer ({t.source})")
+        src = (f"{len(seen)} distinct model versions and searched settings run on {sym} in "
+               f"the Lab's runs file; the ledger has fewer ({t.source})")
         info.update(n=len(seen), source=src, set_by="runs")
         return SearchTrials(n_trials=len(seen), sharpe_std=t.sharpe_std, source=src), info
 
@@ -392,3 +426,275 @@ class Lab:
                        for k, g in sorted(models.items())},
         }
         return clean({"rows": rows, "symbols": symbols, "gauges": gauges})
+
+    def trial_counts(self, symbols) -> dict:
+        runs = self._runs()
+        out = {}
+        for s in symbols:
+            sym = canonical_symbol(s)
+            info = self._count(sym, runs)[1]
+            out[sym] = {k: info[k] for k in ("n", "source", "ledger_n", "runs_n", "set_by")}
+        return out
+
+    @staticmethod
+    def _axes(declared: list[dict], x, y) -> tuple:
+        names = [d["name"] for d in declared]
+        for v in (x, y):
+            if v is not None and v not in names:
+                raise ValueError(f"'{v}' is not a declared setting; declared: "
+                                 f"{', '.join(names) or 'none'}")
+        if x is not None and x == y:
+            raise ValueError("the map needs two different settings")
+        if len(names) < 2:
+            noun = "setting" if len(names) == 1 else "settings"
+            return None, None, {}, (f"the model declares {len(names)} {noun}; the map needs two "
+                                    "('# setting: name = 200 range 100..300 step 25')")
+        x = x or next(n for n in names if n != y)
+        y = y or next(n for n in names if n != x)
+        held = {d["name"]: d["default"] for d in declared if d["name"] not in (x, y)}
+        note = None
+        if held:
+            note = (f"the map searches {x} and {y}; "
+                    + ", ".join(f"{k} is held at {v}" for k, v in held.items())
+                    + " (its default)")
+        return x, y, held, note
+
+    def robustness(self, name: str, symbol: str, x: str | None = None, y: str | None = None,
+                   split: str = "2020-01-01") -> dict:
+        """The model judged on more than one history and one setting.
+
+        All searching (the map, jitter, the walk-forward windows' in-sample
+        picks) chooses on build-period numbers only; the test period is
+        shown, never searched. The search is recorded in the ledger before
+        the stage-1 run on the same symbol, so that run's deflated Sharpe
+        pays for it. Results go to robust/<id>.json and one lean line in
+        runs.jsonl, which the board ignores.
+        """
+        t_all = time.perf_counter()
+        code = self._code(name)
+        cut = pd.Timestamp(split)
+        declared = declared_settings(code)
+        x, y, held, map_note = self._axes(declared, x, y)
+        sym, px, note, sig, test = self._prepare(name, code, symbol, cut)
+        build = px[px.index < cut]
+        if len(build) < MIN_BUILD:
+            raise ValueError(f"{sym}: only {len(build)} days before {cut.date()}; the search "
+                             f"needs {MIN_BUILD} days to build on")
+        other = "BANKNIFTY" if sym == "NIFTY" else "NIFTY"
+        try:
+            cross_prep, cross_err = self._prepare(name, code, other, cut), None
+        except ValueError as exc:
+            cross_prep, cross_err = None, str(exc)
+
+        sha, split_s = _sha(code), str(cut.date())
+        base = {"model": name, "code": sha, "symbol": sym}
+        secs: dict[str, float] = {}
+        added = {"before": self.ledger.count(sym)}
+        last = added["before"]
+        fps: list[str] = []
+
+        def record(kind, items):
+            nonlocal last
+            fps.extend(fingerprint(c) for c, _ in items)
+            n = self.ledger.record_many(sym, items) if items else last
+            added[kind], last = n - last, n
+
+        def timed(key, fn, *a, **k):
+            t0 = time.perf_counter()
+            out = fn(*a, **k)
+            secs[key] = time.perf_counter() - t0
+            return out
+
+        grid = plateaus = pbo = wf = None
+        if x:
+            g = timed("grid", rb.grid, build, test, code, x, y, held)
+            ts = np.ravel(g["test_sharpe"])
+            record("grid", [({**base, "kind": "lab-grid", "split": split_s, "settings": t["settings"]},
+                             ts[k]) for k, t in enumerate(g["trials"])])
+            plateaus = {k: {**rb.plateau(g["build_sharpe"], g[k]["i"], g[k]["j"]),
+                            "settings": g[k]["settings"]} for k in ("peak", "default")}
+            pbo = timed("pbo", rb.pbo_cscv, g["returns_build"])
+            grid = {k: v for k, v in g.items() if k not in ("returns_build", "trials")}
+            t0 = time.perf_counter()
+            roll = rb.walk_forward(px, code, x, y, held, WF_IS_YEARS, WF_OOS_MONTHS, split=split_s)
+            anch = rb.walk_forward(px, code, x, y, held, (WF_DEFAULT[0],), (WF_DEFAULT[1],),
+                                   anchored=True, split=split_s)
+            secs["walk_forward"] = time.perf_counter() - t0
+            ranges = {x: g["xs"], y: g["ys"]}
+            record("walk_forward", [
+                ({**base, "kind": "lab-wf", "is_years": c["is_years"], "oos_months": c["oos_months"],
+                  "anchored": w["anchored"], "x": x, "y": y, "ranges": ranges, "held": held},
+                 c["oos_sharpe"])
+                for w in (roll, anch) for c in w["cluster"] if c["windows"]])
+            wf = {k: self._wf_view(w) for k, w in (("rolling", roll), ("anchored", anch))}
+        else:
+            added["grid"] = added["walk_forward"] = 0
+
+        jit = None
+        if declared:
+            j = timed("jitter", rb.jitter, build, test, code, {}, JITTER_PCT, JITTER_N)
+            record("jitter", [({**base, "kind": "lab-jitter", "split": split_s,
+                                "settings": d["settings"]}, d["test_sharpe"]) for d in j["draws"]])
+            jit = {k: v for k, v in j.items() if k != "trials"}
+        else:
+            added["jitter"] = 0
+
+        t0 = time.perf_counter()
+        run = self._run_one(name, code, sym, px, note, sig, test, cut)
+        secs["run"] = time.perf_counter() - t0
+        added["run"] = self.ledger.count(sym) - last
+        added["after"] = last + added["run"]
+
+        t0 = time.perf_counter()
+        bt = run_backtest(test, sig.loc[test.index], CFG)
+        mc = rb.trade_monte_carlo(bt.trades)
+        rand = rb.random_entry(test, bt.positions)
+        secs["trade_mc_random_entry"] = time.perf_counter() - t0
+
+        cross, cross_added = None, None
+        if cross_prep is not None:
+            t0 = time.perf_counter()
+            before = self.ledger.count(cross_prep[0])
+            c = self._run_one(name, code, *cross_prep, cut)
+            n = self.ledger.count(cross_prep[0])
+            cross_added = {"before": before, "run": n - before, "after": n}
+            cross = {"symbol": c["symbol"], **{k: c.get(k) for k in SUMMARY}}
+            secs["cross"] = time.perf_counter() - t0
+
+        if pbo and pbo.get("logits"):
+            pbo["logits"] = [round(v, 4) for v in pbo["logits"]]
+        if rand.get("null_sharpes"):
+            rand["null_sharpes"] = [round(v, 4) for v in rand["null_sharpes"]]
+        why = (map_note if not x else None, None if declared else
+               "the model declares 0 settings, so there is nothing to nudge")
+        steps = self._funnel(code, sym, run, plateaus, pbo, wf, rand, jit, cross,
+                             why, cross_err or f"{other} not run")
+        out = rb.funnel(steps)
+        survived = sum(f["survives"] for f in out)
+        stop = next((f["step"] for f in out if not f["survives"]), None)
+        verdict = (f"survives all {len(out)} checks" if stop is None else
+                   f"survives {survived} of {len(out)} checks; stops at '{stop}'")
+        secs["total"] = time.perf_counter() - t_all
+        ts_now = self._now()
+        rid = f"{ts_now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
+        result = clean({
+            "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
+            "model": name, "symbol": sym, "code_sha256": sha, "split": split_s,
+            "hypothesis": sb.hypothesis(code), "data": run["data"],
+            "settings": [{k: d[k] for k in ("name", "default", "lo", "hi", "step", "values", "int")}
+                         for d in declared],
+            "x": x, "y": y, "held": held, "map_note": map_note,
+            "run": {"symbol": sym, **{k: run.get(k) for k in SUMMARY}},
+            "grid": grid, "plateau": plateaus, "pbo": pbo, "walk_forward": wf,
+            "trade_mc": mc, "random_entry": rand, "jitter": jit, "cross": cross,
+            "funnel": out, "survived": survived, "verdict": verdict,
+            "trials_added": {sym: added, **({cross["symbol"]: cross_added} if cross else {})},
+            "seconds": secs,
+        })
+        self._store_robust(result, {sym: sorted(set(fps))})
+        return result
+
+    @staticmethod
+    def _wf_view(w: dict) -> dict:
+        d = w["default"]
+        if d is not None:
+            d = {**d, "equity": _weekly(d["equity"])}
+        return {"anchored": w["anchored"], "split": w["split"], "held": w["held"],
+                "cluster": w["cluster"], "default": d, "n_backtests": w["n_backtests"]}
+
+    @staticmethod
+    def _funnel(code, sym, run, plateaus, pbo, wf, rand, jit, cross, whys, cross_why) -> list:
+        why, why_jitter = whys
+        def na(reason):
+            return f"not measured: {reason}; an unmeasured check does not pass"
+
+        def num(v, f="{:.2f}"):
+            return "n/a" if v is None else f.format(v)
+
+        steps = [("written hypothesis", True, sb.hypothesis(code))]
+        ts, hs = run.get("test_sharpe"), run.get("hold_sharpe")
+        steps.append(("test Sharpe beats holding", None if ts is None or hs is None else ts > hs,
+                      f"test Sharpe {num(ts)} against {num(hs)} for buy-and-hold"))
+        dsr, n = run.get("dsr"), (run.get("trials") or {}).get("n")
+        steps.append(("deflated Sharpe > 0.95", None if dsr is None else dsr > 0.95,
+                      f"DSR {num(dsr)} at {n} trials on {sym}, this search included"))
+        p = run.get("p_timing")
+        steps.append(("timing p < 0.05", None if p is None else p < 0.05,
+                      f"block-permutation p = {num(p, '{:.3f}')}"))
+        if plateaus is None:
+            steps.append(("not an isolated peak", None, na(why)))
+        else:
+            d, k = plateaus["default"], plateaus["peak"]
+            fmt = lambda s: ", ".join(f"{a}={b}" for a, b in s.items())  # noqa: E731
+            steps.append(("not an isolated peak", not d["isolated"],
+                          f"as written ({fmt(d['settings'])}): {d['verdict']}. Build peak "
+                          f"({fmt(k['settings'])}): {k['verdict']}"))
+        if pbo is None:
+            steps.append(("PBO < 0.5", None, na(why)))
+        elif pbo["pbo"] is None:
+            steps.append(("PBO < 0.5", None, na(pbo["reason"])))
+        else:
+            steps.append(("PBO < 0.5", pbo["pbo"] < 0.5, pbo["verdict"]))
+        if wf is None:
+            steps.append(("walk-forward efficiency >= 0.5", None, na(why)))
+        else:
+            d = wf["rolling"]["default"]
+            if d is None:
+                steps.append(("walk-forward efficiency >= 0.5", None,
+                              na("the history is too short for a 3-year / 12-month walk-forward")))
+            elif d["wfe"] is None:
+                steps.append(("walk-forward efficiency >= 0.5", None,
+                              na("the in-sample picks did not make money, so there is no "
+                                 "efficiency to measure")))
+            else:
+                steps.append(("walk-forward efficiency >= 0.5", d["wfe"] >= 0.5,
+                              f"3y in-sample / 12m out: out-of-sample keeps {d['wfe']:.0%} of the "
+                              f"in-sample return over {len(d['windows'])} windows"))
+        if rand.get("p") is None:
+            steps.append(("random entries p < 0.05", None, na(rand.get("reason", "no entries"))))
+        else:
+            steps.append(("random entries p < 0.05", rand["p"] < 0.05, rand["verdict"]))
+        if jit is None:
+            steps.append(("jitter keeps test Sharpe positive", None, na(why_jitter)))
+        else:
+            t = jit["test"]
+            steps.append(("jitter keeps test Sharpe positive", t["share_positive"] > 0.5,
+                          f"{t['share_positive']:.0%} of {jit['n']} versions nudged by up to "
+                          f"{jit['pct']:.0%} are positive on test (median {t['median']:.2f}, "
+                          f"min {t['min']:.2f})"))
+        if cross is None:
+            steps.append(("works on the other index", None, na(cross_why)))
+        else:
+            cs = cross.get("test_sharpe")
+            steps.append(("works on the other index", None if cs is None else cs > 0,
+                          f"{cross['symbol']} test Sharpe {num(cs)}, DSR {num(cross.get('dsr'))} "
+                          f"at {(cross.get('trials') or {}).get('n')} trials there"))
+        return steps
+
+    def _store_robust(self, result: dict, fps: dict) -> None:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        (self.root / "robust").mkdir(exist_ok=True)
+        rid = result["id"]
+        tmp = self.root / "robust" / f"{rid}.tmp"
+        tmp.write_text(json.dumps(result, allow_nan=False))
+        tmp.replace(self.root / "robust" / f"{rid}.json")
+        line = {k: result[k] for k in ("id", "ts", "kind", "model", "symbol", "code_sha256",
+                                       "split", "x", "y", "survived", "verdict")}
+        line["trial_fps"] = fps
+        with exclusive(self.root / "runs.lock"):
+            with self.runs_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+    def robustness_latest(self, name: str, symbol: str) -> dict:
+        sym = str(symbol).upper()
+        if not isinstance(name, str) or not NAME.fullmatch(name) or not SYMBOL.fullmatch(sym):
+            raise UnknownRun(f"no robustness run for {name!r} on {symbol!r}")
+        sym = canonical_symbol(sym)
+        for r in reversed(self._robust_lines()):
+            if r["model"] == name and canonical_symbol(r["symbol"]) == sym \
+                    and RUN_ID.fullmatch(str(r["id"])):
+                try:
+                    return json.loads((self.root / "robust" / f"{r['id']}.json").read_text())
+                except (OSError, ValueError):
+                    continue
+        raise UnknownRun(f"no robustness run for {name} on {sym}")

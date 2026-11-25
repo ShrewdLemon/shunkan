@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.trials import TrialLedger
 from shunkan.data.provider import SyntheticProvider
 from shunkan.lab import Lab
@@ -380,3 +381,229 @@ def test_models_and_runs_carry_the_code_hash(tmp_path):
     assert run["code_sha256"] == saved["code_sha256"]
     edited = lab.save("m", MODEL.replace("50", "60"))
     assert edited["code_sha256"] != run["code_sha256"]
+
+
+OLD_EXAMPLES = {
+    "01_trend_calm": "trend = sma(close, 200)\nvol = stdev(change(close), 20)\ncalm = vol < sma(vol, 250)\n"
+                     "long_when(close > trend and calm)\nexit_when(close < trend or vol > sma(vol, 250))\n",
+    "02_donchian": "long_when(close > shift(highest(high, 55), 1))\n"
+                   "exit_when(close < shift(lowest(low, 20), 1))\n",
+    "03_rsi2_pullback": "up = close > sma(close, 200)\nlong_when(rsi(close, 2) < 10 and up)\n"
+                        "exit_when(close > sma(close, 5))\n",
+    "04_tsmom_12m": "long_when(change(close, 252) > 0)\nexit_when(change(close, 252) < 0)\n",
+    "05_golden_cross": "long_when(cross_above(sma(close, 50), sma(close, 200)))\n"
+                       "exit_when(cross_below(sma(close, 50), sma(close, 200)))\n",
+    "06_three_down": "d = change(close, 1)\nlong_when(d < 0 and shift(d, 1) < 0 and shift(d, 2) < 0)\n"
+                     "exit_when(d > 0)\n",
+}
+
+
+def _example(name):
+    return resources.files("shunkan.lab").joinpath("examples", f"{name}.shn").read_text()
+
+
+@pytest.mark.parametrize("name", sorted(OLD_EXAMPLES))
+def test_examples_keep_their_signals_at_default_settings(name):
+    from shunkan.backtest.engine import run_backtest
+    from shunkan.lab.lab import CFG
+    from shunkan.script import run_script, settings
+
+    code = _example(name)
+    px = _bars(date(2026, 11, 20), 1800, seed=4)
+    old, new = run_script(OLD_EXAMPLES[name], px).signal, run_script(code, px).signal
+    pd.testing.assert_series_equal(old, new)
+    a, b = run_backtest(px, old, CFG), run_backtest(px, new, CFG)
+    pd.testing.assert_series_equal(a.positions, b.positions)
+    assert (a.positions > 0).any()
+    declared = settings(code)
+    if name == "06_three_down":
+        assert declared == [] and "settings added" not in code
+    else:
+        assert len(declared) == 2 and "# settings added 25-Nov-2026" in code
+        assert not [w for w in sb.lint(code) if "setting" in w]
+        assert sb.param_count(code) <= sb.param_count(OLD_EXAMPLES[name])
+
+
+def test_an_existing_install_keeps_its_model_files(tmp_path):
+    lab = _lab(tmp_path)
+    d = tmp_path / "lab" / "models"
+    d.mkdir(parents=True)
+    mine = "# hypothesis: old\n" + OLD_EXAMPLES["01_trend_calm"]
+    (d / "01_trend_calm.shn").write_text(mine)
+    assert [m["name"] for m in lab.models()] == ["01_trend_calm"]
+    lab.save("other", MODEL)
+    assert (d / "01_trend_calm.shn").read_text() == mine
+
+
+def _fp(cfg):
+    from shunkan.backtest.trials import fingerprint
+    return fingerprint(cfg)
+
+
+@pytest.fixture(scope="module")
+def robust(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("robust")
+    lab = _lab(tmp)
+    lab.models()
+    before = {s: lab.ledger.count(s) for s in ("NIFTY", "BANKNIFTY")}
+    return lab, lab.robustness("01_trend_calm", "NIFTY"), before
+
+
+def test_robustness_shape_and_saved(robust):
+    lab, r, _ = robust
+    json.dumps(r, allow_nan=False)
+    assert r["kind"] == "robustness" and r["model"] == "01_trend_calm" and r["symbol"] == "NIFTY"
+    assert r["x"] == "trend" and r["y"] == "volwin" and r["held"] == {} and r["map_note"] is None
+    assert [s["name"] for s in r["settings"]] == ["trend", "volwin"]
+    g = r["grid"]
+    assert g["xs"] == list(range(100, 301, 25)) and g["ys"] == list(range(10, 41, 5))
+    assert g["cells"] == 63 and len(g["build_sharpe"]) == 9 and len(g["test_sharpe"][0]) == 7
+    assert "returns_build" not in g and "trials" not in g
+    assert g["default"]["settings"] == {"trend": 200, "volwin": 20}
+    assert set(r["plateau"]) == {"peak", "default"}
+    assert r["pbo"]["n_configs"] == 63 and r["pbo"]["pbo"] is not None
+    wf = r["walk_forward"]
+    assert [(c["is_years"], c["oos_months"]) for c in wf["rolling"]["cluster"]] == [
+        (2, 6), (2, 12), (3, 6), (3, 12), (4, 6), (4, 12)]
+    assert [(c["is_years"], c["oos_months"]) for c in wf["anchored"]["cluster"]] == [(3, 12)]
+    d = wf["rolling"]["default"]
+    assert d["is_years"] == 3 and d["windows"] and d["equity"][0][1] == 1.0
+    assert "trials" not in wf["rolling"]
+    assert r["trade_mc"]["n_trades"] > 0 and r["random_entry"]["n"] == 1000
+    assert r["jitter"]["n"] == 50 and "trials" not in r["jitter"]
+    run, cross = r["run"], r["cross"]
+    assert run["test_sharpe"] is not None and run["id"] and run["symbol"] == "NIFTY"
+    assert cross["symbol"] == "BANKNIFTY" and cross["test_sharpe"] is not None
+    steps = [f["step"] for f in r["funnel"]]
+    assert len(steps) == 10 and steps[0] == "written hypothesis"
+    assert steps[-1] == "works on the other index"
+    alive = [f["survives"] for f in r["funnel"]]
+    assert alive == sorted(alive, reverse=True)
+    assert r["survived"] == sum(alive) and r["verdict"]
+    assert all(isinstance(f["detail"], str) and f["detail"] for f in r["funnel"])
+    saved = json.loads((lab.root / "robust" / f"{r['id']}.json").read_text())
+    assert saved == r
+    assert lab.robustness_latest("01_trend_calm", "^NSEI") == r
+    lines = [json.loads(x) for x in lab.runs_path.read_text().splitlines()]
+    rob = [x for x in lines if x.get("kind") == "robustness"]
+    assert len(rob) == 1 and rob[0]["id"] == r["id"] and len(json.dumps(rob[0])) < 8000
+    assert all(x.get("kind") != "robustness" for x in lab.board()["rows"])
+    assert sorted((x["model"], x["symbol"]) for x in lab.board()["rows"]) == [
+        ("01_trend_calm", "BANKNIFTY"), ("01_trend_calm", "NIFTY")]
+    assert set(r["seconds"]) >= {"grid", "walk_forward", "jitter", "total"}
+
+
+def test_robustness_counts_every_visible_result(robust):
+    lab, r, before = robust
+    t = r["trials_added"]["NIFTY"]
+    jit = {json.dumps(d["settings"], sort_keys=True) for d in r["jitter"]["draws"]}
+    assert t["before"] == before["NIFTY"] == 0
+    assert t["grid"] == 63 and t["walk_forward"] == 7 and 1 <= t["jitter"] <= len(jit)
+    assert t["run"] == 1 and t["after"] == 63 + 7 + t["jitter"] + 1
+    assert lab.ledger.count("NIFTY") == t["after"]
+    assert r["run"]["trials"]["n"] == t["after"]
+    assert r["trials_added"]["BANKNIFTY"] == {"before": 0, "run": 1, "after": 1}
+    assert r["cross"]["trials"]["n"] == 1
+    sha = r["code_sha256"]
+    fps = lab.ledger._bucket("NIFTY")
+    cell = {"kind": "lab-grid", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
+            "split": "2020-01-01", "settings": {"trend": 125, "volwin": 35}}
+    assert _fp(cell) in fps
+    wf = {"kind": "lab-wf", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
+          "is_years": 3, "oos_months": 12, "anchored": True, "x": "trend", "y": "volwin",
+          "ranges": {"trend": r["grid"]["xs"], "volwin": r["grid"]["ys"]}, "held": {}}
+    assert _fp(wf) in fps and _fp({**wf, "anchored": False}) in fps
+    draw = r["jitter"]["draws"][0]["settings"]
+    assert _fp({"kind": "lab-jitter", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
+                "split": "2020-01-01", "settings": draw}) in fps
+
+
+def test_robustness_rerun_adds_no_trials_and_floors_a_lost_ledger(robust):
+    lab, r, _ = robust
+    n = lab.ledger.count("NIFTY")
+    again = lab.robustness("01_trend_calm", "NIFTY")
+    assert lab.ledger.count("NIFTY") == n
+    assert again["trials_added"]["NIFTY"]["after"] == n
+    assert {k: v for k, v in again["trials_added"]["NIFTY"].items() if k not in ("before", "after")} \
+        == {"grid": 0, "walk_forward": 0, "jitter": 0, "run": 0}
+    assert lab.robustness_latest("01_trend_calm", "NIFTY")["id"] == again["id"] != r["id"]
+    fresh = Lab(lab.root, lab.provider, TrialLedger(), lab.archive)
+    t = fresh.board()["symbols"]["NIFTY"]["trials"]
+    assert t["set_by"] == "runs" and t["n"] == n
+
+
+def test_robustness_dsr_counts_the_search(robust):
+    lab, r, _ = robust
+    run = r["run"]
+    dsr = next(f for f in r["funnel"] if f["step"] == "deflated Sharpe > 0.95")
+    assert str(run["trials"]["n"]) in dsr["detail"]
+    assert dsr["passed"] == (run["dsr"] > 0.95)
+
+
+def test_robustness_without_settings_reports_what_it_cannot_measure(tmp_path):
+    lab = _lab(tmp_path)
+    r = lab.robustness("06_three_down", "BANKNIFTY")
+    json.dumps(r, allow_nan=False)
+    assert r["grid"] is None and r["plateau"] is None and r["pbo"] is None
+    assert r["walk_forward"] is None and r["jitter"] is None
+    assert "needs two" in r["map_note"]
+    assert r["trade_mc"]["n_trades"] > 0 and r["random_entry"]["p"] is not None
+    assert r["cross"]["symbol"] == "NIFTY"
+    by = {f["step"]: f for f in r["funnel"]}
+    for step in ("not an isolated peak", "PBO < 0.5", "walk-forward efficiency >= 0.5",
+                 "jitter keeps test Sharpe positive"):
+        assert by[step]["status"] == "n/a" and by[step]["survives"] is False
+        assert "not measured" in by[step]["detail"] and "0 settings" in by[step]["detail"]
+    assert r["trials_added"]["BANKNIFTY"] == {"before": 0, "grid": 0, "walk_forward": 0,
+                                              "jitter": 0, "run": 1, "after": 1}
+
+
+def test_robustness_axes_and_held_settings(tmp_path):
+    lab = _lab(tmp_path)
+    code = ("# hypothesis: a fast average above a slow one keeps rising\n"
+            "# setting: fast = 20 range 10..30 step 10\n"
+            "# setting: slow = 100 range 80..120 step 20\n"
+            "# setting: lag = 1 range 1..2 step 1\n"
+            "long_when(shift(sma(close, fast), lag) > sma(close, slow))\n"
+            "exit_when(shift(sma(close, fast), lag) < sma(close, slow))\n")
+    lab.save("three", code)
+    r = lab.robustness("three", "NIFTY", x="slow", y="lag")
+    assert (r["x"], r["y"], r["held"]) == ("slow", "lag", {"fast": 20})
+    assert "fast" in r["map_note"] and "held" in r["map_note"]
+    assert r["grid"]["cells"] == 6 and r["trials_added"]["NIFTY"]["grid"] == 6
+    assert set(r["jitter"]["draws"][0]["settings"]) == {"fast", "slow", "lag"}
+    only_y = lab.robustness("three", "NIFTY", y="fast")
+    assert (only_y["x"], only_y["y"]) == ("slow", "fast")
+    for bad in ({"x": "nope"}, {"x": "fast", "y": "fast"}):
+        with pytest.raises(ValueError):
+            lab.robustness("three", "NIFTY", **bad)
+
+
+def test_robustness_refusals(tmp_path):
+    from shunkan.lab.lab import NoHypothesis, UnknownModel, UnknownRun
+
+    lab = _lab(tmp_path)
+    lab.save("bare", "long_when(close > sma(close, 50))\nexit_when(close < sma(close, 50))\n")
+    with pytest.raises(NoHypothesis):
+        lab.robustness("bare", "NIFTY")
+    with pytest.raises(UnknownModel):
+        lab.robustness("nope", "NIFTY")
+    with pytest.raises(ValueError):
+        lab.robustness("01_trend_calm", "NIFTY", split="1990-01-01")
+    for args in (("01_trend_calm", "NIFTY"), ("../x", "NIFTY"), ("01_trend_calm", "../x")):
+        with pytest.raises(UnknownRun):
+            lab.robustness_latest(*args)
+    assert lab.ledger.count("NIFTY") == 0
+
+
+def test_robustness_with_one_setting_still_jitters(tmp_path):
+    lab = _lab(tmp_path)
+    lab.save("one", "# hypothesis: closes above the average keep rising\n"
+                    "# setting: n = 50 range 30..70 step 10\n"
+                    "long_when(close > sma(close, n))\nexit_when(close < sma(close, n))\n")
+    r = lab.robustness("one", "NIFTY")
+    assert r["grid"] is None and "1 setting;" in r["map_note"]
+    assert r["jitter"]["n"] == 50 and r["trials_added"]["NIFTY"]["jitter"] >= 1
+    by = {f["step"]: f for f in r["funnel"]}
+    assert by["jitter keeps test Sharpe positive"]["status"] in ("pass", "fail")
+    assert "1 setting;" in by["PBO < 0.5"]["detail"]

@@ -228,3 +228,40 @@ def test_lab_view_renders_the_real_board(client, tmp_path):
     js = Path(__file__).parent / "lab_render_test.js"
     out = subprocess.run(["node", str(js), str(fixture)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_robustness_post_and_get(client):
+    assert client.get("/api/lab/robustness/01_trend_calm/NIFTY").status_code == 404
+    r = client.post("/api/lab/robustness", json={"model": "01_trend_calm", "symbol": "NIFTY"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    _gate(body)
+    rob = body["robustness"]
+    for k in ("id", "kind", "model", "symbol", "split", "settings", "x", "y", "held", "map_note",
+              "run", "grid", "plateau", "pbo", "walk_forward", "trade_mc", "random_entry",
+              "jitter", "cross", "funnel", "survived", "verdict", "trials_added", "seconds"):
+        assert k in rob, k
+    assert len(rob["funnel"]) == 10
+    added = rob["trials_added"]["NIFTY"]
+    assert body["trials"]["NIFTY"]["n"] == added["after"] == rob["run"]["trials"]["n"]
+    assert body["trials"]["BANKNIFTY"]["n"] == rob["trials_added"]["BANKNIFTY"]["after"] == 1
+    names = {i["name"]: i for i in body["prov"]["inputs"]}
+    assert names["NIFTY trials"]["value"] == str(added["after"])
+    assert "unmeasured" in body["prov"]["formula"] and "walk-forward" in body["prov"]["method"]
+    g = client.get("/api/lab/robustness/01_trend_calm/^NSEI")
+    assert g.status_code == 200
+    assert g.json()["robustness"] == rob and g.json()["trials"] == body["trials"]
+    v = client.post("/api/backtest", json={"symbol": "NIFTY", "mode": "validate"}).json()
+    assert v["trials"]["n"] == added["after"] + 1
+
+
+def test_robustness_bad_requests(client):
+    client.put("/api/lab/models/blind", json={"code": NO_HYP})
+    assert client.post("/api/lab/robustness", json={"model": "blind", "symbol": "NIFTY"}).status_code == 422
+    assert client.post("/api/lab/robustness", json={"model": "nope", "symbol": "NIFTY"}).status_code == 404
+    for bad in ({"x": "nope"}, {"x": "trend", "y": "trend"}, {"split": "soon"}, {"symbol": "NI FTY"}):
+        body = {"model": "01_trend_calm", "symbol": "NIFTY", **bad}
+        assert client.post("/api/lab/robustness", json=body).status_code == 400, bad
+    assert client.post("/api/lab/robustness", json={"model": "01_trend_calm"}).status_code == 422
+    for path in ("nope/NIFTY", "01_trend_calm/NI%20FTY", "Bad/NIFTY"):
+        assert client.get(f"/api/lab/robustness/{path}").status_code == 404, path

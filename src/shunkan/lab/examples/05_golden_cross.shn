@@ -1,5 +1,8 @@
 # hypothesis: Holding only while the 50-day average is above the 200-day average sidesteps the deep falls and earns more per unit of risk than buy-and-hold
 # hypothesis written 25-Nov-2026, after the first real-data run
 # Golden cross 50/200
-long_when(cross_above(sma(close, 50), sma(close, 200)))
-exit_when(cross_below(sma(close, 50), sma(close, 200)))
+# settings added 25-Nov-2026
+# setting: fast = 50 range 20..100 step 10
+# setting: slow = 200 range 100..300 step 25
+long_when(cross_above(sma(close, fast), sma(close, slow)))
+exit_when(cross_below(sma(close, fast), sma(close, slow)))

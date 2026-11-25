@@ -26,6 +26,20 @@ def test_distinct_configs_count_once(tmp_path):
     assert TrialLedger(tmp_path / "trials.json").count("NIFTY") == 2
 
 
+
+def test_record_many_counts_like_record_and_writes_once(tmp_path, monkeypatch):
+    led = TrialLedger(tmp_path / "trials.json")
+    led.record("NIFTY", {"s": "a"}, 0.5)
+    saves = []
+    real = led._save
+    monkeypatch.setattr(led, "_save", lambda: (saves.append(1), real()))
+    items = [({"s": "a"}, 0.5), ({"s": "b"}, None), ({"s": "b"}, 1.0), ({"s": "c", "v": 2.0}, 0.1)]
+    assert led.record_many("^NSEI", items) == 3
+    assert saves == [1]
+    assert led.record_many("NIFTY", [({"s": "c", "v": 2}, 0.1)]) == 3 and saves == [1]
+    assert TrialLedger(tmp_path / "trials.json").trials("NIFTY").sharpe_std == 1.0
+    assert led.record_many("NIFTY", []) == 3
+
 def test_trials_floor_the_sharpe_spread():
     led = TrialLedger()
     led.record("X", {"a": 1}, 0.50)

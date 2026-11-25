@@ -149,15 +149,21 @@ class TrialLedger:
         return out
 
     def record(self, symbol: str, config: dict, sharpe: float | None = None) -> int:
+        return self.record_many(symbol, [(config, sharpe)])
+
+    def record_many(self, symbol: str, items) -> int:
+        """Many configurations under one lock and one write: a parameter map
+        is a hundred trials, not a hundred rewrites of the file."""
         sym = canonical_symbol(symbol)
-        fp = fingerprint(config)
-        val = _sharpe(sharpe)
         with self._locked():
-            seen = self._bucket(sym)
-            if fp not in seen or (seen[fp] is None and val is not None):
-                self._runs.setdefault(sym, {})[fp] = val
+            seen, changed = self._bucket(sym), False
+            for config, sharpe in items:
+                fp, val = fingerprint(config), _sharpe(sharpe)
+                if fp not in seen or (seen[fp] is None and val is not None):
+                    self._runs.setdefault(sym, {})[fp] = val
+                    seen[fp], changed = val, True
+            if changed:
                 self._save()
-                seen[fp] = val
             return len(seen)
 
     def count(self, symbol: str) -> int:

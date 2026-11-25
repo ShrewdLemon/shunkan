@@ -353,6 +353,14 @@ class LabRunRequest(BaseModel):
     split: str = "2020-01-01"
 
 
+class LabRobustRequest(BaseModel):
+    model: str
+    symbol: str
+    x: str | None = None
+    y: str | None = None
+    split: str = "2020-01-01"
+
+
 class MLTrainRequest(BaseModel):
     symbol: str
     features: list[str]
@@ -1936,7 +1944,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                     lab_box.append(Lab(APP_DIR / "lab", provider, trials, HistoryArchive()))
             return lab_box[0]
 
-    def _lab_out(rows: list, symbols=("NIFTY", "BANKNIFTY"), **body) -> dict:
+    def _lab_out(rows: list, symbols=("NIFTY", "BANKNIFTY"), how: dict | None = None,
+                 **body) -> dict:
         from shunkan.lab.lab import CFG
 
         if is_offline():
@@ -1949,7 +1958,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         from shunkan.markets import canonical_symbol
 
         syms = sorted({canonical_symbol(s) for s in (*symbols, *(r["symbol"] for r in rows))})
-        floor = ((body.get("board") or {}).get("symbols") or {})
+        floor = ((body.get("board") or {}).get("symbols")
+                 or {k: {"trials": v} for k, v in (body.get("trials") or {}).items()})
         inputs = {f"{s} trials": ((floor[s]["trials"]["n"], floor[s]["trials"]["source"]) if s in floor
                                   else (trials.trials(s).n_trials, trials.trials(s).source))
                   for s in syms}
@@ -1958,14 +1968,17 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                    "positions": "long/flat, next-bar fills",
                    "timing permutations": max((r.get("n_permutations") or 0 for r in rows), default=1000),
                    "best-of-N permutations": 500}
+        how = {
+            "formula": "passes = timing p < 0.05 and DSR > 0.95 at today's trial count",
+            "method": "block permutation of the position series against the real bar returns, "
+                      "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
+                      "configuration run on the index in this app under any spelling (^NSEI is "
+                      "NIFTY), never fewer than the distinct model versions in the Lab's runs "
+                      "file; both must pass",
+            **(how or {})}
         return _clean({**body, **tag, "prov": prov(
-            "passes = timing p < 0.05 and DSR > 0.95 at today's trial count",
-            inputs,
-            "Lab runs: built before the split, scored after it",
-            method="block permutation of the position series against the real bar returns, "
-                   "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
-                   "configuration run on the index in this app under any spelling (^NSEI is NIFTY), "
-                   "never fewer than the distinct model versions in the Lab's runs file; both must pass",
+            how["formula"], inputs, "Lab runs: built before the split, scored after it",
+            method=how["method"],
             caveat="the starter models were written after a real-data run, so the test "
                    "period is not unseen. The timing test cannot see how many models were "
                    "tried; the DSR and best-of-N do.",
@@ -2023,6 +2036,32 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     def lab_curves(run_id: str):
         c = _lab_call(_lab().curves, run_id)
         return _lab_out([c], (c["symbol"],), **c)
+
+    ROBUST_HOW = {
+        "formula": "survives = every check passes, in order; an unmeasured check ends survival",
+        "method": "settings searched on the build period only: a parameter map (each cell a "
+                  "trial) with its plateau and PBO by CSCV (Bailey, Borwein, Lopez de Prado & "
+                  "Zhu, S = 16); a walk-forward cluster over 2-4y in-sample x 6-12m out, rolling, "
+                  "plus anchored 3y/12m (each design one trial); 50 jitter draws at +-10% (each a "
+                  "trial); trade Monte Carlo and random entries on the default test run; the same "
+                  "model on the other index. The stage-1 DSR is deflated after the search is "
+                  "recorded.",
+    }
+
+    def _robust_out(lab, res: dict) -> dict:
+        syms = list(res["trials_added"])
+        return _lab_out([res], syms, how=ROBUST_HOW, robustness=res, trials=lab.trial_counts(syms))
+
+    @app.post("/api/lab/robustness")
+    def lab_robustness(req: LabRobustRequest):
+        lab = _lab()
+        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split)
+        return _robust_out(lab, res)
+
+    @app.get("/api/lab/robustness/{model}/{symbol}")
+    def lab_robustness_latest(model: str, symbol: str):
+        lab = _lab()
+        return _robust_out(lab, _lab_call(lab.robustness_latest, model, symbol))
 
     # -- quant lab 3d ------------------------------------------------------------
 
