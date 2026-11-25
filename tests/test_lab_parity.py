@@ -20,6 +20,10 @@ from shunkan.store import HistoryArchive
 
 GOLDEN = Path(__file__).parent / "fixtures" / "lab_parity_252.json"
 DROP = {"id", "ts", "seconds"}
+# The random-entry null is summed from prefix sums since Task B, not from a
+# draws x bars matrix: same draws, rounding moves by under 1e-12 (the gate the
+# plan set for that change). Every other field stays bit-identical.
+NEAR = (".random_entry.null.", ".random_entry.null_sharpes[")
 
 
 def _bars(seed: int, n: int = 3200) -> pd.DataFrame:
@@ -76,6 +80,8 @@ def _same(old, new, path="$"):
         assert isinstance(new, list) and len(old) == len(new), path
         for i, (a, b) in enumerate(zip(old, new)):
             _same(a, b, f"{path}[{i}]")
+    elif isinstance(old, float) and any(k in path for k in NEAR):
+        assert isinstance(new, float) and abs(old - new) < 1e-12, f"{path}: {old!r} != {new!r}"
     else:
         assert old == new, f"{path}: {old!r} != {new!r}"
 

@@ -628,3 +628,46 @@ def test_shared_signals_ignore_a_different_history(long_px):
           rb.grid(b, t, TREND, "trend", "volwin", {}, cache=cache))
     assert cache.computed == 0
 
+
+# -- random entries by prefix sums -------------------------------------------------------------
+
+
+def _dense_nulls(px, positions, n, seed, periods=252):
+    """The random-entry null as first written: every draw a full position row."""
+    close = px["close"].to_numpy(dtype=np.float64)
+    pos = (positions.reindex(px.index).fillna(0.0).to_numpy(dtype=np.float64) > 0).astype(float)
+    bar = np.zeros(len(close))
+    bar[1:] = close[1:] / close[:-1] - 1.0
+    runs = rb._runs(pos)
+    rng = np.random.default_rng(seed)
+    sims = np.vstack([rb._place(runs[:, 1], len(pos), rng) for _ in range(n)])
+    r = sims * bar - np.abs(np.diff(sims, axis=-1, prepend=0.0)) * rb.COST
+    return rb._sharpe_rows(r, periods)
+
+
+@pytest.mark.parametrize("seed,n,periods", [(0, 300, 252), (3, 200, 365), (8, 150, 252)])
+def test_random_entry_by_prefix_sums_matches_the_dense_draws(seed, n, periods):
+    px = _ohlc(2500, seed=seed, regimes=True)
+    sig = run_script(MODEL, px).signal
+    pos = run_backtest(px, sig, CFG).positions
+    if seed == 8:
+        pos.iloc[-30:] = 1.0
+    out = rb.random_entry(px, pos, n=n, seed=seed, periods=periods)
+    want = _dense_nulls(px, pos, n, seed, periods)
+    got = np.array(out["null_sharpes"])
+    assert np.max(np.abs(got - want)) < 1e-12
+    model = out["model_sharpe"]
+    assert out["p"] == float((np.sum(want >= model) + 1) / (n + 1))
+    assert out["percentile"] == float((want < model).mean() * 100.0)
+
+
+def test_random_entry_memory_does_not_grow_with_draws_times_bars():
+    import tracemalloc
+
+    px = _ohlc(200_000, seed=2, start="1990-01-01")
+    pos = run_backtest(px, run_script(MODEL, px).signal, CFG).positions
+    tracemalloc.start()
+    out = rb.random_entry(px, pos, n=1000, seed=0)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(out["null_sharpes"]) == 1000 and peak < 200 * 2**20

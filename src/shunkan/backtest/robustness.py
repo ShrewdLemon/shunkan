@@ -539,18 +539,55 @@ def _runs(pos: np.ndarray) -> np.ndarray:
     return np.column_stack([starts, ends - starts])
 
 
-def _place(lengths: np.ndarray, t: int, rng) -> np.ndarray:
+def _starts(lengths: np.ndarray, t: int, rng) -> tuple[np.ndarray, np.ndarray]:
     """The same holding periods, in random order, at random non-overlapping
-    times, at least one flat bar apart so each stays its own entry."""
+    times, at least one flat bar apart so each stays its own entry: the
+    start bar and length of each hold."""
     k = len(lengths)
     lens = rng.permutation(lengths)
     free = t - int(lens.sum()) - (k - 1)
     slots = np.sort(rng.choice(free + k, size=k, replace=False))
-    starts = slots + np.concatenate([[0], np.cumsum(lens)[:-1]])
+    return slots + np.concatenate([[0], np.cumsum(lens)[:-1]]), lens
+
+
+def _place(lengths: np.ndarray, t: int, rng) -> np.ndarray:
+    """One random placement as a position row (see _starts)."""
+    starts, lens = _starts(lengths, t, rng)
     mark = np.zeros(t + 1)
     np.add.at(mark, starts, 1.0)
     np.add.at(mark, starts + lens, -1.0)
     return np.cumsum(mark)[:t]
+
+
+def _placed_sharpes(lengths: np.ndarray, bar: np.ndarray, n: int, rng,
+                    periods: int = PERIODS) -> np.ndarray:
+    """The Sharpe of each of n random placements, from prefix sums of the bar
+    returns and their squares: O(entries) per draw instead of a draws x bars
+    matrix (2 GB at a million one-minute bars). The draws are the ones
+    _place would make from the same generator. A hold earns its bars, pays
+    the cost on its entry bar and on the bar after it when that bar exists,
+    and is flat elsewhere, so the sum and the sum of squares of each row's
+    returns come from its holds alone."""
+    t = len(bar)
+    if t < 2:
+        return np.zeros(n)
+    k = len(lengths)
+    s = np.empty((n, k), dtype=np.intp)
+    ln = np.empty((n, k), dtype=np.intp)
+    for i in range(n):
+        s[i], ln[i] = _starts(lengths, t, rng)
+    e = s + ln
+    b1 = np.concatenate([[0.0], np.cumsum(bar)])
+    b2 = np.concatenate([[0.0], np.cumsum(bar * bar)])
+    turns = k + (e < t).sum(axis=1)
+    s1 = (b1[e] - b1[s]).sum(axis=1) - COST * turns
+    s2 = (b2[e] - b2[s]).sum(axis=1) - 2.0 * COST * bar[s].sum(axis=1) + COST * COST * turns
+    mu = s1 / t
+    sd = np.sqrt(np.maximum((s2 - s1 * mu) / (t - 1), 0.0))
+    ok = sd > np.maximum(np.abs(mu), 1.0) * 1e-12
+    out = np.zeros(n)
+    out[ok] = mu[ok] / sd[ok] * math.sqrt(periods)
+    return out
 
 
 def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: int = 0,
@@ -581,9 +618,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
     if len(runs) == 0:
         return {**base, "null_sharpes": [], "percentile": None, "p": None,
                 "reason": "the model never entered"}
-    rng = np.random.default_rng(seed)
-    sims = np.vstack([_place(runs[:, 1], len(pos), rng) for _ in range(n)])
-    null = _sharpe_rows(rets(sims), periods)
+    null = _placed_sharpes(runs[:, 1], bar, n, np.random.default_rng(seed), periods)
     p = float((np.sum(null >= model) + 1) / (n + 1))
     return {**base, "null_sharpes": null.tolist(),
             "null": {f"p{q}": float(np.percentile(null, q)) for q in (5, 50, 95)},
