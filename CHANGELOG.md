@@ -25,10 +25,10 @@ Shunkan is now a universal terminal: you pick the market, and India and the US a
 - Windows: file names built from symbols no longer carry characters Windows refuses (`US:AAPL` is stored as `US_AAPL`; stores written under the old spelling still read), text files are read as UTF-8 whatever the locale, and the Windows CI job is required.
 - Release workflow publishes tagged builds to PyPI through Trusted Publishing.
 
-### Stage 5
-<!-- stage5 --> Options lab: (to be filled)
-<!-- stage5 --> Intraday Lab: (to be filled)
-<!-- stage5 --> Paper forward runs: (to be filled)
+### Options, intraday and paper
+- **Options lab.** IV surfaces with SABR fits and their history, written-down option strategies tested on end-of-day closes with dated costs and measured (or labelled assumed) spreads, and a spot x IV x time scenario grid; every run is a counted trial.
+- **Intraday Lab.** Models on 1- to 30-minute bars with session filters and intrabar stops, sessions from the dated rules, judged by the same gate with a whole-session timing test.
+- **Paper forward runs.** A run that passes its gate can be promoted and run forward on paper only, on bars after promotion, into an append-only ledger with verdicts at 20, 60 and 120 sessions; it places no live orders.
 
 ## 0.1.0
 
