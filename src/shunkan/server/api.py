@@ -4485,6 +4485,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     app.include_router(routes_options.router(trials, None if is_offline() else APP_DIR / "lab" / "options"))
     from shunkan.server import routes_intraday
     app.include_router(routes_intraday.router(_lab))
+    from shunkan.server import routes_forward
+    app.include_router(routes_forward.build(_lab))
     for name, directory in ext.statics:
         app.mount(f"/plugins/{name}", StaticFiles(directory=directory), name=f"plugin-{name}")
 
