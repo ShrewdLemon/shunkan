@@ -499,10 +499,19 @@ class Lab:
                       **model.table(test.index, test["close"].to_numpy())})
 
     def run(self, name: str, symbols=None, split: str = DEFAULT_SPLIT,
-            costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> list[dict]:
+            costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None,
+            bars: str = "1d") -> list[dict]:
         """`symbols` defaults to the home market's flagship and its peer;
         `costs` is the preset ("market": the instrument's dated cost table,
-        "flat": 5 + 5 bps a side), `cost_settings` its settings."""
+        "flat": 5 + 5 bps a side), `cost_settings` its settings. `bars` other
+        than "1d" runs on minute bars (lab.intraday), where the daily default
+        split means the intraday one."""
+        if bars != "1d":
+            from shunkan.lab import intraday
+
+            cut = None if split == DEFAULT_SPLIT else split
+            return [intraday.run(self, name, s, cut, costs, cost_settings, bars)
+                    for s in (default_symbols() if symbols is None else symbols)]
         code = self._code(name)
         cut = pd.Timestamp(split)
         symbols = default_symbols() if symbols is None else symbols

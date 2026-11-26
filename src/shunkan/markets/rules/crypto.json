@@ -1,0 +1,47 @@
+{
+ "market": "crypto",
+ "markets": [
+  "CRYPTO"
+ ],
+ "about": "Session conventions for markets that never close. Crypto venues trade continuously; the Lab's session day is the UTC calendar day, the convention daily candles use.",
+ "rows": [
+  {
+   "id": "CR-001",
+   "family": "trading_session",
+   "instrument": "Crypto spot pairs",
+   "rule": "Trades 24 hours a day, 7 days a week; a session is one UTC calendar day",
+   "effective_from": "2009-01-03",
+   "value": "00:00-24:00 UTC, every day",
+   "previous_value": null,
+   "note": "A convention, not an exchange rule: there is no close",
+   "source_title": "convention (Yahoo and exchange daily candles are UTC days)",
+   "source_url": null,
+   "source_kind": "convention",
+   "verified": false,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:CRYPTO"
+   ],
+   "regime": null,
+   "flags": [
+    "convention"
+   ],
+   "open": "00:00",
+   "close": "24:00",
+   "tz": "UTC",
+   "weekdays": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ]
+  }
+ ],
+ "gaps": []
+}

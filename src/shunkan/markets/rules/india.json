@@ -4768,6 +4768,177 @@
    "keys": [],
    "regime": null,
    "flags": []
+  },
+  {
+   "id": "IN-301",
+   "family": "trading_session",
+   "instrument": "NSE and BSE cash market, normal market (stocks and the indices built from them)",
+   "rule": "Continuous trading 09:15-15:30 IST, after the 09:00-09:15 pre-open call auction",
+   "effective_from": "2010-10-18",
+   "value": "09:15-15:30 IST",
+   "previous_value": "09:00-15:30 IST, no pre-open auction",
+   "note": "Pre-open call auction start date from secondary accounts of SEBI CIR/MRD/DP/21/2010; not re-read in a primary document in this task",
+   "source_title": "SEBI CIR/MRD/DP/21/2010 dated 15-Jul-2010 (call auction in pre-open session), as reported",
+   "source_url": null,
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NSE",
+    "session:BSE"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ],
+   "open": "09:15",
+   "close": "15:30",
+   "tz": "Asia/Kolkata"
+  },
+  {
+   "id": "IN-302",
+   "family": "trading_session",
+   "instrument": "NSE and BSE equity derivatives (index and stock futures and options)",
+   "rule": "Derivatives trade 09:15-15:30 IST, the cash market's hours",
+   "effective_from": "2010-10-18",
+   "value": "09:15-15:30 IST",
+   "previous_value": null,
+   "note": "Same hours as IN-301; carried from the cash session, not separately re-read",
+   "source_title": "As IN-301",
+   "source_url": null,
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NFO",
+    "session:BFO"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ],
+   "open": "09:15",
+   "close": "15:30",
+   "tz": "Asia/Kolkata"
+  },
+  {
+   "id": "IN-303",
+   "family": "trading_session",
+   "instrument": "NSE and BSE cash market, F&O stocks (index constituents)",
+   "rule": "Closing Auction Session 15:15-15:35 for F&O stocks; index prints after 15:15 follow auction-bound constituents",
+   "effective_from": "2026-08-03",
+   "value": "09:15-15:30 IST, closing auction 15:15-15:35",
+   "previous_value": "09:15-15:30 IST",
+   "note": "Session hours kept at 09:15-15:30; bars inside the auction window are kept and counted as auction bars. Read from IN-078",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/2765/2026 dated 16-Jan-2026 (IN-078)",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NSE",
+    "session:BSE"
+   ],
+   "regime": null,
+   "flags": [],
+   "open": "09:15",
+   "close": "15:30",
+   "auction": "15:15-15:35",
+   "tz": "Asia/Kolkata"
+  },
+  {
+   "id": "IN-304",
+   "family": "trading_session",
+   "instrument": "NSE and BSE equity derivatives",
+   "rule": "Derivatives trade until 15:40 IST",
+   "effective_from": "2026-08-03",
+   "value": "09:15-15:40 IST",
+   "previous_value": "09:15-15:30 IST",
+   "note": "From IN-078 and IN-131",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/2765/2026 dated 16-Jan-2026",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NFO",
+    "session:BFO"
+   ],
+   "regime": null,
+   "flags": [],
+   "open": "09:15",
+   "close": "15:40",
+   "tz": "Asia/Kolkata"
+  },
+  {
+   "id": "IN-305",
+   "family": "trading_session",
+   "instrument": "NSE and BSE cash market, F&O stocks (index constituents)",
+   "rule": "Closing Auction Session moved to 15:30-15:40; continuous trading to 15:30",
+   "effective_from": "2026-12-07",
+   "value": "09:15-15:30 IST, closing auction 15:30-15:40",
+   "previous_value": "closing auction 15:15-15:35",
+   "note": "From IN-081",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 dated 15-Oct-2026 (IN-081)",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NSE",
+    "session:BSE"
+   ],
+   "regime": null,
+   "flags": [],
+   "open": "09:15",
+   "close": "15:30",
+   "auction": "15:30-15:40",
+   "tz": "Asia/Kolkata"
+  },
+  {
+   "id": "IN-306",
+   "family": "trading_session",
+   "instrument": "NSE and BSE equity derivatives",
+   "rule": "Index derivatives trade until 15:45 IST; expiring index contracts stop at 15:30 on expiry day",
+   "effective_from": "2026-12-07",
+   "value": "09:15-15:45 IST (expiring index contracts 15:30 on expiry day)",
+   "previous_value": "09:15-15:40 IST",
+   "note": "From IN-081 and IN-132",
+   "source_title": "SEBI HO/47/11/11(3)2025-MRD-POD2/I/23843/2026 dated 15-Oct-2026",
+   "source_url": null,
+   "source_kind": "primary",
+   "verified": true,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:NFO",
+    "session:BFO"
+   ],
+   "regime": null,
+   "flags": [],
+   "open": "09:15",
+   "close": "15:45",
+   "expiry_close": "15:30",
+   "tz": "Asia/Kolkata"
   }
  ],
  "gaps": [

@@ -152,6 +152,29 @@ def main(argv: list[str] | None = None) -> int:
                         help="Zips you downloaded yourself (NSE's file names); no network")
     p_fetch.add_argument("--workers", type=int, default=None, help="Processes for the build (default: cores - 2, max 6)")
 
+    p_lab = sub.add_parser("lab", help="The model Lab: run a written-down model through the gate")
+    lab_sub = p_lab.add_subparsers(dest="lab_command")
+    p_lrun = lab_sub.add_parser("run", help="Run a Lab model on one or more symbols")
+    p_lrun.add_argument("model")
+    p_lrun.add_argument("symbols", nargs="+")
+    p_lrun.add_argument("--bars", default="1d", help="1d (daily) or 1m, 5m, 15m, 30m (intraday)")
+    p_lrun.add_argument("--split", default=None, help="YYYY-MM-DD; default 2020-01-01 daily, "
+                                                       "2025-01-01 intraday")
+    p_lrun.add_argument("--costs", default="market", choices=["market", "flat"])
+    p_lrob = lab_sub.add_parser("robust", help="Robustness search of an intraday model (--bars 1m)")
+    p_lrob.add_argument("model")
+    p_lrob.add_argument("symbol")
+    p_lrob.add_argument("--bars", default="1m")
+    p_lrob.add_argument("--split", default=None)
+    p_lrob.add_argument("--x", default=None)
+    p_lrob.add_argument("--y", default=None)
+    p_lrob.add_argument("--costs", default="market", choices=["market", "flat"])
+    p_lcov = lab_sub.add_parser("coverage", help="Minute bars held for a symbol, by source")
+    p_lcov.add_argument("symbol")
+    p_lcov.add_argument("--bars", default="1m")
+    for p_ in (p_lrun, p_lrob, p_lcov):
+        p_.add_argument("--json", action="store_true", help="Print the full result as JSON")
+
     args = parser.parse_args(argv)
 
     try:
@@ -200,6 +223,8 @@ def main(argv: list[str] | None = None) -> int:
             return fetch_fo(args.sessions, args.since, args.src, args.workers)
         if args.command == "ack-ledger":
             return cmd_ack_ledger()
+        if args.command == "lab":
+            return cmd_lab(args, p_lab)
         if args.command == "demo":
             from shunkan.demo import run
 
@@ -507,6 +532,77 @@ def cmd_backtest(args) -> int:
     console.print(table)
     console.print(f"gate: {'passed' if v.passes else 'failed'} (not a return forecast)")
     console.print(v.verdict())
+    return 0
+
+
+def _lab_app():
+    from shunkan.backtest.trials import TrialLedger
+    from shunkan.config import APP_DIR
+    from shunkan.data.provider import is_offline
+    from shunkan.lab import Lab
+    from shunkan.store import HistoryArchive
+
+    trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
+    return Lab(APP_DIR / "lab", _provider(), trials, HistoryArchive())
+
+
+def _lab_print(r: dict) -> None:
+    def f(v, p="{:.2f}"):
+        return "n/a" if v is None else p.format(v)
+
+    t = r.get("trials") or {}
+    console.print(f"[bold]{r.get('model')}[/bold] on {r.get('symbol')} · {r.get('bars', '1d')} · "
+                  f"split {r.get('split')}")
+    console.print(f"  data: {(r.get('data') or {}).get('note')}")
+    console.print(f"  test Sharpe {f(r.get('test_sharpe'))} · build {f(r.get('build_sharpe'))} · "
+                  f"hold {f(r.get('hold_sharpe'))} · DSR {f(r.get('dsr'), '{:.3f}')} at "
+                  f"{t.get('n')} trials · timing p {f(r.get('p_timing'), '{:.3f}')}")
+    if r.get("exits"):
+        console.print("  exits: " + ", ".join(f"{k} {v}" for k, v in r["exits"].items()))
+    console.print(f"  gate: {'PASS' if r.get('passes') else 'FAIL'} - {r.get('verdict')}")
+
+
+def cmd_lab(args, parser) -> int:
+    import json
+
+    from shunkan.lab import intraday
+    from shunkan.lab.lab import DEFAULT_SPLIT, clean
+
+    if args.lab_command is None:
+        parser.print_help()
+        return 1
+    lab = _lab_app()
+    if args.lab_command == "coverage":
+        out = intraday.coverage(lab, args.symbol, args.bars)
+        if args.json:
+            print(json.dumps(out, indent=1))
+        else:
+            console.print(out["note"])
+            for n in out.get("notes") or []:
+                console.print(f"  {n}")
+        return 0
+    if args.lab_command == "run":
+        if args.bars == "1d":
+            runs = lab.run(args.model, args.symbols, args.split or DEFAULT_SPLIT, args.costs)
+        else:
+            runs = [intraday.run(lab, args.model, s, args.split, args.costs, None, args.bars)
+                    for s in args.symbols]
+        if args.json:
+            print(json.dumps(clean(runs), indent=1))
+        else:
+            for r in runs:
+                _lab_print(r)
+        return 0
+    out = intraday.robustness(lab, args.model, args.symbol, args.x, args.y, args.split, args.costs,
+                              None, args.bars)
+    if args.json:
+        print(json.dumps(out, indent=1))
+    else:
+        _lab_print({**out["run"], "model": out["model"], "symbol": out["symbol"],
+                    "bars": out["bars"], "split": out["split"], "data": out["data"]})
+        for st in out["funnel"]:
+            console.print(f"  [{st['status']}] {st['step']}: {st['detail']}")
+        console.print(f"  {out['verdict']}")
     return 0
 
 
