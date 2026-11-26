@@ -4523,10 +4523,9 @@ function wsSetModel(inst, model) {
 }
 
 function wsLayoutBody(widgets) {
-  return { widgets, channels: { ...CHANNELS }, models: { ...CHMODEL }, ...(WS_EXTRA.lab ? { lab: WS_EXTRA.lab } : {}) };
+  return { widgets, channels: { ...CHANNELS }, models: { ...CHMODEL } };
 }
 const WS_CHAN_LIFT_END = true;
-const WS_EXTRA = { lab: null };
 
 const WS_WIDGETS = {
   watchlist: { title: "WATCHLIST", w: 3, h: 5 },
@@ -5150,7 +5149,6 @@ async function renderWorkspace(view) {
   let layout = null;
   try {
     const saved = await getJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`);
-    WS_EXTRA.lab = saved.lab || null;
     if (saved.widgets && saved.widgets.length) {
       layout = saved.widgets;
       Object.assign(CHANNELS, saved.channels || {});
@@ -7191,16 +7189,12 @@ function labPanesFrom(body) {
            pins: Array.isArray(l.pins) ? l.pins.filter((x) => typeof x === "string").slice(0, 24) : null };
 }
 
-function labLayoutMerge(body, panes) {
-  const b = body && typeof body === "object" ? body : {};
-  return { ...b, widgets: b.widgets ?? null, lab: { sizes: { ...panes.sizes }, collapsed: { ...panes.collapsed }, pins: panes.pins } };
-}
-
 async function labPanesLoad(name) {
-  let body = null;
-  try { body = await getJSON(`/api/layout?name=${encodeURIComponent(name)}`); } catch {}
-  LAB.layout = { name, body: body || { widgets: null } };
+  let body = null, failed = false;
+  try { body = await getJSON(`/api/layout?name=${encodeURIComponent(name)}`); } catch { failed = true; }
+  LAB.layout = { name, failed };
   LAB.panes = labPanesFrom(body);
+  if (failed) toast(`Workspace layout "${name}" did not load: Lab pane sizes will not be saved until it does`, "warn");
   return LAB.panes;
 }
 
@@ -7208,10 +7202,11 @@ async function labPanesSaveNow() {
   clearTimeout(LAB.panesTimer);
   LAB.panesTimer = 0;
   const L = LAB.layout;
-  if (!L) return null;
-  L.body = labLayoutMerge(L.body, LAB.panes);
-  try { await postJSON(`/api/layout?name=${encodeURIComponent(L.name)}`, L.body); } catch {}
-  return L.body;
+  if (!L || L.failed) return null;
+  const lab = { sizes: { ...LAB.panes.sizes }, collapsed: { ...LAB.panes.collapsed }, pins: LAB.panes.pins };
+  try { await postJSON(`/api/layout/lab?name=${encodeURIComponent(L.name)}`, lab); }
+  catch (e) { toast(`Lab pane sizes not saved: ${e.message || e}`, "warn"); }
+  return lab;
 }
 
 function labPanesSave() {

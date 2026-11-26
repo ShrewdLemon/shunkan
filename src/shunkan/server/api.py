@@ -4139,14 +4139,59 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     def get_layout(name: str = "main"):
         return _load_layouts().get(name) or {"widgets": None}
 
-    @app.post("/api/layout")
-    def save_layout(body: dict, name: str = "main"):
+    layouts_lock = threading.Lock()
+
+    def _layouts_for_write() -> dict:
+        """Every layout, or a 409: a file that cannot be read is never written
+        over, so the layouts in it are not lost to the next save."""
+        path = _layouts_path()
+        if path.exists():
+            try:
+                data = json.loads(path.read_text())
+            except (json.JSONDecodeError, OSError) as exc:
+                raise HTTPException(409, f"{path.name} could not be read ({exc}); nothing was "
+                                         "saved, so the layouts in it are kept") from exc
+            if not isinstance(data, dict):
+                raise HTTPException(409, f"{path.name} is not a name -> layout map; nothing was saved")
+            return data
+        return _load_layouts()
+
+    def _write_layouts(all_: dict) -> None:
         from shunkan.config import ensure_dirs
 
         ensure_dirs()
-        all_ = _load_layouts()
-        all_[name] = body
-        _layouts_path().write_text(json.dumps(all_, indent=2))
+        path = _layouts_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(all_, indent=2))
+        tmp.replace(path)
+
+    @app.post("/api/layout")
+    def save_layout(body: dict, name: str = "main"):
+        """The workspace's layout. The Lab's panes are saved apart
+        (/api/layout/lab), so a body without them keeps the stored ones."""
+        with layouts_lock:
+            all_ = _layouts_for_write()
+            prev = all_.get(name)
+            if "lab" not in body and isinstance(prev, dict) and "lab" in prev:
+                body = {**body, "lab": prev["lab"]}
+            all_[name] = body
+            _write_layouts(all_)
+        return {"ok": True, "name": name}
+
+    @app.post("/api/layout/lab")
+    def save_layout_lab(body: dict, name: str = "main"):
+        """The Lab's pane sizes, collapsed panels and pins, merged into the
+        named layout: the widgets, channels and models stay as stored."""
+        lab = {"sizes": {str(k): v for k, v in (body.get("sizes") or {}).items()
+                         if isinstance(v, (int, float)) and not isinstance(v, bool)},
+               "collapsed": {str(k): bool(v) for k, v in (body.get("collapsed") or {}).items()},
+               "pins": ([p for p in body["pins"] if isinstance(p, str)][:24]
+                        if isinstance(body.get("pins"), list) else None)}
+        with layouts_lock:
+            all_ = _layouts_for_write()
+            cur = all_.get(name) if isinstance(all_.get(name), dict) else {"widgets": None}
+            all_[name] = {**cur, "lab": lab}
+            _write_layouts(all_)
         return {"ok": True, "name": name}
 
     @app.delete("/api/layout")

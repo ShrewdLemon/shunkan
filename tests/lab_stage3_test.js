@@ -179,8 +179,11 @@ const posts = [];
 const getJSON = async (u) => { const n = decodeURIComponent(u.split("name=")[1]); return JSON.parse(JSON.stringify(store[n] || { widgets: null })); };
 const postJSON = async (u, b) => { posts.push([u, JSON.parse(JSON.stringify(b))]); store[decodeURIComponent(u.split("name=")[1])] = b; return { ok: true }; };
 const LABs = { panes: {}, layout: null };
-const PN = new Function("LAB", "getJSON", "postJSON", `${cut("\nconst LAB_PANES_LIFT_START = true;", "\nconst LAB_PANES_LIFT_END = true;")}
-  return { labPanesFrom, labLayoutMerge, labPanesLoad, labPanesSaveNow, labPanesSave };`)(LABs, getJSON, postJSON);
+const paneToasts = [];
+let getFails = false;
+const getJSONx = (u) => getFails ? Promise.reject(new Error("502")) : getJSON(u);
+const PN = new Function("LAB", "getJSON", "postJSON", "toast", `${cut("\nconst LAB_PANES_LIFT_START = true;", "\nconst LAB_PANES_LIFT_END = true;")}
+  return { labPanesFrom, labPanesLoad, labPanesSaveNow, labPanesSave };`)(LABs, getJSONx, postJSON, (m) => paneToasts.push(m));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   await PN.labPanesLoad("main");
@@ -189,15 +192,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   PN.labPanesSave(); PN.labPanesSave(); PN.labPanesSave();
   check(posts.length === 0, "saves are debounced");
   await sleep(450);
-  check(posts.length === 1 && posts[0][0] === "/api/layout?name=main", "one save to the named layout", posts.map((p) => p[0]));
+  check(posts.length === 1 && posts[0][0] === "/api/layout/lab?name=main", "one save of the Lab key to the named layout", posts.map((p) => p[0]));
   const b = posts[0][1];
-  check(b.lab.sizes.r2 === 180 && b.lab.sizes.cl === 300 && b.lab.collapsed.map === true && !b.lab.collapsed.ledger, "sizes and collapsed state saved", b.lab);
-  check(b.widgets.length === 1 && b.channels.A === "NIFTY" && b.models.A === "05_golden_cross", "the widgets, channels and models are kept", b);
+  check(b.sizes.r2 === 180 && b.sizes.cl === 300 && b.collapsed.map === true && !b.collapsed.ledger, "sizes and collapsed state saved", b);
+  check(!("widgets" in b) && !("channels" in b) && !("models" in b), "the Lab never posts the widgets, channels or models", b);
   await PN.labPanesLoad("fresh");
   check(JSON.stringify(LABs.panes) === JSON.stringify({ sizes: {}, collapsed: {}, pins: null }), "a new layout starts empty", LABs.panes);
   LABs.panes.sizes.cl = 250;
   const saved = await PN.labPanesSaveNow();
-  check(saved.widgets === null && saved.lab.sizes.cl === 250 && store.fresh.lab.sizes.cl === 250, "a layout with no widgets keeps widgets null", saved);
+  check(saved.sizes.cl === 250 && posts[1][0] === "/api/layout/lab?name=fresh", "a new layout gets its Lab key", saved);
+  getFails = true;
+  await PN.labPanesLoad("main");
+  check(paneToasts.length === 1 && /not be saved/.test(paneToasts[0]), "a failed load tells the user", paneToasts);
+  LABs.panes.sizes.cl = 111;
+  check(await PN.labPanesSaveNow() === null && posts.length === 2, "a layout that failed to load is never saved over", posts.length);
+  getFails = false;
   check(PN.labPanesFrom({ lab: { pins: ["A", 3, "B"] } }).pins.join() === "A,B", "pins are strings only");
 
   /* ---- channels carry symbol and model ---- */
@@ -220,7 +229,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   C.chanSetModel("Z", "x");
   check(saves === 3, "every change saves the layout", saves);
   const body = C.wsLayoutBody([{ type: "labboard" }]);
-  check(body.models.A === "05_golden_cross" && body.channels.A === "US:AAPL" && body.lab.sizes.cl === 1, "the workspace saves models and keeps the Lab's panes", body);
+  check(body.models.A === "05_golden_cross" && body.channels.A === "US:AAPL" && !("lab" in body), "the workspace saves models and leaves the Lab's panes to the server", body);
 
   /* ---- routing: LAB in the symbol views, symbols with = and : ---- */
   const location = { hash: "" };

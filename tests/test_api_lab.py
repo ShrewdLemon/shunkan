@@ -444,3 +444,26 @@ def test_a_chart_look_counts_in_the_bucket_the_lab_reads(monkeypatch):
     assert r.status_code == 200 and "US:AAPL" in r.json()["trials"]["source"]
     run = c.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["US:AAPL"]}).json()
     assert run["runs"][0]["trials"]["ledger_n"] == 2
+
+
+def test_lab_panes_merge_into_the_layout_and_never_wipe_it(tmp_path, monkeypatch):
+    import shunkan.config as config
+
+    monkeypatch.setattr(config, "APP_DIR", tmp_path)
+    c = TestClient(api.create_app(plugins=[]))
+    ws = {"widgets": [{"type": "chart", "x": 0, "y": 0, "w": 5, "h": 4}], "channels": {"A": "NIFTY"},
+          "models": {"A": "05_golden_cross"}}
+    assert c.post("/api/layout?name=main", json=ws).status_code == 200
+    lab = {"sizes": {"cl": 300}, "collapsed": {"ledger": True}, "pins": ["NSE:NIFTY"]}
+    assert c.post("/api/layout/lab?name=main", json=lab).status_code == 200
+    got = c.get("/api/layout?name=main").json()
+    assert got["widgets"] == ws["widgets"] and got["models"] == ws["models"] and got["lab"] == lab
+    assert c.post("/api/layout?name=main", json={**ws, "channels": {"A": "BANKNIFTY"}}).status_code == 200
+    assert c.get("/api/layout?name=main").json()["lab"] == lab
+    assert c.post("/api/layout/lab?name=fresh", json=lab).status_code == 200
+    assert c.get("/api/layout?name=fresh").json() == {"widgets": None, "lab": lab}
+    (tmp_path / "layouts.json").write_text("{not json")
+    r = c.post("/api/layout/lab?name=main", json=lab)
+    assert r.status_code == 409 and (tmp_path / "layouts.json").read_text() == "{not json"
+    assert c.post("/api/layout?name=main", json=ws).status_code == 409
+    assert (tmp_path / "layouts.json").read_text() == "{not json"
