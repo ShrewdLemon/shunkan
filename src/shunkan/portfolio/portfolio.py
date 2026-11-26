@@ -284,7 +284,7 @@ class Portfolio:
         if not path.exists():
             return pf
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
             pf.cash = float(data.get("cash", pf.cash))
             pf.realized_pnl = float(data.get("realized_pnl", 0.0))
             pf.history = list(data.get("history", []))

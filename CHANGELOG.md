@@ -22,7 +22,7 @@ Shunkan is now a universal terminal: you pick the market, and India and the US a
 
 ### Packaging
 - `pipx install shunkan` / `uv tool install shunkan` gives the web terminal, the TUI, the rules registry and the Lab's example models; `shunkan --version`.
-- Windows: file names built from symbols no longer carry characters Windows refuses.
+- Windows: file names built from symbols no longer carry characters Windows refuses (`US:AAPL` is stored as `US_AAPL`; stores written under the old spelling still read), text files are read as UTF-8 whatever the locale, and the Windows CI job is required.
 - Release workflow publishes tagged builds to PyPI through Trusted Publishing.
 
 ### Stage 5

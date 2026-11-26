@@ -308,7 +308,7 @@ def _in_container() -> bool:
     if Path("/.dockerenv").exists():
         return True
     try:
-        return any(k in Path("/proc/1/cgroup").read_text()
+        return any(k in Path("/proc/1/cgroup").read_text(encoding="utf-8")
                    for k in ("docker", "containerd", "kubepods"))
     except OSError:
         return False

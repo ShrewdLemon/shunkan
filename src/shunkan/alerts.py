@@ -86,7 +86,7 @@ class AlertBook:
     def load(self) -> None:
         if self.path.exists():
             try:
-                data = json.loads(self.path.read_text())
+                data = json.loads(self.path.read_text(encoding="utf-8"))
                 self.alerts = [Alert(**a) for a in data]
             except (json.JSONDecodeError, TypeError, OSError):
                 self.alerts = []

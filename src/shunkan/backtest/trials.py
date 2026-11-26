@@ -101,14 +101,14 @@ class TrialLedger:
         note, before = self._note_path, self._note()
         try:
             note.write_text(f"ledger restarted {day}: {p} could not be read ({why}) "
-                            f"and was moved to {aside}")
+                            f"and was moved to {aside}", encoding="utf-8")
             try:
                 p.rename(aside)
             except OSError:
                 if before is None:
                     note.unlink(missing_ok=True)
                 else:
-                    note.write_text(before)
+                    note.write_text(before, encoding="utf-8")
                 raise
         except OSError as exc:
             raise TrialLedgerError(
@@ -125,7 +125,7 @@ class TrialLedger:
         if self._path is None:
             return None
         try:
-            return self._note_path.read_text().strip()
+            return self._note_path.read_text(encoding="utf-8").strip()
         except FileNotFoundError:
             return None
 

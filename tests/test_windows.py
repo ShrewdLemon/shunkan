@@ -58,8 +58,9 @@ def test_posix_only_tests_skip_without_posix_calls(tmp_path):
     assert f"{len(POSIX_ONLY)} skipped" in out.stdout.splitlines()[-1]
 
 
-def test_ci_runs_windows_as_advisory_with_utf8_and_python_3_14():
+def test_ci_requires_windows_with_utf8_and_python_3_14():
     ci = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
     assert 'PYTHONUTF8: "1"' in ci
-    assert "continue-on-error: ${{ matrix.os == 'windows-latest' }}" in ci
+    assert "continue-on-error" not in ci
+    assert "windows-latest" in ci
     assert 'python-version: ["3.12", "3.13", "3.14"]' in ci

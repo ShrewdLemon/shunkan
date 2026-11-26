@@ -8,7 +8,6 @@ on:
 jobs:
   pytest:
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     # The suite runs entirely against the synthetic demo chain, so it needs no
     # broker credentials and never touches a live exchange.
     env:

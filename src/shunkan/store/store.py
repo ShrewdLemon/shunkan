@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from shunkan._paths import legacy, safe_name
 from shunkan.config import APP_DIR
 from shunkan.markets import IST
 
@@ -37,6 +38,10 @@ MIN_IV_RANK_DAYS = 20  # below this we report "insufficient history", never a nu
 
 def _day_str(d: date | None = None) -> str:
     return (d or datetime.now(tz=IST).date()).isoformat()
+
+
+def _sym_dir(base: Path, symbol) -> Path:
+    return legacy(base, str(symbol).upper())
 
 
 def _now_utc() -> datetime:
@@ -136,7 +141,7 @@ class TickStore:
         )
         n = 0
         for symbol, group in df_new.groupby("symbol"):
-            path = self.root / "bars1m" / str(symbol) / f"{_day_str()}.parquet"
+            path = _sym_dir(self.root / "bars1m", symbol) / f"{_day_str()}.parquet"
             existing = _read_parquet(path)
             merged = (
                 pd.concat([existing, group]).drop_duplicates(subset="minute", keep="last")
@@ -154,7 +159,7 @@ class TickStore:
         _write_parquet(path, pd.DataFrame(rows))
 
     def read_bars(self, symbol: str, day: date | None = None) -> pd.DataFrame | None:
-        return _read_parquet(self.root / "bars1m" / symbol.upper() / f"{_day_str(day)}.parquet")
+        return _read_parquet(_sym_dir(self.root / "bars1m", symbol) / f"{_day_str(day)}.parquet")
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +172,7 @@ class ChainStore:
         self.root = root or STORE_DIR
 
     def _path(self, symbol: str, day: date | None = None) -> Path:
-        return self.root / "chains" / symbol.upper() / f"{_day_str(day)}.parquet"
+        return _sym_dir(self.root / "chains", symbol) / f"{_day_str(day)}.parquet"
 
     def snapshot(self, chain) -> None:
         """Append one snapshot (a row per strike) to today's file.
@@ -237,7 +242,7 @@ class ChainStore:
         return df[df["ts"] == df["ts"].iloc[-1]]
 
     def days_available(self, symbol: str) -> list[date]:
-        folder = self.root / "chains" / symbol.upper()
+        folder = _sym_dir(self.root / "chains", symbol)
         if not folder.exists():
             return []
         return sorted(date.fromisoformat(p.stem) for p in folder.glob("*.parquet"))
@@ -531,8 +536,7 @@ class HistoryArchive:
         self.root = (root or STORE_DIR) / "history"
 
     def _path(self, symbol: str) -> Path:
-        safe = symbol.replace("/", "_").replace("^", "_").replace("=", "_").replace(":", "_")
-        return self.root / f"{safe}.parquet"
+        return self.root / f"{safe_name(symbol)}.parquet"
 
     @staticmethod
     def _key(symbol: str, served: str | None = None) -> str:
