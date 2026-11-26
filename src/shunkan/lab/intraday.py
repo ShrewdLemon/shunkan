@@ -537,7 +537,7 @@ def _entry_ok(px: pd.DataFrame, sp: Spec, expiry: np.ndarray | None) -> np.ndarr
         ok &= (mod >= sp.window[0]) & (mod < sp.window[1])
     if sp.flat_after is not None:
         ok &= mod < sp.flat_after
-    wd = pd.DatetimeIndex(px["_session"]).weekday.to_numpy()
+    wd = pd.DatetimeIndex(px["_session"]).day_of_week.to_numpy()
     ok &= np.isin(wd, sp.weekdays)
     if sp.expiry != "any":
         if expiry is None:
