@@ -1,6 +1,7 @@
 """Data store tests: bar building, chain snapshots, ΔOI, IV rank honesty."""
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import time
 
@@ -453,3 +454,20 @@ def test_an_nse_listed_name_is_never_retried_as_its_us_namesake(tmp_path, monkey
     with pytest.raises(NoData, match="NSE lists INFY"):
         p.history("INFY", period="1y")
     assert _FakeTicker.asked == ["INFY.NS"]
+
+
+def test_a_history_write_is_atomic(tmp_path, monkeypatch):
+    from shunkan.store import HistoryArchive
+
+    seen, real = [], pd.DataFrame.to_parquet
+
+    def spy(self, path, *a, **k):
+        seen.append(Path(path))
+        return real(self, path, *a, **k)
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", spy)
+    a = HistoryArchive(tmp_path)
+    a.upsert("NSE:INFY", _hist("2024-01-01", 5).set_index("date"), "yahoo")
+    target = tmp_path / "history" / "NSE_INFY.parquet"
+    assert seen and all(p != target for p in seen) and len(pd.read_parquet(target)) == 5
+    assert [p.name for p in target.parent.iterdir()] == ["NSE_INFY.parquet"]

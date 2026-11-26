@@ -45,7 +45,9 @@ def _now_utc() -> datetime:
 
 def _write_parquet(path: Path, df: pd.DataFrame) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(path, index=False)
+    tmp = path.with_name(f".{path.name}.{threading.get_ident()}.tmp")
+    df.to_parquet(tmp, index=False)
+    tmp.replace(path)
 
 
 def _read_parquet(path: Path) -> pd.DataFrame | None:

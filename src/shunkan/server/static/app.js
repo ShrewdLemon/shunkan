@@ -7585,6 +7585,7 @@ function labWire() {
   $("#lab-costs").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-c]");
     if (!b || b.dataset.c === LAB.costs) return;
+    labRbDisarm();
     LAB.costs = b.dataset.c;
     labStrip();
     labPaintResult();
@@ -7681,6 +7682,7 @@ async function labSetSym(raw, o = {}) {
     return;
   }
   LAB.refused = null;
+  if (LAB.inst && LAB.inst.id !== inst.id) LAB.split = "2020-01-01";
   LAB.inst = inst;
   const sym = inst.label;
   const x = o.cross ? await labInstGet(o.cross).catch(() => null) : null;
@@ -7703,6 +7705,7 @@ async function labSetCross(raw) {
   try { x = await labInstGet(t); } catch (e) { labMsg(`cross-check ${t} refused: ${e.message}`, "bad"); labStrip(); return; }
   if (!$("#lab-code")) return;
   if (LAB.inst && x.id === LAB.inst.id) { labMsg(`The cross-check must be another instrument than ${LAB.sel.sym}.`, "warn"); labStrip(); return; }
+  labRbDisarm();
   LAB.cross = x.label;
   labMsg(x.id === (LAB.inst || {}).peer ? "" : `cross-check ${x.label} (${labBadge(x).replace(/<[^>]+>/g, "")}): RUN scores the model there too; ROBUST re-scores the funnel against it`, "");
   labSelect(LAB.sel.model, LAB.sel.sym);
@@ -7770,6 +7773,7 @@ async function labSetHome(code) {
   catch (e) { labMsg(`home market not changed: ${e.message}`, "bad"); labHomeSelect(); return; }
   LAB.home = mk.home; LAB.defaults = mk.defaults || []; LAB.markets = mk.markets || LAB.markets;
   labInstCache.clear();
+  LAB.rob.clear(); LAB.audit.clear();
   LAB.pinLabels = {};
   try { labTake(await getJSON("/api/lab/board")); } catch {}
   await labPinsInit();
@@ -8083,6 +8087,7 @@ async function labRun(all) {
   labBusy(false);
   if (!$("#lab-code")) return;
   labSelect(LAB.sel.model, LAB.sel.sym);
+  if (kind !== "bad") labRbLoad(LAB.sel.model, LAB.sel.sym, true);
   if (offer) labOfferMsg(msg, offer);
   else labMsg(msg, kind);
 }
