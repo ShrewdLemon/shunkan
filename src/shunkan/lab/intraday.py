@@ -965,6 +965,8 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
                      + (" and held overnight" if sp.overnight else ""),
         "sharpe_ci": list(sb.sharpe_ci(pd.Series(s.returns), ppy)),
         "exits": s.reasons, "trades_n": len(s.trades),
+        "trade_returns": [float(t.return_pct) for t in s.trades], "test_sessions": test_n,
+        "last_close": float(px["close"].iloc[-1]),
         "costs": model.table(sess_dates, closes),
         "gross_test_return": float(np.prod(1 + s.gross) - 1),
         "time_of_day": time_of_day(s.returns, s.positions, sub),
@@ -1015,6 +1017,26 @@ def runs(lab, symbol: str | None = None) -> list[dict]:
     return out
 
 
+def judge(lab, r: dict) -> dict:
+    """A kept intraday run deflated at today's trial count, with the Lab's
+    gate and wording, so promotion reads the same verdict the board would."""
+    t, tinfo = _count(lab, r["instrument"])
+    now = {"dsr": None, "expected_max_sharpe": None, "passes": False, "trials": tinfo,
+           "verdict": "no saved returns to deflate"}
+    f, p = _frame(lab, r["id"]), r.get("p_timing")
+    if f is None or len(f) < 20 or p is None:
+        return now
+    v = Validation(
+        permutation=PermutationResult(r.get("timing_sharpe") or 0.0, np.empty(0), float(p),
+                                      r.get("n_permutations", N_PERM), 20),
+        deflation=deflated_sharpe(f["ret"], n_trials=t.n_trials, trial_sharpe_std=t.sharpe_std,
+                                  periods=r["periods_per_year"]),
+        trials=t)
+    now.update(dsr=v.deflation.deflated, expected_max_sharpe=v.deflation.expected_max_sharpe,
+               passes=v.passes, verdict=v.verdict())
+    return now
+
+
 def get(lab, rid: str) -> dict:
     for r in _lines(lab):
         if r.get("id") == rid:
@@ -1028,6 +1050,72 @@ def _frame(lab, rid: str) -> pd.DataFrame | None:
         return pd.read_parquet(p) if p.exists() else None
     except Exception:
         return None
+
+
+# -- forward runs -------------------------------------------------------------------------------
+
+
+def _app_lab():
+    from shunkan import config
+    from shunkan.backtest.trials import TrialLedger
+    from shunkan.data.provider import get_provider
+    from shunkan.lab.lab import Lab
+    from shunkan.store import HistoryArchive
+
+    return Lab(config.APP_DIR / "lab", get_provider(), TrialLedger(config.APP_DIR / "trials.json"),
+               HistoryArchive())
+
+
+def forward_bars(inst_id: str, since, lab=None, warmup_sessions: int = 0) -> pd.DataFrame:
+    """Minute bars stamped strictly after `since`, inside their sessions, from
+    the same loader and sources as the intraday Lab, on a UTC index with each
+    bar's source in `source`. `warmup_sessions` adds that many sessions at or
+    before `since` so a model's indicators start where the run's did; the
+    forward runner never trades them."""
+    lab = lab or _app_lab()
+    df, info = load_minutes(lab, lab.instrument(inst_id))
+    t = pd.Timestamp(since)
+    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+    utc = df.index.tz_convert("UTC")
+    keep = np.asarray(utc > t)
+    if warmup_sessions > 0:
+        early = sorted(set(df["_session"][~keep]))[-int(warmup_sessions):]
+        keep |= np.asarray(df["_session"].isin(early))
+    names = [s["source"] for s in info["sources"]]
+    out = df.loc[keep, ["open", "high", "low", "close", "volume"]].copy()
+    out["source"] = [names[i] for i in df.loc[keep, "_src"].to_numpy()]
+    out.index = utc[keep]
+    return out
+
+
+def session_bars(raw: pd.DataFrame, inst: Instrument, bars: str = DEFAULT_BARS) -> pd.DataFrame:
+    """Minute bars from any source as the intraday Lab trades them: cleaned,
+    outside-session bars dropped, resampled inside sessions. A naive index is
+    read as UTC. The `_src` column indexes `attrs["sources"]`."""
+    r = session_rule(inst.market, date.today())
+    if r is None:
+        raise NoMinuteBars(f"{inst.id}: no session rule for {inst.market} in the rules registry")
+    idx = pd.DatetimeIndex(raw.index)
+    idx = idx.tz_localize("UTC") if idx.tz is None else idx
+    raw = raw.set_axis(idx.tz_convert(r["tz"]))
+    src = raw["source"].astype(str) if "source" in raw else pd.Series("supplied", index=raw.index)
+    src = src[~src.index.duplicated(keep="last")]
+    df = _clean_bars(raw)
+    names = sorted(set(src))
+    df["_src"] = src.reindex(df.index).map({n: i for i, n in enumerate(names)}).fillna(0).astype(int)
+    df, _ = _sessions(df, inst.market, r["tz"])
+    out = resample(df, BARS[bars])
+    out.attrs["sources"] = names
+    return out
+
+
+def session_end(market: str, day) -> pd.Timestamp | None:
+    """A session's close by the rules row in force, in UTC."""
+    s = session(market, day)
+    if s["close"] is None:
+        return None
+    local = pd.Timestamp(pd.Timestamp(day).date()) + pd.Timedelta(minutes=_hm(s["close"]))
+    return local.tz_localize(s["tz"]).tz_convert("UTC")
 
 
 def coverage(lab, symbol: str, bars: str = DEFAULT_BARS) -> dict:
