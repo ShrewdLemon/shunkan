@@ -392,3 +392,64 @@ def test_every_capture_is_rebased_through_the_ones_it_overlaps(tmp_path):
     assert u["close"].iloc[0] == pytest.approx(new["close"].iloc[0])
     a.upsert("NSE:ONGC", _hist("2021-08-02", 5).set_index("date"), "yahoo")
     assert a.read("ONGC")["rebased"].notna().all()
+
+
+class _FakeTicker:
+    frames: dict = {}
+    asked: list = []
+
+    def __init__(self, sym):
+        self.sym = sym
+
+    def history(self, **k):
+        _FakeTicker.asked.append(self.sym)
+        return _FakeTicker.frames.get(self.sym, pd.DataFrame())
+
+
+def _yahoo(monkeypatch, frames):
+    import sys
+    import types
+
+    from shunkan.data.provider import YFinanceProvider
+
+    _FakeTicker.frames, _FakeTicker.asked = frames, []
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=_FakeTicker))
+    monkeypatch.setattr(YFinanceProvider, "_read_cache", lambda *a: None)
+    monkeypatch.setattr(YFinanceProvider, "_write_cache", lambda *a: None)
+    return YFinanceProvider()
+
+
+def _master(root, codes):
+    d = root / "instruments" / "NSE"
+    d.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"tradingsymbol": codes, "segment": "NSE"}).to_parquet(
+        d / f"{date.today().isoformat()}.parquet")
+
+
+def test_a_raw_ticker_fallback_is_filed_under_its_own_market(tmp_path, monkeypatch):
+    from shunkan.store import HistoryArchive
+    from shunkan.store import store as st
+
+    monkeypatch.setattr(st, "STORE_DIR", tmp_path)
+    usd = _hist("2024-01-01", 30, scale=0.02).set_index("date")
+    p = _yahoo(monkeypatch, {"AAPL": usd[["open", "high", "low", "close", "volume"]]})
+    h = p.history("AAPL", period="1y")
+    assert h.attrs["ticker"] == "AAPL" and _FakeTicker.asked == ["AAPL.NS", "AAPL"]
+    a = HistoryArchive(tmp_path)
+    a.upsert("AAPL", h, "yahoo")
+    assert (tmp_path / "history" / "US_AAPL.parquet").exists()
+    assert not (tmp_path / "history" / "AAPL.parquet").exists()
+    assert a.read("NSE:AAPL") is None and a.read("US:AAPL")["ticker"].eq("AAPL").all()
+
+
+def test_an_nse_listed_name_is_never_retried_as_its_us_namesake(tmp_path, monkeypatch):
+    from shunkan.data.provider import NoData
+    from shunkan.store import store as st
+
+    monkeypatch.setattr(st, "STORE_DIR", tmp_path)
+    _master(tmp_path, ["INFY", "RELIANCE"])
+    usd = _hist("2024-01-01", 30, scale=0.01).set_index("date")
+    p = _yahoo(monkeypatch, {"INFY": usd[["open", "high", "low", "close", "volume"]]})
+    with pytest.raises(NoData, match="NSE lists INFY"):
+        p.history("INFY", period="1y")
+    assert _FakeTicker.asked == ["INFY.NS"]

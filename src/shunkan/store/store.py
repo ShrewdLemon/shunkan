@@ -533,16 +533,26 @@ class HistoryArchive:
         return self.root / f"{safe}.parquet"
 
     @staticmethod
-    def _key(symbol: str) -> str:
+    def _key(symbol: str, served: str | None = None) -> str:
         """Where a write lands: the spelling as typed while it still means what
         it meant India-first (every reader of the old files keeps working),
-        else the instrument id, so a US INFY never lands in India's INFY file."""
+        else the instrument id, so a US INFY never lands in India's INFY file.
+        `served` is the ticker the rows came from (provider attrs): when it is
+        not the one the spelling names (a bare INFY whose INFY.NS came back
+        empty and was retried raw), the rows go to the served ticker's own
+        instrument, US:INFY, never the home file."""
         from shunkan.markets import instrument_id, resolve
 
         try:
-            iid = resolve(symbol).id
+            inst = resolve(symbol)
         except ValueError:
             return symbol
+        if served and inst.yahoo and str(served).upper() != inst.yahoo.upper():
+            try:
+                return resolve(str(served), home="US").id
+            except ValueError:
+                pass
+        iid = inst.id
         return symbol if instrument_id(symbol) == iid else iid
 
     def upsert(self, symbol: str, df: pd.DataFrame, source: str) -> int:
@@ -559,8 +569,11 @@ class HistoryArchive:
         fresh.insert(0, "date", idx.normalize())
         fresh["source"] = source
         fresh["captured_at"] = _now_utc().isoformat(timespec="seconds")
+        served = df.attrs.get("ticker")
+        if served:
+            fresh["ticker"] = str(served)
 
-        path = self._path(self._key(symbol))
+        path = self._path(self._key(symbol, served))
         prior = _read_parquet(path)
         if prior is not None:
             merged = pd.concat([prior, fresh], ignore_index=True)

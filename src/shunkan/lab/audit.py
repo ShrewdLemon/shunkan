@@ -35,6 +35,82 @@ def _ranges(days: list[pd.Timestamp], market: str) -> list[dict]:
              "sessions": r["sessions"]} for r in out]
 
 
+def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """The rows a model may be scored on, and the rows it may not, with why.
+
+    Two kinds of row are not the instrument's: one dated on a day its market
+    was shut (where the calendar covers the day; a Muhurat session stays),
+    and one from an older capture that a newer capture from the same source
+    spans but does not have. A store file keeps a date until a newer capture
+    has it, so a holiday row from an old or wrong fetch (INFY's USD ADR rows
+    from a fallback) is never overwritten and outlives every refresh. The
+    store is not changed: the Lab filters what it reads and says so."""
+    df = raw.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    df = df.sort_values("date", kind="stable").reset_index(drop=True)
+    cal = rules.calendar(market)["covered"]
+    closed, unchecked = [], 0
+    drop = np.zeros(len(df), dtype=bool)
+    for i, d in enumerate(df["date"]):
+        if cal is None or not rules.covers(market, d):
+            unchecked += 1
+            continue
+        why = rules.closed(market, d)
+        if why and "Muhurat" not in why:
+            drop[i] = True
+            closed.append({"date": str(d.date()), "closed": why})
+    omitted = []
+    if "captured_at" in df and len(df):
+        cap = df["captured_at"].astype(str).to_numpy()
+        src = (df["source"].astype(str) if "source" in df else pd.Series([""] * len(df))).to_numpy()
+        days = df["date"].to_numpy()
+        dated = np.array([x[:1].isdigit() for x in cap])
+        spans = df.assign(_c=cap, _s=src).groupby(["_s", "_c"])["date"].agg(["min", "max"])
+        for (s, c), (lo, hi) in spans.iterrows():
+            if not c[:1].isdigit():
+                continue
+            hit = (~drop & dated & (src == s) & (cap < c)
+                   & (days > np.datetime64(lo)) & (days < np.datetime64(hi)))
+            for i in np.flatnonzero(hit):
+                omitted.append({"date": str(df["date"].iloc[i].date()), "captured_at": cap[i],
+                                "omitted_by": c})
+            drop |= hit
+    omitted.sort(key=lambda r: r["date"])
+    report = {"market": market, "calendar": cal is not None, "closed_days": closed,
+              "omitted": omitted, "kept": int((~drop).sum()), "dropped": int(drop.sum()),
+              "unchecked": {"rows": unchecked,
+                            "before": cal[0] if cal is not None else None} if unchecked else None}
+    return df[~drop].reset_index(drop=True), report
+
+
+def _dates(rows: list[dict], key: str | None = None, show: int = 6) -> str:
+    bits = [r["date"] + (f" {r[key]}" if key else "") for r in rows[:show]]
+    more = len(rows) - show
+    return ", ".join(bits) + (f" and {more:,} more" if more > 0 else "")
+
+
+def screen_note(report: dict) -> str:
+    """What the Lab left out and why, in a sentence for the data note."""
+    m, bits = report["market"], []
+    if report["closed_days"]:
+        n = len(report["closed_days"])
+        bits.append(f"dropped {n:,} row{'s' * (n != 1)} dated on days {m} was shut "
+                    f"({_dates(report['closed_days'], 'closed')})")
+    if report["omitted"]:
+        n = len(report["omitted"])
+        bits.append(f"dropped {n:,} older-capture row{'s' * (n != 1)} a newer capture omits "
+                    f"({_dates(report['omitted'])})")
+    u = report.get("unchecked")
+    if u and report["calendar"]:
+        bits.append(f"{u['rows']:,} rows outside the {m} calendar (from {u['before']}) not checked "
+                    "against it")
+    elif u:
+        bits.append(f"not checked against a trading calendar (none for {m})")
+    if report["dropped"]:
+        bits.append("the store is unchanged")
+    return "; ".join(bits)
+
+
 def _robust_z(r: np.ndarray) -> np.ndarray:
     med = np.nanmedian(r)
     mad = np.nanmedian(np.abs(r - med)) * 1.4826

@@ -91,3 +91,38 @@ def test_lab_audit_reads_the_store_and_the_api_serves_it(tmp_path):
     assert a["instrument"] == "NSE:RELIANCE" and a["source"]["sources"] == {"test-feed": len(df)}
     body = TestClient(api.create_app(plugins=[])).get("/api/lab/audit/NIFTY").json()
     assert body["instrument"] == "NSE:NIFTY" and "spikes" in body and body["synthetic"] is True
+
+
+def test_screen_drops_shut_days_keeps_muhurat_and_flags_rows_before_the_calendar():
+    from shunkan.lab.audit import screen, screen_note
+
+    df = _frame("NSE", "2024-10-01", "2024-12-31")
+    before = df.iloc[[0]].assign(date=pd.Timestamp("2018-12-29"))
+    extra = df.iloc[[0, 0, 0]].assign(date=[pd.Timestamp("2024-11-01"), pd.Timestamp("2024-11-15"),
+                                            pd.Timestamp("2024-11-16")])
+    kept, rep = screen("NSE", pd.concat([before, df, extra]))
+    assert [r["date"] for r in rep["closed_days"]] == ["2024-11-15", "2024-11-16"]
+    assert "2024-11-01" in set(kept["date"].dt.strftime("%Y-%m-%d"))
+    assert pd.Timestamp("2018-12-29") in set(kept["date"])
+    assert rep["unchecked"] == {"rows": 1, "before": "2019-01-01"} and rep["dropped"] == 2
+    note = screen_note(rep)
+    assert "dropped 2 rows dated on days NSE was shut (2024-11-15" in note and "1 rows outside" in note
+    assert screen("CRYPTO", df)[1]["dropped"] == 0
+    assert "none for CRYPTO" in screen_note(screen("CRYPTO", df)[1])
+
+
+def test_screen_drops_only_what_a_newer_same_source_capture_spans_and_lacks():
+    from shunkan.lab.audit import screen
+
+    df = _frame("US", "2025-01-02", "2025-03-31")
+    df["captured_at"] = "2025-04-01T00:00:00+00:00"
+    newer = df.index[(df["date"] >= "2025-02-01")]
+    df.loc[newer, "captured_at"] = "2025-05-01T00:00:00+00:00"
+    lacks = df.index[df["date"] == "2025-02-20"][0]
+    df.loc[lacks, "captured_at"] = "2025-04-01T00:00:00+00:00"
+    other = df.index[df["date"] == "2025-02-21"][0]
+    df.loc[other, ["captured_at", "source"]] = ["2025-04-01T00:00:00+00:00", "kite"]
+    kept, rep = screen("US", df)
+    assert [r["date"] for r in rep["omitted"]] == ["2025-02-20"]
+    assert rep["omitted"][0]["omitted_by"].startswith("2025-05-01")
+    assert len(kept) == len(df) - 1 and rep["closed_days"] == []

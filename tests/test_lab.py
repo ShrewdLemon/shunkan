@@ -29,9 +29,13 @@ def _lab(tmp_path, provider=None, ledger=None):
                HistoryArchive(tmp_path / "store"))
 
 
-def _bars(end: date, n: int, seed: int = 1) -> pd.DataFrame:
+def _bars(end: date, n: int, seed: int = 1, market: str = "NSE") -> pd.DataFrame:
+    """n sessions of `market` ending at `end` (business days where its calendar has none)."""
+    from shunkan.markets import rules
+
     rng = np.random.default_rng(seed)
-    idx = pd.bdate_range(end=pd.Timestamp(end), periods=n)
+    days = pd.bdate_range(end=pd.Timestamp(end), periods=int(n * 1.1) + 30)
+    idx = pd.DatetimeIndex([d for d in days if not rules.closed(market, d)])[-n:]
     close = 100 * np.exp(np.cumsum(rng.normal(0.0004, 0.01, n)))
     return pd.DataFrame({"open": close, "high": close * 1.01, "low": close * 0.99,
                          "close": close, "volume": 1000}, index=idx)
@@ -920,3 +924,68 @@ def test_bare_symbol_listed_in_the_store_needs_no_provider(tmp_path):
     off = _lab(tmp_path / "off")
     j = off.instrument("ZZQX")
     assert j.id == "NSE:ZZQX" and "no market lists" in j.note
+
+
+# -- rows that are not the instrument's ----------------------------------------------------------
+
+
+def _nse_infy(seed=31):
+    from shunkan.markets import rules
+
+    days = rules.sessions("NSE", "2019-01-01", date.today() - timedelta(days=1))
+    rng = np.random.default_rng(seed)
+    c = 1500 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, len(days))))
+    good = pd.DataFrame({"date": days, "open": c, "high": c * 1.01, "low": c * 0.99, "close": c,
+                         "volume": 1e6, "source": "yahoo", "captured_at": "2026-11-22T19:59:55+00:00"})
+    shut = [d for d in pd.date_range("2025-01-01", days[-1])
+            if d.weekday() < 5 and (rules.closed("NSE", d) or "").find("Muhurat") < 0
+            and rules.closed("NSE", d)][:16]
+    usd = 15 * np.exp(np.random.default_rng(seed + 1).normal(0, 0.01, len(shut)))
+    adr = pd.DataFrame({"date": shut, "open": usd, "high": usd * 1.01, "low": usd * 0.99,
+                        "close": usd, "volume": 1e7, "source": "yahoo",
+                        "captured_at": "2026-09-20T02:38:30+00:00"})
+    dirty = pd.concat([good, adr]).sort_values("date").reset_index(drop=True)
+    return good, dirty, shut
+
+
+def test_usd_rows_on_indian_holidays_are_never_scored(tmp_path):
+    from shunkan.analytics import stats
+
+    good, dirty, shut = _nse_infy()
+    assert len(shut) == 16
+    lab, clean_lab = _lab(tmp_path / "a", provider=NoFeed()), _lab(tmp_path / "b", provider=NoFeed())
+    for lb, df in ((lab, dirty), (clean_lab, good)):
+        lb.archive.root.mkdir(parents=True, exist_ok=True)
+        df.to_parquet(lb.archive._path("INFY"), index=False)
+    before = pd.read_parquet(lab.archive._path("INFY"))
+    px, note = lab.history("INFY")
+    assert len(px) == len(good) and np.allclose(px["close"].to_numpy(), good["close"].to_numpy())
+    assert "dropped 16 rows dated on days NSE was shut" in note
+    assert str(shut[0].date()) in note and "store is unchanged" in note
+    assert pd.read_parquet(lab.archive._path("INFY")).equals(before)
+    r = lab.run("01_trend_calm", ("INFY",), split="2023-01-01")[0]
+    c = clean_lab.run("01_trend_calm", ("INFY",), split="2023-01-01")[0]
+    vol = stats.volatility(lab._returns(r["id"])["bar"])
+    assert vol < 0.5 and vol == pytest.approx(stats.volatility(clean_lab._returns(c["id"])["bar"]))
+    assert r["dsr"] == pytest.approx(c["dsr"]) and r["test_sharpe"] == pytest.approx(c["test_sharpe"])
+    assert r["data"]["screened"]["closed_days"] == 16 and "dropped 16" in r["data"]["note"]
+    a = lab.audit("INFY")
+    assert a["off_calendar_rows"]["count"] == 16 and a["lab_screen"]["dropped"] == 16
+    assert a["lab_screen"]["closed_days"][0]["date"] == str(shut[0].date())
+
+
+def test_an_older_capture_a_newer_one_omits_is_left_out(tmp_path):
+    lab = _lab(tmp_path, provider=NoFeed())
+    good, _, _ = _nse_infy(seed=33)
+    old = good.iloc[-300:].copy()
+    old["captured_at"] = "2026-09-27T18:40:05+00:00"
+    new = good.iloc[-250:].copy()
+    gone = new.iloc[[40, 41]]
+    new = new.drop(gone.index)
+    both = pd.concat([old[~old["date"].isin(new["date"])], new]).sort_values("date")
+    lab.archive.root.mkdir(parents=True, exist_ok=True)
+    both.to_parquet(lab.archive._path("NSE_INFY"), index=False)
+    px, note = lab.history("NSE:INFY")
+    assert not px.index.isin(gone["date"]).any() and len(px) == 298
+    assert "2 older-capture rows a newer capture omits" in note
+    assert str(gone["date"].iloc[0].date()) in note

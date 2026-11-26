@@ -39,6 +39,19 @@ def _bars(seed: int, n: int = 3200) -> pd.DataFrame:
 FRAMES = {"^NSEI": 11, "^NSEBANK": 12, "^GSPC": 13, "^IXIC": 14}
 
 
+@pytest.fixture(autouse=True)
+def _every_row(monkeypatch):
+    """The golden's bars are business days, so they sit on NSE and NYSE
+    holidays the Lab now leaves out (audit.screen). Parity is of the scoring
+    path on the same rows, so the screen keeps every row here."""
+    from shunkan.lab import audit
+
+    monkeypatch.setattr(audit, "screen", lambda market, raw: (raw.assign(
+        date=pd.to_datetime(raw["date"])).sort_values("date").reset_index(drop=True),
+        {"market": market, "calendar": True, "closed_days": [], "omitted": [], "kept": len(raw),
+         "dropped": 0, "unchecked": None}))
+
+
 class Fixed:
     history_source = "parity-feed"
 

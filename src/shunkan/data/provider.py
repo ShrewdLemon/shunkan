@@ -34,7 +34,8 @@ class DataError(RuntimeError):
 
 
 class NoData(DataError):
-    """The source answered and has no rows for the symbol: it does not list it."""
+    """The source answered with no rows. Yahoo answers an unknown ticker and a
+    hiccup alike, so this is not proof the symbol is unlisted."""
 
 
 class Unpublished(DataError):
@@ -87,11 +88,18 @@ class YFinanceProvider:
         """Bare symbols by the home market: on India 'RELIANCE' is RELIANCE.NS
         and 'NIFTY' ^NSEI, and when the .NS form has no data the raw symbol is
         retried so a bare AAPL keeps working. A qualified id (US:AAPL) names
-        its own ticker and is never tried as an Indian listing."""
+        its own ticker and is never tried as an Indian listing. A name NSE's
+        contract master lists is never retried raw: an empty INFY.NS answer
+        is a hiccup, and INFY raw is the NYSE ADR in dollars. `attrs["ticker"]`
+        is the ticker that served the rows, so a writer files a raw fallback
+        under its own market, never the home one."""
+        from shunkan.data import listings
+
         raw = symbol.upper()
         symbol = normalize_symbol(raw)
         cached = self._read_cache(symbol, period, interval)
         if cached is not None:
+            cached.attrs["ticker"] = symbol
             return cached
 
         import yfinance as yf
@@ -101,6 +109,9 @@ class YFinanceProvider:
         except Exception as exc:  # network, parsing, etc.
             raise DataError(f"Failed to fetch {symbol}: {exc}") from exc
         if (df is None or df.empty) and symbol == f"{raw}.NS":
+            if (listings.lists("NSE", raw) or (False,))[0]:
+                raise NoData(f"No data returned for {symbol!r} (period={period}); NSE lists "
+                             f"{raw}, so its namesake on another market is not tried")
             try:
                 df = yf.Ticker(raw).history(period=period, interval=interval, auto_adjust=True)
                 symbol = raw
@@ -114,6 +125,7 @@ class YFinanceProvider:
         # Drop bars with no close (e.g. today's not-yet-settled bar can be NaN).
         df = df.dropna(subset=["close"])
         self._write_cache(symbol, period, interval, df)
+        df.attrs["ticker"] = symbol
         return df
 
     def quote(self, symbol: str) -> Quote:

@@ -308,7 +308,7 @@ class Lab:
         inst = self.instrument(symbol)
         if inst.yahoo is None:
             raise ValueError(f"{inst.id} has no daily history source yet")
-        stored = self._frame(self.archive.read(inst.id))
+        stored = self._frame(self.archive.read(inst.id), inst)
         age = (date.today() - stored.index[-1].date()).days if stored is not None else None
         if stored is not None and age <= STALE_DAYS:
             return stored, self._note("store", stored)
@@ -333,17 +333,23 @@ class Lab:
             return df, self._note("synthetic (offline)", df, "not real prices")
         src = getattr(self.provider, "history_source", None) or "unknown"
         self.archive.upsert(inst.id, df, src)
-        fresh = self._frame(self.archive.read(inst.id))
+        fresh = self._frame(self.archive.read(inst.id), inst)
         return fresh, self._note(f"fetched from {src} into store", fresh)
 
     @staticmethod
-    def _frame(raw: pd.DataFrame | None) -> pd.DataFrame | None:
+    def _frame(raw: pd.DataFrame | None, inst: Instrument) -> pd.DataFrame | None:
+        """The store's rows as the Lab scores them: rows that are not the
+        instrument's (audit.screen) left out, the store itself untouched."""
         if raw is None or raw.empty or "close" not in raw:
+            return None
+        raw, report = data_audit.screen(inst.market, raw)
+        if raw.empty:
             return None
         df = raw.set_index(pd.DatetimeIndex(pd.to_datetime(raw["date"]))).sort_index()
         df = df.reindex(columns=COLS).astype(float).dropna(subset=["close"])
         df.index.name = None
         df.attrs["source"] = str(raw["source"].iloc[-1]) if "source" in raw else "unknown"
+        df.attrs["screen"] = report
         return df if len(df) else None
 
     @staticmethod
@@ -351,7 +357,18 @@ class Lab:
         src = df.attrs.get("source")
         head = f"{where} ({src})" if where == "store" and src else where
         span = f"{df.index[0].date()} to {df.index[-1].date()}, {len(df):,} days"
-        return f"{head}: {span}" + (f"; {extra}" if extra else "")
+        rep = df.attrs.get("screen")
+        tail = [x for x in (extra, data_audit.screen_note(rep) if rep else "") if x]
+        return f"{head}: {span}" + "".join(f"; {x}" for x in tail)
+
+    @staticmethod
+    def _screened(px: pd.DataFrame) -> dict | None:
+        rep = px.attrs.get("screen")
+        if not rep:
+            return None
+        u = rep.get("unchecked")
+        return {"closed_days": len(rep["closed_days"]), "omitted": len(rep["omitted"]),
+                "calendar": rep["calendar"], "unchecked": u["rows"] if u else 0}
 
     def _code(self, name: str) -> str:
         p = self._path(name)
@@ -404,7 +421,13 @@ class Lab:
         if raw is None or raw.empty:
             raw = px.rename_axis("date").reset_index()
             raw["source"] = px.attrs.get("source", note.split(":")[0])
-        return clean(data_audit.audit(inst, raw, note))
+        out = data_audit.audit(inst, raw, note)
+        rep = px.attrs.get("screen")
+        if rep:
+            out["lab_screen"] = {**rep, "closed_days": rep["closed_days"][:data_audit.SHOW],
+                                 "omitted": rep["omitted"][:data_audit.SHOW],
+                                 "note": "rows the Lab leaves out before scoring; the store keeps them"}
+        return clean(out)
 
     def cost_table(self, symbol: str, split: str = DEFAULT_SPLIT,
                    costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> dict:
@@ -462,7 +485,8 @@ class Lab:
             "lint": sb.lint(code), "split": split,
             "data": {"note": note, "synthetic": isinstance(self.provider, SyntheticProvider)
                      and "synthetic" in note, "first": str(px.index[0].date()),
-                     "last": str(px.index[-1].date()), "days": len(px)},
+                     "last": str(px.index[-1].date()), "days": len(px),
+                     "screened": self._screened(px)},
             "test_sharpe": m["sharpe"], "build_sharpe": _sharpe(bt_b), "hold_sharpe": hm["sharpe"],
             "build": bt_b, "test": m, "hold": hm,
             "sharpe_ci": list(sb.sharpe_ci(bt.returns, ppy)),
