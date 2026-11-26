@@ -4,7 +4,9 @@ threaded through the Lab: every field the pre-change Lab returned is equal.
 The golden file was written by the pre-change code on these fixed bars
 (SHUNKAN_WRITE_GOLDEN=1 rewrites it; only do that on purpose). That code
 cross-checked every symbol but BANKNIFTY on NIFTY, so ^GSPC names NIFTY as
-its cross-check here to run the same work."""
+its cross-check here to run the same work. The Lab now charges each market's
+dated cost table by default; with the "flat" preset (the old 5 + 5 bps) every
+field is still the golden's."""
 
 import json
 import os
@@ -58,10 +60,10 @@ def _outputs(tmp_path) -> dict:
     lab = Lab(tmp_path / "lab", Fixed(), TrialLedger(tmp_path / "trials.json"),
               HistoryArchive(tmp_path / "store"))
     lab._now = lambda: pd.Timestamp("2026-11-25T10:00:00Z")
-    out = {"run_india": lab.run("05_golden_cross", ("NIFTY", "BANKNIFTY")),
-           "run_us": lab.run("05_golden_cross", ("^GSPC",)),
-           "robust_india": lab.robustness("01_trend_calm", "NIFTY")}
-    us = lab.robustness("01_trend_calm", "^GSPC", cross="NIFTY")
+    out = {"run_india": lab.run("05_golden_cross", ("NIFTY", "BANKNIFTY"), costs="flat"),
+           "run_us": lab.run("05_golden_cross", ("^GSPC",), costs="flat"),
+           "robust_india": lab.robustness("01_trend_calm", "NIFTY", costs="flat")}
+    us = lab.robustness("01_trend_calm", "^GSPC", cross="NIFTY", costs="flat")
     out["robust_us"] = {k: v for k, v in us.items() if k not in ("cross", "cross_note", "funnel",
                                                                    "survived", "verdict",
                                                                    "trials_added")}

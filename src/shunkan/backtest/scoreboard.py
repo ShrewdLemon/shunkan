@@ -129,8 +129,9 @@ def turnover(positions: pd.Series, periods: int = 252) -> float:
     return float(np.abs(np.diff(p, prepend=0.0)).sum() / (len(p) / periods))
 
 
-def _run(hist, signal, base: BacktestConfig, commission: float, slippage: float):
-    res = run_backtest(hist, signal, replace(base, commission=commission, slippage=slippage))
+def _run(hist, signal, base: BacktestConfig, commission: float, slippage: float, costs=None):
+    res = run_backtest(hist, signal, replace(base, commission=commission, slippage=slippage,
+                                             costs=costs))
     return res, stats.sharpe(res.returns, periods_per_year=base.periods_per_year)
 
 
@@ -140,11 +141,19 @@ def cost_stress(hist, signal, multipliers=(0, 1, 2, 3),
 
     The default 5 + 5 bps a side is a guess about fills nobody has seen yet.
     A model that only works at 1x has no margin for the guess being wrong.
+    With a dated cost model (base.costs) every part of it is scaled, and
+    bps_side is its average a side over these bars.
     """
     rows = []
     for m in multipliers:
-        res, sr = _run(hist, signal, base, base.commission * m, base.slippage * m)
-        rows.append({"mult": m, "bps_side": (base.commission + base.slippage) * m * 1e4,
+        if base.costs is None:
+            res, sr = _run(hist, signal, base, base.commission * m, base.slippage * m)
+            bps = (base.commission + base.slippage) * m * 1e4
+        else:
+            model = base.costs.scaled(m)
+            res, sr = _run(hist, signal, base, base.commission, base.slippage, model)
+            bps = model.mean_side_bps(hist.index, hist["close"].to_numpy())
+        rows.append({"mult": m, "bps_side": bps,
                      "cagr": stats.cagr(res.equity, base.periods_per_year), "sharpe": sr})
     return rows
 
@@ -154,8 +163,10 @@ def breakeven_bps(hist, signal, base: BacktestConfig = BacktestConfig(),
     """Cost a side, in bps, at which the annualised Sharpe falls to zero.
 
     Commission and slippage are split equally; only their sum matters to the
-    engine. None when there is nothing to erase at zero cost; `cap` means
-    "at least cap", a model that shrugs off 2% a side is a different problem.
+    engine. It is a flat cost a side whatever base.costs says: it measures
+    the signal, not the cost table. None when there is nothing to erase at
+    zero cost; `cap` means "at least cap", a model that shrugs off 2% a side
+    is a different problem.
     """
     def sr(bps):
         c = bps / 2.0 / 1e4

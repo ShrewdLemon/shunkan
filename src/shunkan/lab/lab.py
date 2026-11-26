@@ -1,7 +1,8 @@
 """The Lab: written-down models run on any instrument, scored so they can fail.
 
-Every run is long/flat at the app's default costs, built before the split and
-tested after it, counted in the trial ledger under the instrument's one id
+Every run is long/flat, charged by its market's dated cost table (lab.costing;
+"flat" keeps the old 5 + 5 bps a side), built before the split and tested
+after it, counted in the trial ledger under the instrument's one id
 (RELIANCE and RELIANCE.NS are one count, one history, one board row), and
 kept. Sharpe and every other annualised number use the instrument's market's
 bars a year: 252 on an exchange, 365 for crypto, 260 for currencies. The board ranks by the
@@ -45,6 +46,7 @@ from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
+from shunkan.lab import costing
 from shunkan.data.provider import NoData, SyntheticProvider
 from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
                              legacy_name, resolve)
@@ -107,8 +109,18 @@ def _show(r: dict) -> dict:
     return {**r, "symbol": label(iid), "instrument": iid}
 
 
-def _cfg(inst: Instrument) -> BacktestConfig:
-    return replace(CFG, periods_per_year=inst.periods_per_year)
+def _cfg(inst: Instrument, model: costing.CostModel | None = None) -> BacktestConfig:
+    costs = None if model is None or model.flat else model
+    return replace(CFG, periods_per_year=inst.periods_per_year, costs=costs)
+
+
+def _cost_key(model: costing.CostModel, settings: dict | None) -> dict:
+    """What a trial's fingerprint adds for its costs: nothing for "flat", so
+    every run made before cost tables keeps its identity; the preset and any
+    settings otherwise, so another cost table is another trial."""
+    if model.flat:
+        return {}
+    return {"costs": model.preset, **({"cost_settings": dict(settings)} if settings else {})}
 
 
 def clean(x):
@@ -342,17 +354,34 @@ class Lab:
                       "offer": self.split_offer(px) if build < MIN_BUILD else None,
                       "data": note})
 
-    def run(self, name: str, symbols=None, split: str = DEFAULT_SPLIT) -> list[dict]:
-        """`symbols` defaults to the home market's flagship and its peer."""
+    def cost_table(self, symbol: str, split: str = DEFAULT_SPLIT,
+                   costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> dict:
+        """The cost table a run on `symbol` would be charged over its test period."""
+        px, note = self.history(symbol)
+        inst = self.instrument(symbol)
+        test = px[px.index >= pd.Timestamp(split)]
+        model = costing.model_for(inst, costs, cost_settings)
+        return clean({"symbol": inst.label(), "instrument": inst.id,
+                      "split": str(pd.Timestamp(split).date()), "data": note,
+                      **model.table(test.index, test["close"].to_numpy())})
+
+    def run(self, name: str, symbols=None, split: str = DEFAULT_SPLIT,
+            costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> list[dict]:
+        """`symbols` defaults to the home market's flagship and its peer;
+        `costs` is the preset ("market": the instrument's dated cost table,
+        "flat": 5 + 5 bps a side), `cost_settings` its settings."""
         code = self._code(name)
         cut = pd.Timestamp(split)
         symbols = default_symbols() if symbols is None else symbols
         prepared = [self._prepare(name, code, symbol, cut) for symbol in symbols]
-        return [self._run_one(name, code, inst, px, note, sig, test, cut)
+        return [self._run_one(name, code, inst, px, note, sig, test, cut,
+                              costing.model_for(inst, costs, cost_settings), cost_settings)
                 for inst, px, note, sig, test in prepared]
 
-    def _run_one(self, name, code, inst, px, note, sig, test, cut) -> dict:
-        cfg, sym, ppy = _cfg(inst), inst.id, inst.periods_per_year
+    def _run_one(self, name, code, inst, px, note, sig, test, cut, model=None,
+                 cost_settings=None) -> dict:
+        model = model or costing.model_for(inst, "flat")
+        cfg, sym, ppy = _cfg(inst, model), inst.id, inst.periods_per_year
         build = px[px.index < cut]
         sig_t = sig.loc[test.index]
         bt_b = run_backtest(build, sig.loc[build.index], cfg).metrics() if len(build) > 1 else None
@@ -363,8 +392,9 @@ class Lab:
 
         split = str(cut.date())
         sha = _sha(code)
-        self.ledger.record(sym, {"kind": "lab", "model": name, "code": sha,
-                                 "split": split, "symbol": legacy_name(sym)}, m["sharpe"])
+        self.ledger.record(sym, {"kind": "lab", "model": name, "code": sha, "split": split,
+                                 "symbol": legacy_name(sym), **_cost_key(model, cost_settings)},
+                           m["sharpe"])
         trials, tinfo = self._count(sym, self._runs(), {(sha, split)})
         v = validate(bt, search=trials, bar_returns=bar)
 
@@ -388,6 +418,7 @@ class Lab:
             "per_year": sb.per_year(bt.returns, hold.returns),
             "turnover": sb.turnover(bt.positions, ppy), "exposure": m["exposure"],
             "cost_stress": sb.cost_stress(test, sig_t, base=cfg),
+            "costs": model.table(test.index, test["close"].to_numpy()),
             "breakeven_bps": sb.breakeven_bps(test, sig_t, base=cfg),
             "trials": tinfo,
             "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
@@ -592,7 +623,8 @@ class Lab:
         return x, y, held, note
 
     def robustness(self, name: str, symbol: str, x: str | None = None, y: str | None = None,
-                   split: str = DEFAULT_SPLIT, cross: str | None = None) -> dict:
+                   split: str = DEFAULT_SPLIT, cross: str | None = None,
+                   costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> dict:
         """The model judged on more than one history and one setting.
 
         All searching (the map, jitter, the walk-forward windows' in-sample
@@ -609,7 +641,10 @@ class Lab:
         declared = declared_settings(code)
         x, y, held, map_note = self._axes(declared, x, y)
         inst, px, note, sig, test = self._prepare(name, code, symbol, cut)
-        sym, ppy, cfg = inst.id, inst.periods_per_year, _cfg(inst)
+        model = costing.model_for(inst, costs, cost_settings)
+        sym, ppy, cfg = inst.id, inst.periods_per_year, _cfg(inst, model)
+        charges = model.charges(px.index, px["close"].to_numpy())
+        cost = rb.COST if charges is None else charges
         build = px[px.index < cut]
         if len(build) < MIN_BUILD:
             offer = self.split_offer(px)
@@ -631,7 +666,8 @@ class Lab:
         other = label(self.instrument(other).id) if other else "the cross-check"
 
         sha, split_s = _sha(code), str(cut.date())
-        base = {"model": name, "code": sha, "symbol": legacy_name(sym)}
+        base = {"model": name, "code": sha, "symbol": legacy_name(sym),
+                **_cost_key(model, cost_settings)}
         secs: dict[str, float] = {}
         added = {"before": self.ledger.count(sym)}
         last = added["before"]
@@ -652,7 +688,8 @@ class Lab:
         grid = plateaus = pbo = wf = None
         shared = rb.Signals(code, px)
         if x:
-            g = timed("grid", rb.grid, build, test, code, x, y, held, periods=ppy, cache=shared)
+            g = timed("grid", rb.grid, build, test, code, x, y, held, periods=ppy, cache=shared,
+                      cost=cost)
             ts = np.ravel(g["test_sharpe"])
             record("grid", [({**base, "kind": "lab-grid", "split": split_s, "settings": t["settings"]},
                              ts[k]) for k, t in enumerate(g["trials"])])
@@ -662,9 +699,10 @@ class Lab:
             grid = {k: v for k, v in g.items() if k not in ("returns_build", "trials")}
             t0 = time.perf_counter()
             roll = rb.walk_forward(px, code, x, y, held, WF_IS_YEARS, WF_OOS_MONTHS, split=split_s,
-                                   periods=ppy, cache=shared)
+                                   periods=ppy, cache=shared, cost=cost)
             anch = rb.walk_forward(px, code, x, y, held, (WF_DEFAULT[0],), (WF_DEFAULT[1],),
-                                   anchored=True, split=split_s, periods=ppy, cache=shared)
+                                   anchored=True, split=split_s, periods=ppy, cache=shared,
+                                   cost=cost)
             secs["walk_forward"] = time.perf_counter() - t0
             ranges = {x: g["xs"], y: g["ys"]}
             record("walk_forward", [
@@ -679,7 +717,7 @@ class Lab:
         jit = None
         if declared:
             j = timed("jitter", rb.jitter, build, test, code, {}, JITTER_PCT, JITTER_N,
-                      periods=ppy, cache=shared)
+                      periods=ppy, cache=shared, cost=cost)
             record("jitter", [({**base, "kind": "lab-jitter", "split": split_s,
                                 "settings": d["settings"]}, d["test_sharpe"]) for d in j["draws"]])
             jit = {k: v for k, v in j.items() if k != "trials"}
@@ -687,7 +725,7 @@ class Lab:
             added["jitter"] = 0
 
         t0 = time.perf_counter()
-        run = self._run_one(name, code, inst, px, note, sig, test, cut)
+        run = self._run_one(name, code, inst, px, note, sig, test, cut, model, cost_settings)
         secs["run"] = time.perf_counter() - t0
         added["run"] = self.ledger.count(sym) - last
         added["after"] = last + added["run"]
@@ -695,7 +733,8 @@ class Lab:
         t0 = time.perf_counter()
         bt = run_backtest(test, sig.loc[test.index], cfg)
         mc = rb.trade_monte_carlo(bt.trades)
-        rand = rb.random_entry(test, bt.positions, periods=ppy)
+        rand = rb.random_entry(test, bt.positions, periods=ppy,
+                               cost=rb._cut(cost, len(build), len(px)))
         secs["trade_mc_random_entry"] = time.perf_counter() - t0
 
         cross, cross_added = None, None
@@ -703,7 +742,8 @@ class Lab:
             t0 = time.perf_counter()
             cid = cross_prep[0].id
             before = self.ledger.count(cid)
-            c = self._run_one(name, code, *cross_prep, cut)
+            c = self._run_one(name, code, *cross_prep, cut,
+                              costing.model_for(cross_prep[0], costs, cost_settings), cost_settings)
             n = self.ledger.count(cid)
             cross_added = {"before": before, "run": n - before, "after": n}
             cross = {"symbol": cid, **{k: c.get(k) for k in SUMMARY}}
@@ -725,7 +765,7 @@ class Lab:
         result = clean({
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
             "model": name, "symbol": sym, "market": inst.market, "currency": inst.currency,
-            "resolved": inst.note, "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
+            "resolved": inst.note, "costs": run.get("costs"), "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
             "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,

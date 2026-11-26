@@ -560,16 +560,18 @@ def test_robustness_counts_every_visible_result(robust):
     assert r["cross"]["trials"]["n"] == 1
     sha = r["code_sha256"]
     fps = lab.ledger._bucket("NSE:NIFTY")
+    mk = {"costs": "market"}
     cell = {"kind": "lab-grid", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
-            "split": "2020-01-01", "settings": {"trend": 125, "volwin": 35}}
+            "split": "2020-01-01", "settings": {"trend": 125, "volwin": 35}, **mk}
     assert _fp(cell) in fps
-    wf = {"kind": "lab-wf", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
+    assert _fp({k: v for k, v in cell.items() if k != "costs"}) not in fps
+    wf = {"kind": "lab-wf", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY", **mk,
           "is_years": 3, "oos_months": 12, "anchored": True, "x": "trend", "y": "volwin",
           "ranges": {"trend": r["grid"]["xs"], "volwin": r["grid"]["ys"]}, "held": {}}
     assert _fp(wf) in fps and _fp({**wf, "anchored": False}) in fps
     draw = r["jitter"]["draws"][0]["settings"]
     assert _fp({"kind": "lab-jitter", "model": "01_trend_calm", "code": sha, "symbol": "NIFTY",
-                "split": "2020-01-01", "settings": draw}) in fps
+                "split": "2020-01-01", "settings": draw, **mk}) in fps
 
 
 def test_robustness_rerun_adds_no_trials_and_floors_a_lost_ledger(robust):

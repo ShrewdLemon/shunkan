@@ -13,6 +13,9 @@ Execution model:
   already delayed the signal themselves (the desk lab's rule does).
 - Commission is charged per side as a fraction of traded notional.
 - Slippage is modeled as an additional fractional cost per side.
+- `costs`, when set, replaces both with a dated cost model (lab.costing): a
+  buy and a sell fraction for each fill's own trade date, plus the cost of
+  rolling a held future where the series rolls.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ class BacktestConfig:
     allow_short: bool = True
     fill_lag: int = 1  # bars from the signal close to the fill close
     periods_per_year: int = 252  # bars a year, for every annualised number: crypto 365, FX 260
+    costs: object | None = None  # a lab.costing.CostModel; None charges commission + slippage
 
 
 def run_backtest(
@@ -67,10 +71,20 @@ def run_backtest(
     bar_ret = close.pct_change().fillna(0.0).to_numpy()
     pos_arr = pos.to_numpy()
 
-    # Cost charged when position changes, proportional to traded size.
-    turnover = np.abs(np.diff(pos_arr, prepend=0.0))
-    cost_rate = cfg.commission + cfg.slippage
-    strat_ret = pos_arr * bar_ret - turnover * cost_rate
+    ch = cfg.costs.charges(close.index, close.to_numpy()) if cfg.costs is not None else None
+    if ch is None:
+        # Cost charged when position changes, proportional to traded size.
+        turnover = np.abs(np.diff(pos_arr, prepend=0.0))
+        cost_rate = cfg.commission + cfg.slippage
+        strat_ret = pos_arr * bar_ret - turnover * cost_rate
+    else:
+        cost_rate = ch
+        buy, sell = ch.at_bars()
+        step = np.diff(pos_arr, prepend=0.0)
+        strat_ret = pos_arr * bar_ret - np.clip(step, 0.0, None) * buy - np.clip(-step, 0.0, None) * sell
+        if ch.roll is not None:
+            held = np.minimum(np.abs(pos_arr), np.abs(np.concatenate([[0.0], pos_arr[:-1]])))
+            strat_ret = strat_ret - held * np.concatenate([ch.roll[:1], ch.roll[:-1]])
 
     equity_arr = cfg.initial_cash * np.cumprod(1.0 + strat_ret)
     equity = pd.Series(equity_arr, index=close.index, name="equity")
@@ -100,7 +114,7 @@ def _close_series(prices: pd.DataFrame) -> pd.Series:
     return prices[cols["close"]].astype(float)
 
 
-def _extract_trades(close: pd.Series, filled: pd.Series, cost_rate: float) -> list[Trade]:
+def _extract_trades(close: pd.Series, filled: pd.Series, cost_rate) -> list[Trade]:
     """Round trips from the post-fill position series: a change at bar i fills at close[i]."""
     pos_arr = filled.to_numpy()
     change_idx = np.flatnonzero(np.diff(pos_arr, prepend=0.0) != 0)
@@ -123,13 +137,20 @@ def _extract_trades(close: pd.Series, filled: pd.Series, cost_rate: float) -> li
     return trades
 
 
-def _make_trade(
-    close: pd.Series, entry_i: int, exit_i: int, direction: int, cost_rate: float
-) -> Trade:
+def _make_trade(close: pd.Series, entry_i: int, exit_i: int, direction: int, cost_rate) -> Trade:
+    """`cost_rate` is a flat fraction a side, or dated Charges: the entry pays
+    its side on its own date, the exit its side on its date, and each roll
+    in between the roll cost."""
     entry_price = float(close.iloc[entry_i])
     exit_price = float(close.iloc[exit_i])
     gross = direction * (exit_price / entry_price - 1.0)
-    net = gross - 2.0 * cost_rate
+    if isinstance(cost_rate, float | int):
+        net = gross - 2.0 * cost_rate
+    else:
+        legs = (cost_rate.buy, cost_rate.sell)
+        opened, shut = legs if direction > 0 else legs[::-1]
+        rolls = 0.0 if cost_rate.roll is None else float(cost_rate.roll[entry_i + 1:exit_i].sum())
+        net = gross - float(opened[entry_i]) - float(shut[exit_i]) - rolls
     return Trade(
         entry_time=close.index[entry_i].to_pydatetime()
         if hasattr(close.index[entry_i], "to_pydatetime")

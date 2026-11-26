@@ -358,11 +358,15 @@ class LabRunRequest(BaseModel):
     model: str
     symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
     split: str = "2020-01-01"
+    costs: str = "market"
+    cost_settings: dict | None = None
 
 
 class LabRunAllRequest(BaseModel):
     symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
     split: str = "2020-01-01"
+    costs: str = "market"
+    cost_settings: dict | None = None
 
 
 class LabRobustRequest(BaseModel):
@@ -372,6 +376,8 @@ class LabRobustRequest(BaseModel):
     y: str | None = None
     split: str = "2020-01-01"
     cross: str | None = None
+    costs: str = "market"
+    cost_settings: dict | None = None
 
 
 class HomeMarketRequest(BaseModel):
@@ -1984,8 +1990,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         inputs = {f"{s} trials": ((floor[s]["trials"]["n"], floor[s]["trials"]["source"]) if s in floor
                                   else (trials.trials(s).n_trials, trials.trials(s).source))
                   for s in syms}
-        inputs |= {"costs": f"{CFG.commission * 1e4:g} bps commission + "
-                            f"{CFG.slippage * 1e4:g} bps slippage a side",
+        tables = sorted({(r.get("costs") or {}).get("name") for r in rows} - {None})
+        inputs |= {"costs": "; ".join(tables) or f"{CFG.commission * 1e4:g} bps commission + "
+                                                 f"{CFG.slippage * 1e4:g} bps slippage a side",
                    "positions": "long/flat, next-bar fills",
                    "timing permutations": max((r.get("n_permutations") or 0 for r in rows), default=1000),
                    "best-of-N permutations": 500}
@@ -2031,7 +2038,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     def lab_run(req: LabRunRequest, curves: bool = False):
         from shunkan.lab.lab import CURVES
 
-        runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split)
+        runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split, req.costs,
+                         req.cost_settings)
         if not curves:
             runs = [{k: v for k, v in r.items() if k not in CURVES} for r in runs]
         board = _lab().board(curves=curves)
@@ -2044,7 +2052,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         ran, skipped = [], []
         for m in _lab_call(lab.models):
             try:
-                _lab_call(lab.run, m["name"], tuple(req.symbols), req.split)
+                _lab_call(lab.run, m["name"], tuple(req.symbols), req.split, req.costs,
+                          req.cost_settings)
                 ran.append(m["name"])
             except HTTPException as exc:
                 skipped.append({"model": m["name"], "error": exc.detail})
@@ -2079,7 +2088,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     @app.post("/api/lab/robustness")
     def lab_robustness(req: LabRobustRequest):
         lab = _lab()
-        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split, req.cross)
+        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split, req.cross,
+                        req.costs, req.cost_settings)
         return _robust_out(lab, res)
 
     @app.get("/api/lab/robustness/{model}/{symbol}")
@@ -2098,6 +2108,11 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         """Build and test days either side of a split, and a split to offer
         when the build side is too short to search on."""
         return _lab_out([], (symbol,), **_lab_call(_lab().split_info, symbol, split))
+
+    @app.get("/api/lab/costs/{symbol}")
+    def lab_costs(symbol: str, split: str = "2020-01-01", costs: str = "market"):
+        """The dated cost table a Lab run on the symbol is charged, period by period."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().cost_table, symbol, split, costs))
 
     @app.get("/api/markets")
     def markets_list():

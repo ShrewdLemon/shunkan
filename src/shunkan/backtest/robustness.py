@@ -7,8 +7,9 @@ idea. Each function here asks one of those questions and returns plain
 numbers; the Lab records every search backtest as a trial and decides how to
 say the answers.
 
-All runs are long/flat at the Lab's costs (5 + 5 bps a side) with next-bar
-fills, through `_kernel`, which is `engine.run_backtest`'s arithmetic on a
+All runs are long/flat with next-bar fills at the Lab's costs: a flat
+fraction a side (5 + 5 bps), or dated per-date charges of the whole history
+(lab.costing.Charges, sliced with the bars), through `_kernel`, which is `engine.run_backtest`'s arithmetic on a
 matrix of signals at once so a grid or a walk-forward costs one pass instead
 of thousands of engine calls. A test pins the two together.
 """
@@ -37,18 +38,29 @@ MIN_IS_BARS = 120
 # -- the shared kernel ---------------------------------------------------------------------------
 
 
-def _kernel(sig: np.ndarray, close: np.ndarray, cost: float = COST) -> np.ndarray:
+def _cut(cost, a: int, b: int):
+    """The cost for bars a:b: a flat fraction as it is, dated charges sliced."""
+    return cost if isinstance(cost, float | int) else cost.cut(a, b)
+
+
+def _kernel(sig: np.ndarray, close: np.ndarray, cost=COST) -> np.ndarray:
     """Per-bar returns of each row of target signals over one slice of bars,
     exactly as run_backtest computes them on that slice: the slice starts flat,
     fills land a bar after the signal, and the position earns from the bar after
-    the fill. Long/flat: shorts clip to flat."""
+    the fill. Long/flat: shorts clip to flat. `cost` is a flat fraction a side
+    or the slice's dated Charges (a buy pays the buy side of its fill date,
+    a sale the sell side)."""
     s = np.clip(np.nan_to_num(np.atleast_2d(sig).astype(np.float64), nan=0.0), 0.0, 1.0)
     pos = np.zeros_like(s)
     pos[:, 2:] = s[:, :-2]
     bar = np.zeros(len(close))
     bar[1:] = close[1:] / close[:-1] - 1.0
-    turn = np.abs(np.diff(pos, axis=1, prepend=0.0))
-    return pos * bar - turn * cost
+    if isinstance(cost, float | int):
+        turn = np.abs(np.diff(pos, axis=1, prepend=0.0))
+        return pos * bar - turn * cost
+    buy, sell = cost.at_bars()
+    step = np.diff(pos, axis=1, prepend=0.0)
+    return pos * bar - np.clip(step, 0.0, None) * buy - np.clip(-step, 0.0, None) * sell
 
 
 def _sharpe_rows(r: np.ndarray, periods: int = PERIODS) -> np.ndarray:
@@ -170,7 +182,7 @@ def _join(hist_build: pd.DataFrame, hist_test: pd.DataFrame) -> pd.DataFrame:
 
 
 def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y: str,
-         others: dict, periods: int = PERIODS, cache: Signals | None = None) -> dict:
+         others: dict, periods: int = PERIODS, cache: Signals | None = None, cost=COST) -> dict:
     """Every (x, y) combination of the declared ranges, run on BUILD and on TEST.
 
     Only the build numbers may be used to choose; the test numbers are shown
@@ -190,7 +202,8 @@ def grid(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, x: str, y
     sig = _signals(code, full, combos, cache)
     close = _close(full)
     nb = len(hist_build)
-    rb_, rt_ = _kernel(sig[:, :nb], close[:nb]), _kernel(sig[:, nb:], close[nb:])
+    rb_ = _kernel(sig[:, :nb], close[:nb], _cut(cost, 0, nb))
+    rt_ = _kernel(sig[:, nb:], close[nb:], _cut(cost, nb, len(close)))
     shape = (len(xs), len(ys))
     bs, ts = _sharpe_rows(rb_, periods).reshape(shape), _sharpe_rows(rt_, periods).reshape(shape)
     bc, tc = _cagr_rows(rb_, periods).reshape(shape), _cagr_rows(rt_, periods).reshape(shape)
@@ -352,17 +365,17 @@ def pbo_cscv(returns: dict[str, pd.Series], s: int = 16, chunk: int = 2048) -> d
 
 
 def _walk(sig: np.ndarray, close: np.ndarray, windows: list[tuple[int, int, int, int]],
-          picks: list[int] | None = None, periods: int = PERIODS) -> list[dict]:
+          picks: list[int] | None = None, periods: int = PERIODS, cost=COST) -> list[dict]:
     """Per window (is_a, is_b, oos_a, oos_b) as bar positions: pick the row with
     the best in-sample Sharpe, freeze it, and run it out of sample. Each slice
     starts flat, as the engine's walk-forward does. `picks` forces the choice,
     so a test can hold the search fixed and compare the out-of-sample run."""
     out = []
     for w, (a, b, c, d) in enumerate(windows):
-        r_is = _kernel(sig[:, a:b], close[a:b])
+        r_is = _kernel(sig[:, a:b], close[a:b], _cut(cost, a, b))
         sr = _sharpe_rows(r_is, periods)
         k = int(np.argmax(sr)) if picks is None else int(picks[w])
-        oos = _kernel(sig[k:k + 1, c:d], close[c:d])[0]
+        oos = _kernel(sig[k:k + 1, c:d], close[c:d], _cut(cost, c, d))[0]
         out.append({"pick": k, "is_sharpes": sr, "is_sharpe": float(sr[k]),
                     "is_ann": float(_cagr_rows(r_is[k:k + 1], periods)[0]), "oos": oos,
                     "oos_sharpe": float(_sharpe_rows(oos[None], periods)[0])})
@@ -390,7 +403,7 @@ def _day(ts) -> str:
 def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dict,
                  is_years=(2, 3, 4), oos_months=(6, 12), anchored: bool = False,
                  split: str = "2020-01-01", periods: int = PERIODS,
-                 cache: Signals | None = None) -> dict:
+                 cache: Signals | None = None, cost=COST) -> dict:
     """Walk-forward as its own out-of-sample design, over the whole history.
 
     For every (in-sample years, out-of-sample months) pair, the cluster grid,
@@ -427,7 +440,7 @@ def walk_forward(hist_full: pd.DataFrame, code: str, x: str, y: str, others: dic
     cluster, trials, default = [], [], None
     for iy, om in pairs:
         wins = _windows(idx, iy, om, anchored)
-        runs = _walk(sig, close, wins, periods=periods)
+        runs = _walk(sig, close, wins, periods=periods, cost=cost)
         rows, rets = [], []
         for (a, b, c, d), r in zip(wins, runs):
             first, last = idx[c], idx[d - 1]
@@ -562,7 +575,7 @@ def _place(lengths: np.ndarray, t: int, rng) -> np.ndarray:
 
 
 def _placed_sharpes(lengths: np.ndarray, bar: np.ndarray, n: int, rng,
-                    periods: int = PERIODS) -> np.ndarray:
+                    periods: int = PERIODS, cost=COST) -> np.ndarray:
     """The Sharpe of each of n random placements, from prefix sums of the bar
     returns and their squares: O(entries) per draw instead of a draws x bars
     matrix (2 GB at a million one-minute bars). The draws are the ones
@@ -581,9 +594,17 @@ def _placed_sharpes(lengths: np.ndarray, bar: np.ndarray, n: int, rng,
     e = s + ln
     b1 = np.concatenate([[0.0], np.cumsum(bar)])
     b2 = np.concatenate([[0.0], np.cumsum(bar * bar)])
-    turns = k + (e < t).sum(axis=1)
-    s1 = (b1[e] - b1[s]).sum(axis=1) - COST * turns
-    s2 = (b2[e] - b2[s]).sum(axis=1) - 2.0 * COST * bar[s].sum(axis=1) + COST * COST * turns
+    if isinstance(cost, float | int):
+        turns = k + (e < t).sum(axis=1)
+        s1 = (b1[e] - b1[s]).sum(axis=1) - cost * turns
+        s2 = (b2[e] - b2[s]).sum(axis=1) - 2.0 * cost * bar[s].sum(axis=1) + cost * cost * turns
+    else:
+        buy, sell = cost.at_bars()
+        out_ = np.where(e < t, sell[np.minimum(e, t - 1)], 0.0)
+        cin = buy[s]
+        s1 = (b1[e] - b1[s]).sum(axis=1) - cin.sum(axis=1) - out_.sum(axis=1)
+        s2 = ((b2[e] - b2[s]).sum(axis=1) - 2.0 * (cin * bar[s]).sum(axis=1)
+              + (cin * cin).sum(axis=1) + (out_ * out_).sum(axis=1))
     mu = s1 / t
     sd = np.sqrt(np.maximum((s2 - s1 * mu) / (t - 1), 0.0))
     ok = sd > np.maximum(np.abs(mu), 1.0) * 1e-12
@@ -593,7 +614,7 @@ def _placed_sharpes(lengths: np.ndarray, bar: np.ndarray, n: int, rng,
 
 
 def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: int = 0,
-                 periods: int = PERIODS) -> dict:
+                 periods: int = PERIODS, cost=COST) -> dict:
     """The model against random strategies with the same entries and holds.
 
     `positions` is the position held each bar (BacktestResult.positions).
@@ -611,7 +632,11 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
     bar[1:] = close[1:] / close[:-1] - 1.0
 
     def rets(p):
-        return p * bar - np.abs(np.diff(p, axis=-1, prepend=0.0)) * COST
+        if isinstance(cost, float | int):
+            return p * bar - np.abs(np.diff(p, axis=-1, prepend=0.0)) * cost
+        buy, sell = cost.at_bars()
+        step = np.diff(p, axis=-1, prepend=0.0)
+        return p * bar - np.clip(step, 0.0, None) * buy - np.clip(-step, 0.0, None) * sell
 
     model = float(_sharpe_rows(rets(pos)[None], periods)[0])
     runs = _runs(pos)
@@ -620,7 +645,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
     if len(runs) == 0:
         return {**base, "null_sharpes": [], "percentile": None, "p": None,
                 "reason": "the model never entered"}
-    null = _placed_sharpes(runs[:, 1], bar, n, np.random.default_rng(seed), periods)
+    null = _placed_sharpes(runs[:, 1], bar, n, np.random.default_rng(seed), periods, cost)
     p = float((np.sum(null >= model) + 1) / (n + 1))
     return {**base, "null_sharpes": null.tolist(),
             "null": {f"p{q}": float(np.percentile(null, q)) for q in (5, 50, 95)},
@@ -634,7 +659,7 @@ def random_entry(hist: pd.DataFrame, positions: pd.Series, n: int = 1000, seed: 
 
 def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, settings: dict,
            pct: float = 0.10, n: int = 50, seed: int = 0, periods: int = PERIODS,
-           cache: Signals | None = None) -> dict:
+           cache: Signals | None = None, cost=COST) -> dict:
     """Nudge every declared setting at once by up to +-pct and run it again.
 
     A model whose test Sharpe needs its exact numbers is a fit, not an idea.
@@ -687,8 +712,8 @@ def jitter(hist_build: pd.DataFrame, hist_test: pd.DataFrame, code: str, setting
     sig = _signals(code, full, combos, cache)
     close = _close(full)
     nb = len(hist_build)
-    bs = _sharpe_rows(_kernel(sig[:, :nb], close[:nb]), periods)
-    ts = _sharpe_rows(_kernel(sig[:, nb:], close[nb:]), periods)
+    bs = _sharpe_rows(_kernel(sig[:, :nb], close[:nb], _cut(cost, 0, nb)), periods)
+    ts = _sharpe_rows(_kernel(sig[:, nb:], close[nb:], _cut(cost, nb, len(close))), periods)
 
     def q(v):
         return {"min": float(v.min()), "median": float(np.median(v)), "max": float(v.max()),
