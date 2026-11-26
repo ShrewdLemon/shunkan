@@ -3298,6 +3298,35 @@
    "flags": [
     "conflict with US-149: 2029-01-02 here, 2029-01-01 there"
    ]
+  },
+  {
+   "id": "US-301",
+   "family": "trading_session",
+   "instrument": "NYSE and Nasdaq regular trading session",
+   "rule": "Regular session 09:30-16:00 America/New_York; 13:00 early closes (US-038) are not rows here",
+   "effective_from": "1985-09-30",
+   "value": "09:30-16:00 ET",
+   "previous_value": "10:00-16:00 ET",
+   "note": "NYSE moved its open from 10:00 to 09:30 on 30-Sep-1985 (secondary accounts, not re-read). A session that ends early has no bars after its close and is reported as short",
+   "source_title": "NYSE hours-calendar page (US-038) for current hours; 1985 change as reported",
+   "source_url": "https://www.nyse.com/trade/hours-calendars",
+   "source_kind": "secondary",
+   "verified": false,
+   "origin": "stage5-intraday",
+   "symbols": [
+    "*"
+   ],
+   "keys": [
+    "session:US"
+   ],
+   "regime": null,
+   "flags": [
+    "unverified",
+    "secondary source"
+   ],
+   "open": "09:30",
+   "close": "16:00",
+   "tz": "America/New_York"
   }
  ],
  "gaps": [

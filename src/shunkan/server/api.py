@@ -361,6 +361,7 @@ class LabRunRequest(BaseModel):
     split: str = "2020-01-01"
     costs: str = "market"
     cost_settings: dict | None = None
+    bars: str = "1d"
 
 
 class LabRunAllRequest(BaseModel):
@@ -2054,7 +2055,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         from shunkan.lab.lab import CURVES
 
         runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split, req.costs,
-                         req.cost_settings)
+                         req.cost_settings, req.bars)
         if not curves:
             runs = [{k: v for k, v in r.items() if k not in CURVES} for r in runs]
         board = _lab().board(curves=curves)
@@ -4482,6 +4483,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     from shunkan.server import routes_options
 
     app.include_router(routes_options.router(trials, None if is_offline() else APP_DIR / "lab" / "options"))
+    from shunkan.server import routes_intraday
+    app.include_router(routes_intraday.router(_lab))
     for name, directory in ext.statics:
         app.mount(f"/plugins/{name}", StaticFiles(directory=directory), name=f"plugin-{name}")
 

@@ -1,0 +1,205 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from shunkan.backtest.trials import TrialLedger
+from shunkan.data.provider import SyntheticProvider
+from shunkan.lab import Lab, intraday
+from shunkan.markets import resolve, rules
+from shunkan.store import HistoryArchive
+
+HOUR = intraday.EXAMPLES["intraday_hour"]
+
+
+def _lab(tmp_path):
+    return Lab(tmp_path / "lab", SyntheticProvider(), TrialLedger(tmp_path / "trials.json"),
+               HistoryArchive(tmp_path / "store"))
+
+
+def _write_index(store, code, days, seed=3, drift=8e-5, sd=3e-4, shuffle=False, extra=None):
+    """Synthetic NSE index minutes 09:15-15:29 with a planted drift 10:00-10:59."""
+    rng = np.random.default_rng(seed)
+    mins = np.arange(9 * 60 + 15, 15 * 60 + 30)
+    r = rng.normal(0.0, sd, (len(days), len(mins)))
+    r[:, (mins >= 600) & (mins < 660)] += drift
+    if shuffle:
+        r = rng.permutation(r.ravel()).reshape(r.shape)
+    close = 20000 * np.exp(np.cumsum(r.ravel()))
+    open_ = np.r_[20000, close[:-1]]
+    t = [pd.Timestamp(d) + pd.Timedelta(minutes=int(m)) for d in days for m in mins]
+    df = pd.DataFrame({"time": t, "open": open_, "high": np.maximum(open_, close) * 1.00002,
+                       "low": np.minimum(open_, close) * 0.99998, "close": close, "volume": 0, "oi": 0})
+    if extra is not None:
+        df = pd.concat([df, extra], ignore_index=True)
+    p = store / "ext" / "upstox" / "index_1m"
+    p.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(p / f"{code}.parquet")
+
+
+DAYS = rules.sessions("NSE", "2024-08-01", "2025-03-31")
+
+
+def _run(tmp_path, **kw):
+    _write_index(tmp_path / "store", "NIFTY", DAYS, **kw)
+    lab = _lab(tmp_path)
+    lab.save("intraday_hour", HOUR)
+    return lab, intraday.run(lab, "intraday_hour", "NIFTY", "2025-01-01", costs="flat")
+
+
+def test_planted_time_of_day_effect_is_found(tmp_path):
+    lab, r = _run(tmp_path)
+    assert r["passes"], r["verdict"]
+    assert r["p_timing"] < 0.05 and r["dsr"] > 0.95
+    assert r["exits"] == {"flat_after": r["trades_n"]}
+    tod = {b["from"]: b for b in r["time_of_day"]}
+    assert tod["10:00"]["per_session"] > 0 and tod["09:00"]["in_market"] == 0
+    assert r["per_session"]["sessions"] == r["data"]["test_sessions"]
+    assert r["periods_per_year"] == 252 * 375
+
+
+def test_shuffled_minutes_are_not_found(tmp_path):
+    _, r = _run(tmp_path, shuffle=True)
+    assert not r["passes"]
+    assert r["p_timing"] >= 0.05
+
+
+def _px(rows, day="2025-01-02"):
+    idx = pd.DatetimeIndex([pd.Timestamp(f"{day} {t}", tz="Asia/Kolkata") for t, *_ in rows])
+    df = pd.DataFrame([r[1:] for r in rows], columns=["open", "high", "low", "close"], index=idx)
+    df["volume"] = 0.0
+    df["_session"] = pd.Timestamp(day)
+    df["_mod"] = idx.hour * 60 + idx.minute
+    df["_open"], df["_close"] = 555, 930
+    return df
+
+
+def test_stop_first_when_stop_and_target_share_a_bar(tmp_path):
+    px = _px([("09:15", 100, 100, 100, 100), ("09:16", 100, 102, 98, 101), ("09:17", 101, 101, 101, 101)])
+    sp = intraday.Spec(stop=0.01, target=0.01)
+    s = intraday.simulate(px, np.array([1, 1, 1]), sp)
+    t = s.trades[0]
+    assert (t.entry_price, t.exit_price, t.exit_reason) == (100, 99, "stop")
+    assert s.positions.tolist() == [0, 1, 0]
+    assert len(s.trades) == 1
+
+
+def test_gap_through_the_stop_fills_at_the_open():
+    px = _px([("09:15", 100, 100, 100, 100), ("09:16", 100, 100.5, 99.5, 100),
+              ("09:17", 97, 97.5, 96, 97), ("09:18", 97, 97, 97, 97)])
+    s = intraday.simulate(px, np.array([1, 1, 1, 1]), intraday.Spec(stop=0.01))
+    t = s.trades[0]
+    assert (t.exit_price, t.exit_reason) == (97, "stop (gap through)")
+    assert s.returns.sum() == pytest.approx(0.97 - 1)
+
+
+def test_flat_by_close_and_next_open_fill():
+    px = _px([("09:15", 100, 100, 100, 100), ("09:16", 101, 101, 101, 102), ("09:17", 103, 103, 103, 104)])
+    s = intraday.simulate(px, np.array([1, 1, 1]), intraday.Spec(), np.full(3, 0.001), np.full(3, 0.002))
+    t = s.trades[0]
+    assert (t.entry_price, t.exit_price, t.exit_reason) == (101, 104, "session close")
+    assert t.return_pct == pytest.approx(104 / 101 - 1 - 0.003)
+
+
+def test_session_filter_drops_preopen_postclose_and_closed_days(tmp_path):
+    day = DAYS[-1]
+    sunday = pd.Timestamp("2025-03-30")
+    extra = pd.DataFrame({"time": [day + pd.Timedelta(minutes=m) for m in range(540, 555)]
+                          + [day + pd.Timedelta(minutes=m) for m in range(930, 940)]
+                          + [sunday + pd.Timedelta(hours=10)],
+                          "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 0, "oi": 0})
+    _write_index(tmp_path / "store", "NIFTY", DAYS[-5:], extra=extra)
+    c = intraday.coverage(_lab(tmp_path), "NIFTY")
+    assert c["dropped"] == {"closed_day": 1, "outside_session": 25, "no_session_rule": 0}
+    assert c["bars"] == 5 * 375 and c["sessions"] == 5
+    assert c["session_rows"] == ["IN-301"]
+
+
+def test_us_session_is_new_york_time():
+    utc = pd.DatetimeIndex(["2025-07-01 13:29", "2025-07-01 13:30", "2025-07-01 19:59",
+                            "2025-07-01 20:00", "2025-01-02 14:29", "2025-01-02 14:30"], tz="UTC")
+    df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 0.0,
+                       "_src": 0}, index=utc.tz_convert("America/New_York"))
+    out, info = intraday._sessions(df, "US", "America/New_York")
+    kept = [str(t.tz_convert("UTC"))[:16] for t in out.index]
+    assert kept == ["2025-07-01 13:30", "2025-07-01 19:59", "2025-01-02 14:30"]
+    assert info["dropped"]["outside_session"] == 3
+
+
+def test_periods_per_year_by_market():
+    assert intraday.periods_per_year(resolve("NSE:NIFTY"), 1, "2025-06-02") == 252 * 375
+    assert intraday.periods_per_year(resolve("NSE:NIFTY"), 5, "2025-06-02") == 252 * 75
+    assert intraday.periods_per_year(resolve("US:AAPL"), 1, "2025-06-02") == 252 * 390
+    assert intraday.periods_per_year(resolve("CRYPTO:BTC-USD"), 1, "2025-06-02") == 365 * 1440
+    assert intraday.bars_per_session("NFO", "2026-12-08") == 390
+    assert intraday.bars_per_session("NFO", "2026-09-01") == 385
+
+
+def test_every_run_is_a_counted_intraday_trial(tmp_path):
+    lab, r = _run(tmp_path)
+    assert lab.ledger.count("NSE:NIFTY") == 1 and r["trials"]["n"] == 1
+    r2 = intraday.run(lab, "intraday_hour", "NIFTY", "2025-01-01", costs="flat", bars="5m")
+    assert lab.ledger.count("NSE:NIFTY") == 2 and r2["trials"]["n"] == 2
+    intraday.run(lab, "intraday_hour", "NIFTY", "2025-01-01", costs="flat", bars="5m")
+    assert lab.ledger.count("NSE:NIFTY") == 2
+    assert lab.trial_counts(["NIFTY"])["NIFTY"]["n"] == 2
+    assert [x["bars"] for x in intraday.runs(lab)] == ["5m", "5m", "1m"]
+
+
+def test_lab_run_routes_minute_bars(tmp_path):
+    _write_index(tmp_path / "store", "NIFTY", DAYS)
+    lab = _lab(tmp_path)
+    lab.save("intraday_hour", HOUR)
+    out = lab.run("intraday_hour", ["NIFTY"], costs="flat", bars="15m")
+    assert out[0]["bars"] == "15m" and out[0]["split"] == intraday.DEFAULT_SPLIT
+    assert not (lab.root / "runs.jsonl").exists()
+
+
+def test_spec_reads_settings_and_rejects_nonsense():
+    sp = intraday.spec(intraday.EXAMPLES["intraday_push"], {"stop_pct": 0.5})
+    assert sp.stop == pytest.approx(0.005) and sp.time_stop == 30 and sp.skip_first == 15
+    with pytest.raises(ValueError):
+        intraday.spec("# stop: wide\n")
+    with pytest.raises(ValueError):
+        intraday.spec("# window: 11:00-10:00\n")
+
+
+def test_expiry_filter_needs_a_rule(tmp_path):
+    days = rules.sessions("NSE", "2024-08-01", "2024-08-20")
+    flags = intraday._expiry_days(resolve("NSE:NIFTY"), days)
+    hit = [str(d.date()) for d, f in zip(days, flags) if f]
+    assert hit == ["2024-08-01", "2024-08-08", "2024-08-14"]
+    assert intraday._expiry_days(resolve("NSE:RELIANCE"), days) is None
+
+
+def test_routes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    import shunkan.server.api as api
+
+    c = TestClient(api.create_app(plugins=[]))
+    assert {e["name"] for e in c.get("/api/intraday/examples").json()["examples"]} == set(intraday.EXAMPLES)
+    s = c.get("/api/intraday/session/US", params={"date": "2025-07-04"}).json()
+    assert (s["open"], s["close"], s["closed"]) == ("09:30", "16:00", "Independence Day")
+    assert c.post("/api/intraday/run", json={"model": "nope", "symbols": ["NIFTY"]}).status_code == 404
+
+
+def test_session_permutation_rotates_inside_sessions():
+    sid = np.repeat(np.arange(40), 10)
+    pos = np.tile(np.r_[np.ones(2), np.zeros(8)], 40)
+    bar = np.tile(np.r_[0.001, 0.001, np.zeros(8)], 40) + np.random.default_rng(0).normal(0, 1e-4, 400)
+    p = intraday.session_permutation(pos, bar, sid, 2520, n=200)
+    assert p.p_value < 0.05 and p.block_size == 10
+
+
+def test_robustness_counts_every_cell(tmp_path):
+    _write_index(tmp_path / "store", "NIFTY", DAYS)
+    lab = _lab(tmp_path)
+    lab.save("intraday_push", intraday.EXAMPLES["intraday_push"])
+    r = intraday.robustness(lab, "intraday_push", "NIFTY", split="2025-01-01", costs="flat")
+    wf = sum(1 for w in r["walk_forward"].values() if w["windows"])
+    assert r["grid"]["cells"] == 36
+    assert lab.ledger.count("NSE:NIFTY") == 36 + wf + 1 == r["run"]["trials"]["n"]
+    assert [f["step"] for f in r["funnel"]][:4] == [
+        "written hypothesis", "test Sharpe beats holding the session", "deflated Sharpe > 0.95",
+        "timing p < 0.05"]
+    assert intraday.runs(lab)[0]["trials"]["n"] == lab.ledger.count("NSE:NIFTY")
