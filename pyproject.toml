@@ -1,22 +1,24 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "shunkan"
-version = "0.1.0"
-description = "Derivatives terminal for Indian markets: real option chains, a book that can go short, net Greeks, exchange-priced margin."
+version = "0.2.0"
+description = "Local derivatives and quant terminal for India and US markets: option chains, Greeks, a book that can go short, and a model lab that tests strategies against a deflated-Sharpe gate."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 authors = [{ name = "ShrewdLemon" }]
-keywords = ["trading", "derivatives", "options", "nse", "india", "terminal", "quantitative-finance"]
+keywords = ["trading", "derivatives", "options", "nse", "india", "us", "quant", "backtesting", "terminal", "quantitative-finance"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Financial and Insurance Industry",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
@@ -45,9 +47,6 @@ Issues = "https://github.com/ShrewdLemon/shunkan/issues"
 
 [project.scripts]
 shunkan = "shunkan.cli:main"
-
-[tool.setuptools]
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

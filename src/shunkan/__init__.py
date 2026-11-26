@@ -1,7 +1,7 @@
-"""Shunkan (瞬間) — the all-in-one trading terminal.
+"""Shunkan (瞬間): a local derivatives and quant terminal for India and US markets.
 
-Live data, charts, screening, news, portfolio tracking, and instant
-vectorized backtesting, all from your terminal.
+Option chains, Greeks, a book that can go short, and a model lab whose gate
+deflates every Sharpe by the number of trials it took to find it.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
