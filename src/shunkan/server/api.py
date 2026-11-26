@@ -4478,6 +4478,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
     for r in ext.routers:
         app.include_router(r)
+    from shunkan.server import routes_forward
+    app.include_router(routes_forward.build(_lab))
     for name, directory in ext.statics:
         app.mount(f"/plugins/{name}", StaticFiles(directory=directory), name=f"plugin-{name}")
 

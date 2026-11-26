@@ -140,6 +140,17 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("ack-ledger", help="Acknowledge a trial ledger that was restarted")
 
+    p_fw = sub.add_parser("forward", help="Paper forward runs of Lab models that passed their gate")
+    fw = p_fw.add_subparsers(dest="forward_cmd", required=True)
+    p_fwp = fw.add_parser("promote", help="Freeze a passing Lab run and start trading it on paper")
+    p_fwp.add_argument("run_id")
+    p_fwp.add_argument("--capital", type=float, default=None)
+    fw.add_parser("list", help="Every forward run")
+    p_fws = fw.add_parser("show", help="One forward run: stats, looks, ledger tail")
+    p_fws.add_argument("id")
+    p_fws.add_argument("--tail", type=int, default=20)
+    fw.add_parser("run-due", help="Advance every forward run to the latest bars (for your own cron)")
+
     p_fo = sub.add_parser("fo-store", help="Build the typed F&O bhavcopy store and the IV panel so option history loads in a second")
     p_fo.add_argument("--workers", type=int, default=None, help="Processes for a full build (default: cores - 2, max 6)")
 
@@ -200,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
             return fetch_fo(args.sessions, args.since, args.src, args.workers)
         if args.command == "ack-ledger":
             return cmd_ack_ledger()
+        if args.command == "forward":
+            return cmd_forward(args)
         if args.command == "demo":
             from shunkan.demo import run
 
@@ -517,6 +530,35 @@ def cmd_ack_ledger() -> int:
     note = TrialLedger(config.APP_DIR / "trials.json").acknowledge()
     console.print(f"acknowledged: {note}" if note else "nothing to acknowledge")
     return 0
+
+
+def cmd_forward(args) -> int:
+    import json
+
+    from shunkan import config
+    from shunkan.backtest.trials import TrialLedger
+    from shunkan.data.provider import get_provider
+    from shunkan.lab import Lab
+    from shunkan.lab.forward import Forward
+    from shunkan.store import HistoryArchive
+
+    lab = Lab(config.APP_DIR / "lab", get_provider(), TrialLedger(config.APP_DIR / "trials.json"),
+              HistoryArchive())
+    f = Forward(lab)
+    if args.forward_cmd == "list":
+        table = Table(title="Forward runs")
+        for c in ("id", "model", "symbol", "sessions", "pnl_pct", "status", "verdict"):
+            table.add_column(c)
+        for r in f.list():
+            table.add_row(*(str(r.get(c)) if c != "pnl_pct" or r.get(c) is None
+                            else f"{r[c]:+.2%}" for c in
+                            ("id", "model", "symbol", "sessions", "pnl_pct", "status", "verdict")))
+        console.print(table)
+        return 0
+    out = (f.promote(args.run_id, args.capital) if args.forward_cmd == "promote"
+           else f.show(args.id, args.tail) if args.forward_cmd == "show" else f.run_due())
+    print(json.dumps(out, indent=1))
+    return 1 if args.forward_cmd == "run-due" and any("error" in r for r in out["runs"]) else 0
 
 
 def cmd_optimize(args) -> int:
