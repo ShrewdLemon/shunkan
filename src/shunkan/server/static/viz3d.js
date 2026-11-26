@@ -825,4 +825,76 @@ function mountSharpeSurface(host, cfg) {
   return { dispose: () => s3.dispose() };
 }
 
-window.Viz3D = { mountSharpeSurface, mountSurface, mountFan, mountSwarm, mountGlobe, mountScatter };
+/* Implied vol surface: one fitted row per expiry, each row only over the strikes that
+   expiry quotes (null elsewhere), so no extrapolated model is ever drawn as surface.
+   One hue, grey to amber, for height; white points are the market quotes. */
+const VLO = [0x2a, 0x2d, 0x33], VHI = [0xff, 0xa6, 0x2b];
+const vtone = (t) => VLO.map((a, k) => (a + (VHI[k] - a) * Math.max(0, Math.min(1, t))) / 255);
+
+function mountVolSurface(host, cfg) {
+  host.innerHTML = "";
+  const s3 = new Scene3D(host);
+  s3.camera.position.set(-1.45, 1.3, 1.75);
+  s3.controls.target.set(0, 0.12, 0.12);
+  s3.scene.traverse((o) => { if (o.isAmbientLight) o.intensity = 0.6; if (o.isDirectionalLight) { o.intensity = 0.9; o.position.set(-2, 3, 1.5); } });
+  const { xs, zs, mesh } = cfg, nx = xs.length, nz = zs.length;
+  const ok = (v) => v !== null && v !== undefined && Number.isFinite(v);
+  const all = mesh.flat().filter(ok);
+  if (!all.length) return { dispose: () => s3.dispose() };
+  const yMin = Math.floor(Math.min(...all)), yMax = Math.ceil(Math.max(...all)), span = (yMax - yMin) || 1;
+  const mapX = (x) => -0.9 + ((x - xs[0]) / ((xs[nx - 1] - xs[0]) || 1)) * 1.8;
+  const zMax = Math.max(...zs) || 1;
+  const mapZ = (d) => 0.9 - (d / zMax) * 1.8;
+  const mapY = (v) => ((v - yMin) / span) * 0.7;
+  const pos = new Float32Array(nx * nz * 3), col = new Float32Array(nx * nz * 3);
+  let p = 0;
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const v = mesh[j][i];
+    pos.set([mapX(xs[i]), mapY(ok(v) ? v : yMin), mapZ(zs[j])], p * 3);
+    col.set(vtone(ok(v) ? (v - yMin) / span : 0), p * 3); p++;
+  }
+  const idx = [];
+  for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
+    const f = (q) => ok(mesh[Math.floor(q / nx)][q % nx]);
+    if (f(a) && f(b) && f(c)) idx.push(a, c, b);
+    if (f(b) && f(c) && f(d)) idx.push(b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  s3.scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.9, metalness: 0.02, transparent: true, opacity: 0.88 })));
+  s3.scene.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.1, color: 0xffffff })));
+  for (let j = 0; j < nz; j++) {
+    let run = [];
+    const flush = () => { if (run.length > 1) s3.scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(run), new THREE.LineBasicMaterial({ color: 0xffa62b, transparent: true, opacity: 0.55 }))); run = []; };
+    xs.forEach((x, i) => { const v = mesh[j][i]; if (ok(v)) run.push(new THREE.Vector3(mapX(x), mapY(v) + 0.002, mapZ(zs[j]))); else flush(); });
+    flush();
+  }
+  const rp = [];
+  (cfg.raw || []).forEach((r) => r.k.forEach((k, i) => {
+    if (k >= xs[0] && k <= xs[nx - 1] && r.iv[i] >= yMin && r.iv[i] <= yMax) rp.push(mapX(k), mapY(r.iv[i]), mapZ(r.dte));
+  }));
+  const pg = new THREE.BufferGeometry();
+  pg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(rp), 3));
+  s3.scene.add(new THREE.Points(pg, new THREE.PointsMaterial({ color: 0xe6e1d6, size: 3.2, sizeAttenuation: false })));
+  const g = new THREE.Group(), lab = (t, o = {}) => textSprite(t, { color: C.faint, scale: 0.0006, ...o });
+  [xs[0], (xs[0] + xs[nx - 1]) / 2, xs[nx - 1]].forEach((x) => { const t = lab((x * 100).toFixed(0) + "%"); t.position.set(mapX(x), 0.005, 1.04); g.add(t); });
+  zs.forEach((d, j) => { if (j % 2 && j !== nz - 1) return; const t = lab(d + "d"); t.position.set(1.04, 0.005, mapZ(d)); g.add(t); });
+  [yMin, (yMin + yMax) / 2, yMax].forEach((v) => { const t = lab(v.toFixed(0) + "%"); t.position.set(-1.02, mapY(v), -0.95); g.add(t); });
+  const lx = textSprite("LOG-MONEYNESS ln(K/F)", { color: C.text, bold: true, scale: 0.00062 }); lx.position.set(0, 0.005, 1.2);
+  const lz = textSprite("DAYS TO EXPIRY", { color: C.text, bold: true, scale: 0.00062 }); lz.position.set(1.28, 0.005, 0);
+  const ly = textSprite("IV", { color: C.text, bold: true, scale: 0.00062 }); ly.position.set(-1.02, 0.83, -0.95);
+  g.add(lx, lz, ly);
+  if (xs[0] <= 0 && xs[nx - 1] >= 0) {
+    const atm = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(mapX(0), 0.002, -0.95), new THREE.Vector3(mapX(0), 0.002, 0.95)]),
+      new THREE.LineDashedMaterial({ color: 0xffffff, transparent: true, opacity: 0.35, dashSize: 0.04, gapSize: 0.03 }));
+    atm.computeLineDistances(); g.add(atm);
+    const at = textSprite("ATM", { color: C.text, scale: 0.0006 }); at.position.set(mapX(0), 0.02, -1.02); g.add(at);
+  }
+  s3.scene.add(g);
+  return { dispose: () => s3.dispose() };
+}
+
+window.Viz3D = { mountSharpeSurface, mountSurface, mountFan, mountSwarm, mountGlobe, mountScatter, mountVolSurface };

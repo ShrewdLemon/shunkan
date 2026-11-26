@@ -76,7 +76,12 @@ def router(ledger, root: Path | None = None) -> APIRouter:
         inst = resolve(symbol)
         m = data.market_of(inst)
         if m == "india":
-            return {**surface.for_day(data.fo_symbol(inst), date, beta=beta), "instrument": inst.id}
+            out = surface.for_day(data.fo_symbol(inst), date, beta=beta)
+            try:
+                lot, lot_src = data.lot_on(data.fo_symbol(inst), out["date"], inst.market)
+            except (ValueError, DataError, KeyError):
+                lot, lot_src = None, None
+            return {**out, "instrument": inst.id, "lot": lot, "lot_source": lot_src}
         if m == "us":
             if date is not None:
                 raise data.NoOptionData("US surfaces come from a live chain; no stored history")
