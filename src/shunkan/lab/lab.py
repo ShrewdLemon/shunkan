@@ -46,6 +46,7 @@ from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
+from shunkan.lab import audit as data_audit
 from shunkan.lab import costing, regimes, tradable
 from shunkan.data.provider import NoData, SyntheticProvider
 from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
@@ -370,6 +371,18 @@ class Lab:
                       "build_days": build, "test_days": len(px) - build, "min_build": MIN_BUILD,
                       "offer": self.split_offer(px) if build < MIN_BUILD else None,
                       "data": note})
+
+    def audit(self, symbol: str) -> dict:
+        """The data audit of the series a run on `symbol` would use: the
+        store's rows as kept (every capture, rebasing factors and all), read
+        after the usual refresh; offline bars are audited but say so."""
+        px, note = self.history(symbol)
+        inst = self.instrument(symbol)
+        raw = self.archive.read(inst.id)
+        if raw is None or raw.empty:
+            raw = px.rename_axis("date").reset_index()
+            raw["source"] = px.attrs.get("source", note.split(":")[0])
+        return clean(data_audit.audit(inst, raw, note))
 
     def cost_table(self, symbol: str, split: str = DEFAULT_SPLIT,
                    costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None) -> dict:

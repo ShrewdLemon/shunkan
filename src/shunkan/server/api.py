@@ -2109,6 +2109,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         when the build side is too short to search on."""
         return _lab_out([], (symbol,), **_lab_call(_lab().split_info, symbol, split))
 
+    @app.get("/api/lab/audit/{symbol}")
+    def lab_audit(symbol: str):
+        """Gaps against the market's trading calendar, spikes, broken bars,
+        stale prints, rows on holidays, capture seams, source and fetch time."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().audit, symbol))
+
     @app.get("/api/lab/costs/{symbol}")
     def lab_costs(symbol: str, split: str = "2020-01-01", costs: str = "market"):
         """The dated cost table a Lab run on the symbol is charged, period by period."""
