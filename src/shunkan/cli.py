@@ -152,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Zips you downloaded yourself (NSE's file names); no network")
     p_fetch.add_argument("--workers", type=int, default=None, help="Processes for the build (default: cores - 2, max 6)")
 
+    from shunkan.lab.options import cli as options_cli
+
+    options_cli.register(sub)
+
     args = parser.parse_args(argv)
 
     try:
@@ -200,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
             return fetch_fo(args.sessions, args.since, args.src, args.workers)
         if args.command == "ack-ledger":
             return cmd_ack_ledger()
+        if args.command == "lab" and getattr(args, "lab_command", None) == "options":
+            return options_cli.run(args)
         if args.command == "demo":
             from shunkan.demo import run
 

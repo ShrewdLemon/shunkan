@@ -169,7 +169,9 @@ CHARGES = {"india": (_india_charge, "NSE F&O dated charges on each fill's day (b
 class Engine:
     """One symbol's stored history, ready to simulate any spec on."""
 
-    def __init__(self, inst: Instrument, root=None, spread_cache: Path | None = None):
+    def __init__(self, inst: Instrument, root=None, spread_cache: Path | None = None,
+                 rows: pd.DataFrame | None = None, settle: dict | None = None):
+        """`rows` and `settle` (day -> (price, source)) replace the store, for a synthetic history."""
         self.inst = inst
         self.market = data.market_of(inst)
         if self.market not in CHARGES:
@@ -179,12 +181,18 @@ class Engine:
         self.charge, self.charge_name = CHARGES[self.market]
         self.sym = data.fo_symbol(inst)
         self.root = root
-        rows, self.src = data.iv_rows(self.sym, None, None, root, greeks=True)
+        if rows is None:
+            rows, self.src = data.iv_rows(self.sym, None, None, root, greeks=True)
+        else:
+            self.src = {"source": "caller-supplied rows", "verified": False}
         self.book = Book(rows)
         self.index = pd.DatetimeIndex(self.book.days)
-        self.hist = hist = data.history_close(inst.code) if self.market == "india" else None
-        exp_days = sorted({e for v in self.book.expiries.values() for e in v})
-        self.settle = data.underlying(self.sym, [e.date() for e in exp_days], root, hist)
+        self.hist = None
+        if settle is None:
+            self.hist = data.history_close(inst.code) if self.market == "india" else None
+            exp_days = sorted({e for v in self.book.expiries.values() for e in v})
+            settle = data.underlying(self.sym, [e.date() for e in exp_days], root, self.hist)
+        self.settle = {pd.Timestamp(k).normalize(): v for k, v in settle.items()}
         self.open_at_end = 0
         self.spread_cache = spread_cache
         self.notes: set[str] = set()
@@ -506,6 +514,7 @@ class OptionsLab:
         self.ledger = ledger
         self.store_root = store_root
         self._engines: dict[str, tuple[str, Engine]] = {}
+        self.fixed: dict[str, Engine] = {}
 
     @property
     def runs_path(self) -> Path:
@@ -513,6 +522,8 @@ class OptionsLab:
 
     def engine(self, symbol: str) -> Engine:
         inst = resolve(symbol)
+        if inst.id in self.fixed:
+            return self.fixed[inst.id]
         days = data.sessions(None, None, self.store_root)
         stamp = f"{len(days)}:{days[-1] if days else None}"
         hit = self._engines.get(inst.id)
