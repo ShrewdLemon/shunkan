@@ -432,3 +432,15 @@ def test_lab_stage3_view_renders_real_results(client, tmp_path):
     js = Path(__file__).parent / "lab_stage3_test.js"
     out = subprocess.run(["node", str(js), str(path)], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_a_chart_look_counts_in_the_bucket_the_lab_reads(monkeypatch):
+    from shunkan.lab import Lab
+
+    monkeypatch.setattr(Lab, "_listed", lambda self, iid: iid == "US:AAPL")
+    c = TestClient(api.create_app(plugins=[]))
+    code = "long_when(close > sma(close, 20))\nexit_when(close < sma(close, 20))\n"
+    r = c.post("/api/script/run", json={"symbol": "AAPL", "code": code})
+    assert r.status_code == 200 and "US:AAPL" in r.json()["trials"]["source"]
+    run = c.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["US:AAPL"]}).json()
+    assert run["runs"][0]["trials"]["ledger_n"] == 2

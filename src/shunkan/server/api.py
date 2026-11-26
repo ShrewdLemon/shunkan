@@ -1745,10 +1745,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             for combo in itertools.product(*grid.values()):
                 p = {**strat.defaults, **dict(zip(grid, combo))}
                 if not _degenerate(p):
-                    trials.record(req.symbol, {"kind": "preset", "strategy": strat.name,
+                    trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
                                                "params": p, "period": req.period})
             return _clean({
-                "mode": "walkforward", **tag, "trials": _trials_out(trials, req.symbol),
+                "mode": "walkforward", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
                 "windows": [
                     {"test_start": str(w.test_start)[:10], "is_sharpe": w.is_sharpe,
                      "oos_sharpe": w.oos_sharpe, "oos_return": w.oos_return,
@@ -1766,7 +1766,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         bt = run_backtest(hist, strat.signal(hist, **params), BacktestConfig(),
                           symbol=req.symbol, strategy_name=strat.name,
                           params={**strat.defaults, **params})
-        trials.record(req.symbol, {"kind": "preset", "strategy": strat.name,
+        trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
                                    "params": {**strat.defaults, **params}, "period": req.period},
                       bt.metrics().get("sharpe"))
         if req.mode == "validate":
@@ -1775,7 +1775,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             # not just the one being validated.
             from shunkan.backtest.validate import validate
 
-            v = validate(bt, search=trials.trials(req.symbol))
+            v = validate(bt, search=trials.trials(_tkey(req.symbol)))
             return _clean({
                 "mode": "validate", **tag,
                 "passes": v.passes,
@@ -1815,7 +1815,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             n = mc.n_bars
             idx = bt.equity.index
             return _clean({
-                "mode": "montecarlo", **tag, "trials": _trials_out(trials, req.symbol),
+                "mode": "montecarlo", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
                 "n_paths": mc.n_paths,
                 "terminal": {"p5": mc.terminal_p5, "p50": mc.terminal_p50,
                              "p95": mc.terminal_p95},
@@ -1832,7 +1832,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         bench = run_backtest(hist, get_strategy("buy_hold").signal(hist),
                              BacktestConfig(), symbol=req.symbol)
         return _clean({
-            "mode": "backtest", **tag, "trials": _trials_out(trials, req.symbol),
+            "mode": "backtest", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
             "metrics": bt.metrics(),
             "summary": bt.summary_rows(),
             "bench_return": bench.total_return,
@@ -1888,7 +1888,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         )
         sig = compile_spec(hist, spec)
         bt = simulate(hist, sig, cfg, symbol=req.symbol.upper())
-        trials.record(req.symbol, {"kind": "builder",
+        trials.record(_tkey(req.symbol), {"kind": "builder",
                                    **req.model_dump(exclude={"symbol", "initial_cash"})},
                       bt.metrics().get("sharpe"))
 
@@ -1902,7 +1902,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             "bars": len(hist),
             "offline": is_offline(),
             **_data_tag(len(hist), req.interval),
-            "trials": _trials_out(trials, req.symbol),
+            "trials": _trials_out(trials, _tkey(req.symbol)),
             "rule": spec.describe(),
             "metrics": bt.metrics(),
             "summary": bt.summary_rows(),
@@ -1946,6 +1946,16 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
     lab_box: list = []
     lab_lock = threading.Lock()
+
+    def _tkey(symbol: str) -> str:
+        """The ledger key for a look outside the Lab (chart script, ML fit,
+        builder, preset, swarm): the instrument id the Lab resolves the
+        symbol to, so a look at bare AAPL on the India home deflates the
+        Lab's US:AAPL. A symbol the Lab cannot read keeps its spelling."""
+        try:
+            return _lab().instrument(symbol).id
+        except Exception:
+            return symbol
 
     def _lab():
         """Online: APP_DIR/lab beside the real store and ledger. Offline: a
@@ -3604,11 +3614,11 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         if r.signal is not None:
             bt = run_backtest(hist, r.signal, BacktestConfig(),
                               symbol=req.symbol, strategy_name="shun-script")
-            trials.record(req.symbol, {"kind": "script", "interval": req.interval,
+            trials.record(_tkey(req.symbol), {"kind": "script", "interval": req.interval,
                                        "period": req.period,
                                        "code": hashlib.sha256(req.code.encode()).hexdigest()},
                           bt.metrics().get("sharpe"))
-            out["trials"] = _trials_out(trials, req.symbol)
+            out["trials"] = _trials_out(trials, _tkey(req.symbol))
             pos = r.signal
             # Markers sit where the engine fills: the close after the signal bar.
             fills = pos.shift(1).fillna(0.0)
@@ -3647,13 +3657,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             raise HTTPException(400, str(exc)) from exc
         edge = r.acc_test - r.baseline_test
         sharpe = _ml_sharpe(r, req.symbol)
-        trials.record(req.symbol, {"kind": "ml", "model": r.model, "features": sorted(r.features),
+        trials.record(_tkey(req.symbol), {"kind": "ml", "model": r.model, "features": sorted(r.features),
                                    "horizon": r.horizon, "test_split": req.test_split,
                                    "period": req.period, "start": req.start, "end": req.end},
                       sharpe)
         return _clean({
             **_data_tag(len(hist)),
-            "trials": _trials_out(trials, req.symbol), "test_sharpe": sharpe,
+            "trials": _trials_out(trials, _tkey(req.symbol)), "test_sharpe": sharpe,
             "model": r.model, "symbol": req.symbol.upper(), "features": r.features,
             "horizon": r.horizon, "n_train": r.n_train, "n_test": r.n_test,
             "purged": r.purged, "embargo": r.embargo,
@@ -3704,7 +3714,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
         t = trials_of(res)
         for p, sharpe in res.evaluations:
-            trials.record(req.symbol, {"kind": "preset", "strategy": strat.name,
+            trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
                                        "params": p, "period": req.period}, sharpe)
         return _clean({
             **_data_tag(len(hist)),
