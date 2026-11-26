@@ -20,7 +20,7 @@ class A:
     def __init__(self):
         self.rows = {}
 
-    def upsert(self, symbol, df, source):
+    def upsert(self, symbol, df, source, full=False):
         self.rows[symbol] = len(df)
         return len(df)
 

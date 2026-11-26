@@ -303,19 +303,29 @@ class Lab:
         return ok
 
     def history(self, symbol: str) -> tuple[pd.DataFrame, str]:
-        """Store first. The provider only fills a gap or a store gone stale, and
-        what it fetches is kept; synthetic bars are used but never kept."""
+        """Store first, when it is fresh and holds the full history: the
+        background sync keeps a 1-year file fresh, and a fresh store is not a
+        long one until a full-history fetch has been kept (archive.full). The
+        provider fills a gap, a store gone stale or a store never fetched in
+        full, and what it fetches is kept; synthetic bars are used but never
+        kept."""
         inst = self.instrument(symbol)
         if inst.yahoo is None:
             raise ValueError(f"{inst.id} has no daily history source yet")
         stored = self._frame(self.archive.read(inst.id), inst)
         age = (date.today() - stored.index[-1].date()).days if stored is not None else None
-        if stored is not None and age <= STALE_DAYS:
+        whole = inst.id in self.archive.full()
+        if stored is not None and age <= STALE_DAYS and whole:
             return stored, self._note("store", stored)
+        why = (f"stale by {age} days" if stored is not None and age > STALE_DAYS
+               else f"only {len(stored):,} days" if stored is not None else "")
+        if stored is not None and not whole and age <= STALE_DAYS:
+            why += "; full history not fetched"
         synthetic = isinstance(self.provider, SyntheticProvider)
         if stored is not None and synthetic:
-            return stored, self._note("store", stored, f"stale by {age} days; offline, not refreshed")
+            return stored, self._note("store", stored, f"{why}; offline, not refreshed")
         hint = f"; {inst.note}" if inst.note else ""
+        verb = "refresh" if age is not None and age > STALE_DAYS else "full-history fetch"
         try:
             df = self._probed.pop(inst.id, None)
             if df is None:
@@ -323,16 +333,17 @@ class Lab:
         except Exception as exc:
             if stored is None:
                 raise ValueError(f"no history for {inst.id} ({inst.yahoo}): {exc}{hint}") from exc
-            return stored, self._note("store", stored, f"stale by {age} days; refresh failed: {exc}")
+            tail = f": {exc}" if verb != "refresh" else f"; refresh failed: {exc}"
+            return stored, self._note("store", stored, f"{why}{tail}")
         if df is None or df.empty:
             if stored is None:
                 raise ValueError(f"no history for {inst.id} ({inst.yahoo}){hint}")
-            return stored, self._note("store", stored, f"stale by {age} days; refresh returned nothing")
+            return stored, self._note("store", stored, f"{why}; {verb} returned nothing")
         if synthetic:
             df = df.rename(columns=str.lower)[COLS].astype(float)
             return df, self._note("synthetic (offline)", df, "not real prices")
         src = getattr(self.provider, "history_source", None) or "unknown"
-        self.archive.upsert(inst.id, df, src)
+        self.archive.upsert(inst.id, df, src, full=True)
         fresh = self._frame(self.archive.read(inst.id), inst)
         return fresh, self._note(f"fetched from {src} into store", fresh)
 

@@ -555,8 +555,37 @@ class HistoryArchive:
         iid = inst.id
         return symbol if instrument_id(symbol) == iid else iid
 
-    def upsert(self, symbol: str, df: pd.DataFrame, source: str) -> int:
-        """Merge daily candles by date (newest wins). Returns rows on disk."""
+    @property
+    def _full_path(self) -> Path:
+        return self.root / "_full.json"
+
+    def full(self) -> dict[str, str]:
+        """Instrument ids that have had a full-history (period="max") fetch,
+        with when. A file the 1-year sync wrote is fresh but short: only a
+        marked id's store is the whole history."""
+        import json
+
+        try:
+            data = json.loads(self._full_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def mark_full(self, iid: str) -> None:
+        import json
+
+        from shunkan._lock import exclusive
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        with exclusive(self.root / "_full.lock"):
+            data = {**self.full(), iid: _now_utc().isoformat(timespec="seconds")}
+            tmp = self._full_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+            tmp.replace(self._full_path)
+
+    def upsert(self, symbol: str, df: pd.DataFrame, source: str, full: bool = False) -> int:
+        """Merge daily candles by date (newest wins). Returns rows on disk.
+        `full`: the rows are a full-history fetch, so the instrument is marked."""
         if "synthetic" in source.lower() or "demo" in source.lower():
             raise ValueError("synthetic data is never written to the store")
         cols = {c.lower(): c for c in df.columns}
@@ -585,6 +614,10 @@ class HistoryArchive:
             merged = fresh
         merged = merged.sort_values("date").reset_index(drop=True)
         _write_parquet(path, merged)
+        if full and len(fresh):
+            from shunkan.markets import instrument_id
+
+            self.mark_full(instrument_id(self._key(symbol, served)))
         return len(merged)
 
     def read(self, symbol: str) -> pd.DataFrame | None:

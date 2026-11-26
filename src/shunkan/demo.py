@@ -36,7 +36,7 @@ def run(days: int = 90, provider=None, archive=None, backfill=None, out=print) -
     for sym in DEMO_SYMBOLS:
         try:
             df = provider.history(sym, period="max", interval="1d")
-            history[sym] = archive.upsert(sym, df, src)
+            history[sym] = archive.upsert(sym, df, src, full=True)
             out(f"  {sym}: {history[sym]} daily rows")
         except Exception as exc:
             failed[sym] = f"{type(exc).__name__}: {exc}"[:160]

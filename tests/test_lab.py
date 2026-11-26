@@ -284,7 +284,7 @@ def test_hours_span_first_to_last_run(tmp_path, monkeypatch):
 
 def test_store_first_when_fresh(tmp_path):
     lab = _lab(tmp_path, provider=NoFeed())
-    lab.archive.upsert("^NSEI", _bars(date.today() - timedelta(days=1), 300), "yahoo/nse")
+    lab.archive.upsert("^NSEI", _bars(date.today() - timedelta(days=1), 300), "yahoo/nse", full=True)
     df, note = lab.history("NIFTY")
     assert len(df) == 300 and list(df.columns) == ["open", "high", "low", "close", "volume"]
     assert isinstance(df.index, pd.DatetimeIndex)
@@ -957,6 +957,7 @@ def test_usd_rows_on_indian_holidays_are_never_scored(tmp_path):
     for lb, df in ((lab, dirty), (clean_lab, good)):
         lb.archive.root.mkdir(parents=True, exist_ok=True)
         df.to_parquet(lb.archive._path("INFY"), index=False)
+        lb.archive.mark_full("NSE:INFY")
     before = pd.read_parquet(lab.archive._path("INFY"))
     px, note = lab.history("INFY")
     assert len(px) == len(good) and np.allclose(px["close"].to_numpy(), good["close"].to_numpy())
@@ -985,7 +986,51 @@ def test_an_older_capture_a_newer_one_omits_is_left_out(tmp_path):
     both = pd.concat([old[~old["date"].isin(new["date"])], new]).sort_values("date")
     lab.archive.root.mkdir(parents=True, exist_ok=True)
     both.to_parquet(lab.archive._path("NSE_INFY"), index=False)
+    lab.archive.mark_full("NSE:INFY")
     px, note = lab.history("NSE:INFY")
     assert not px.index.isin(gone["date"]).any() and len(px) == 298
     assert "2 older-capture rows a newer capture omits" in note
     assert str(gone["date"].iloc[0].date()) in note
+
+
+# -- a fresh store is not a full history ---------------------------------------------------------
+
+
+class Broken:
+    history_source = "test-feed"
+
+    def __init__(self):
+        self.calls = []
+
+    def history(self, symbol, period="1y", interval="1d"):
+        self.calls.append((symbol, period))
+        raise RuntimeError("source down")
+
+
+def test_a_fresh_one_year_store_is_replaced_by_the_full_history_once(tmp_path):
+    full = _bars(date.today(), 5000, seed=41)
+    feed = Feed(full)
+    lab = _lab(tmp_path, provider=feed)
+    lab.archive.upsert("RELIANCE", full.iloc[-250:], "yahoo")
+    df, note = lab.history("RELIANCE")
+    assert feed.calls == [("NSE:RELIANCE", "max")] and len(df) == 5000
+    assert "NSE:RELIANCE" in json.loads((tmp_path / "store" / "history" / "_full.json").read_text())
+    df2, note2 = lab.history("RELIANCE")
+    assert feed.calls == [("NSE:RELIANCE", "max")] and len(df2) == 5000 and "store" in note2
+
+
+def test_a_failed_full_fetch_says_the_store_is_short(tmp_path):
+    feed = Broken()
+    lab = _lab(tmp_path, provider=feed)
+    lab.archive.upsert("RELIANCE", _bars(date.today(), 250, seed=42), "yahoo")
+    df, note = lab.history("RELIANCE")
+    assert len(df) == 250 and feed.calls == [("NSE:RELIANCE", "max")]
+    assert "only 250 days; full history not fetched: source down" in note
+    assert not (tmp_path / "store" / "history" / "_full.json").exists()
+
+
+def test_a_max_upsert_marks_the_instrument_full(tmp_path):
+    a = HistoryArchive(tmp_path / "store")
+    a.upsert("RELIANCE.NS", _bars(date.today(), 30), "yahoo", full=True)
+    a.upsert("INFY", _bars(date.today(), 30), "yahoo")
+    assert set(a.full()) == {"NSE:RELIANCE"}

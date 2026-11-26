@@ -3555,7 +3555,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
 
         def _pull(sym: str):
             h = provider.history(sym, period="max", interval="1d")
-            archive.upsert(sym, h, src)
+            archive.upsert(sym, h, src, full=True)
 
         async def job():
             for sym in symbols:
