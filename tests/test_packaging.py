@@ -45,3 +45,10 @@ def test_version_matches_pyproject():
     assert cfg["project"]["version"] == shunkan.__version__
     assert re.search(rf"^## {re.escape(shunkan.__version__)}\b",
                      (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
+
+
+def test_release_workflow_publishes_tags_by_trusted_publishing_only():
+    wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert 'tags: ["v*"]' in wf
+    assert "id-token: write" in wf and "pypa/gh-action-pypi-publish@release/v1" in wf
+    assert "password" not in wf and "PYPI_API_TOKEN" not in wf
