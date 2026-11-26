@@ -634,7 +634,7 @@ class Lab:
 
     def _curves(self, rid: str) -> dict:
         try:
-            return json.loads((self.root / "curves" / f"{rid}.json").read_text())
+            return json.loads((self.root / "curves" / f"{rid}.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {k: [] for k in CURVES}
 
@@ -1044,7 +1044,7 @@ class Lab:
         for r in reversed(self._robust_lines()):
             if r["model"] == name and _iid(r["symbol"]) == sym and RUN_ID.fullmatch(str(r["id"])):
                 try:
-                    saved = json.loads((self.root / "robust" / f"{r['id']}.json").read_text())
+                    saved = json.loads((self.root / "robust" / f"{r['id']}.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
                 return self._judge_robust(saved)

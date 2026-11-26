@@ -461,7 +461,7 @@ def replay_gap(session: str, root: Path | None = None) -> Gap:
     """Replay a paper session with the strategy, limits and tokens its report recorded."""
     root = Path(root) if root else TICKS_DIR
     path = root / f"{session}.report.json"
-    rep = json.loads(path.read_text())
+    rep = json.loads(path.read_text(encoding="utf-8"))
     missing = [k for k in _REPLAY_KEYS if k not in rep]
     if missing:
         raise ValueError(f"{path} has no {', '.join(missing)}; it cannot be replayed exactly")

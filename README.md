@@ -4,19 +4,36 @@
 [![python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
 [![licence](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
 
-A derivatives terminal for Indian markets. Built for people who already know
-what they're looking at: option chains with real open interest, a position book
-that can actually go short, net Greeks across the whole book, and exchange
-priced margin instead of a guess.
+A local derivatives and quant terminal. You pick the market; India and the US
+are first-class. Built for people who already know what they're looking at:
+option chains with real open interest, a position book that can actually go
+short, net Greeks across the whole book, exchange priced margin instead of a
+guess, and a model lab whose gate counts every trial.
 
 Runs locally. `shunkan serve` opens a web terminal on 127.0.0.1. Your broker
 credentials never leave your machine.
 
+## Quickstart
+
 ```
-pip install -e .
+pipx install shunkan        # or: uv tool install shunkan
+shunkan serve               # prints the URL, http://127.0.0.1:8720
+```
+
+Open the URL. In the command line at the top, type `LAB` and press Enter: the
+Lab opens with six example models. Pick one and RUN it on the default symbols,
+or type `LAB AAPL vs QQQ` to test on another market. Every result carries its
+gate verdict and the number of trials it was judged at.
+
+No broker is needed for any of that: it runs on public end-of-day data and says
+so. To wire a live broker (India, Zerodha Kite Connect):
+
+```
 shunkan connect zerodha     # one browser login, once per trading day
-shunkan serve
 ```
+
+`shunkan --version` prints the installed version; `pipx upgrade shunkan`
+updates it. From a clone: `pip install -e .`.
 
 ### Or run it in Docker
 
@@ -86,13 +103,14 @@ If you find somewhere this rule is broken, that's a bug worth filing.
 
 ## Who it's for
 
-Traders working across equity, index and commodity derivatives on Indian
-venues, who don't need theta explained to them. Dense tables, tabular numerals,
-keyboard first, no chrome. The design target is Bloomberg discipline rather than
-a dashboard.
+Traders and quants working across equity, index and commodity derivatives,
+who don't need theta explained to them. Dense tables, tabular numerals,
+keyboard first, no chrome.
 
-Global markets are read only context right now. There's a Pulse board with US,
-European and Asian indices for cues, but no execution path outside India.
+The Lab tests models on NSE, BSE, US, crypto, FX and futures with each market's
+dated costs and calendars. The live broker path is India only for now (Zerodha);
+elsewhere it runs on public end-of-day data, and the Pulse board carries US,
+European and Asian indices for cues.
 
 **What it isn't.** A sub-second trading platform. Research runs on end-of-day
 and minute bars, orders are paper only, a broker round trip from a desk takes

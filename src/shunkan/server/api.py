@@ -28,6 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from shunkan import __version__
+from shunkan._paths import safe_name
 from shunkan.alerts import AlertBook, desktop_notify, parse_alert
 from shunkan.config import APP_DIR, load_watchlist, save_watchlist
 from shunkan.data.contract_specs import (ORDER_IN_LOTS_VENUES,
@@ -1049,7 +1050,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         path = APP_DIR / "pulse_boards.json"
         if path.exists():
             try:
-                saved = json.loads(path.read_text())
+                saved = json.loads(path.read_text(encoding="utf-8"))
                 if saved.get("india") and saved.get("global"):
                     return saved
             except (json.JSONDecodeError, OSError):
@@ -1102,7 +1103,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             if is_offline() or not snap_path.exists():
                 raise HTTPException(404, "no snapshot yet")
             try:
-                return json.loads(snap_path.read_text())
+                return json.loads(snap_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise HTTPException(404, "snapshot unreadable") from exc
 
@@ -3094,9 +3095,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         cands = [sym]
         alias = INDEX_ALIASES.get(sym)
         if alias:
-            cands.append(alias.replace("^", "_").replace("=", "_"))
+            cands.append(alias)
         for c in cands:
-            f = STORE_DIR / "history" / f"{c}.parquet"
+            f = STORE_DIR / "history" / f"{safe_name(c)}.parquet"
             if f.exists():
                 df = pd.read_parquet(f).sort_values("date")
                 df["date"] = pd.to_datetime(df["date"])
@@ -4120,13 +4121,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         path = _layouts_path()
         if path.exists():
             try:
-                return json.loads(path.read_text())
+                return json.loads(path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 return {}
         legacy = APP_DIR / "layout.json"
         if legacy.exists():
             try:
-                return {"main": json.loads(legacy.text() if False else legacy.read_text())}
+                return {"main": json.loads(legacy.text() if False else legacy.read_text(encoding="utf-8"))}
             except (json.JSONDecodeError, OSError):
                 pass
         return {}
@@ -4147,7 +4148,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         path = _layouts_path()
         if path.exists():
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError) as exc:
                 raise HTTPException(409, f"{path.name} could not be read ({exc}); nothing was "
                                          "saved, so the layouts in it are kept") from exc
@@ -4223,7 +4224,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         if not path.exists():
             return {}
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
             # Returning {} here made every saved view VANISH with no stated
             # cause, and the next save silently overwrote whatever survived.
@@ -4508,7 +4509,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
             changes exactly when the bytes do - and never otherwise, which
             keeps the caching that the version parameter was there to buy.
             """
-            html = (STATIC_DIR / "index.html").read_text()
+            html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
             for asset in ("app.js", "styles.css", "viz3d.js"):
                 path = STATIC_DIR / asset
                 if not path.exists():
@@ -4535,7 +4536,7 @@ def _load_chart_configs() -> dict:
     path = APP_DIR / "chart_configs.json"
     if path.exists():
         try:
-            return json.loads(path.read_text())
+            return json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             pass
     return {}

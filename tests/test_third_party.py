@@ -30,4 +30,4 @@ def test_the_page_decodes_on_a_windows_default_locale():
 
 def test_the_wheel_carries_the_notices():
     py = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert py["tool"]["setuptools"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]
+    assert py["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES"]

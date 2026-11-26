@@ -33,8 +33,10 @@ console = Console()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="shunkan",
-        description="Shunkan (瞬間) — the all-in-one trading terminal.",
+        description="Shunkan (瞬間): a local derivatives and quant terminal for India and US markets.",
     )
+    from shunkan import __version__
+    parser.add_argument("--version", action="version", version=f"shunkan {__version__}")
     sub = parser.add_subparsers(dest="command")
 
     sub.add_parser("tui", help="Launch the interactive terminal (default)")
@@ -306,7 +308,7 @@ def _in_container() -> bool:
     if Path("/.dockerenv").exists():
         return True
     try:
-        return any(k in Path("/proc/1/cgroup").read_text()
+        return any(k in Path("/proc/1/cgroup").read_text(encoding="utf-8")
                    for k in ("docker", "containerd", "kubepods"))
     except OSError:
         return False

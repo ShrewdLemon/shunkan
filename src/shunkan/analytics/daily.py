@@ -29,6 +29,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from shunkan._paths import legacy
+
 
 def _max_pain(strikes: np.ndarray, call_oi: np.ndarray, put_oi: np.ndarray) -> float | None:
     if len(strikes) == 0 or (call_oi.sum() + put_oi.sum()) <= 0:
@@ -131,7 +133,7 @@ def journal_dir(root=None) -> Path:
 
 
 def journal_path(symbol: str, day: date, root=None) -> Path:
-    d = journal_dir(root) / symbol.upper()
+    d = legacy(journal_dir(root), symbol.upper())
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{day.isoformat()}.json"
 
@@ -154,7 +156,7 @@ def read_journal(symbol: str, day: date, root=None) -> dict | None:
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
 

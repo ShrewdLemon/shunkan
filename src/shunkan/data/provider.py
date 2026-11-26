@@ -20,6 +20,7 @@ from typing import Protocol
 import numpy as np
 import pandas as pd
 
+from shunkan._paths import safe_name
 from shunkan.config import CACHE_DIR, ensure_dirs
 from shunkan.markets import denormalize_symbol, normalize_symbol
 
@@ -192,7 +193,7 @@ class YFinanceProvider:
 
     def _cache_path(self, symbol: str, period: str, interval: str):
         key = hashlib.sha1(f"{symbol}:{period}:{interval}".encode()).hexdigest()[:16]
-        return CACHE_DIR / f"{symbol}_{key}.parquet"
+        return CACHE_DIR / f"{safe_name(symbol)}_{key}.parquet"
 
     def _cache_ttl(self, interval: str) -> float:
         return 60.0 if interval.endswith(("m", "h")) else 900.0

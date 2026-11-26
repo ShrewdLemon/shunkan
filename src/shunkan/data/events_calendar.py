@@ -56,7 +56,7 @@ def _now(now) -> datetime:
 
 def _read(path: Path):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
