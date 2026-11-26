@@ -248,10 +248,14 @@ math with the reason spelled out.
 correlation, VaR, the efficient frontier, Kalman, attention, and PSO
 optimisation over real backtests.
 
+**LAB, the model lab.** Write a model, test it on any market, and face a gate
+that counts every trial. Deflated Sharpe, timing test, parameter map in 2D or
+3D, walk-forward, probability of overfitting, dated India and US costs, and
+the tradable future or ETF beside every index. `LAB AAPL vs QQQ`.
+
 Plus a chart with drawings and indicators, a payoff builder, IV rank and cones,
-volume profile, a news feed with sentiment scoring, a screener, alerts, a
-backtest lab with walk-forward and Monte Carlo, an ML studio, and a local data
-store browser.
+volume profile, a news feed with sentiment scoring, a screener, alerts, an ML
+studio, and a local data store browser.
 
 ## Validators that can say no
 
@@ -417,7 +421,8 @@ Each document covers one source and the specific ways it goes wrong:
 
 Actively being built. The option chain and the position book are the parts that
 have had the most work and the most tests. Known rough edges are tracked in
-[docs/STATUS.md](docs/STATUS.md), which is kept honest on purpose.
+[docs/STATUS.md](docs/STATUS.md), which is kept honest on purpose. What's
+next is in [ROADMAP.md](ROADMAP.md).
 
 ## Disclaimers
 
