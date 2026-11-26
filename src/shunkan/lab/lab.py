@@ -46,7 +46,7 @@ from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
-from shunkan.lab import costing
+from shunkan.lab import costing, tradable
 from shunkan.data.provider import NoData, SyntheticProvider
 from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
                              legacy_name, resolve)
@@ -65,7 +65,7 @@ MIN_TEST = 80
 STALE_DAYS = 5
 COLS = ["open", "high", "low", "close", "volume"]
 LABELS = {"green": "likely fine", "amber": "possibly overfit", "red": "probably overfit"}
-CURVES = ("equity", "hold_equity")
+CURVES = ("equity", "hold_equity", "tradable_equity")
 SUMMARY = ("id", "test_sharpe", "build_sharpe", "hold_sharpe", "dsr", "expected_max_sharpe",
            "p_timing", "timing_significant", "passes", "verdict", "trials")
 WF_IS_YEARS, WF_OOS_MONTHS, WF_DEFAULT = (2, 3, 4), (6, 12), (3, 12)
@@ -165,6 +165,20 @@ def board_order(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=key)
 
 
+def _lean(r: dict) -> dict:
+    """A board row: the cost table and the tradable's by name, not period by
+    period; GET /api/lab/costs/{symbol} and the run itself carry the tables."""
+    out = dict(r)
+    c = r.get("costs")
+    if isinstance(c, dict):
+        out["costs"] = {k: c.get(k) for k in ("preset", "name", "market", "currency")}
+    t = r.get("tradable")
+    if isinstance(t, dict):
+        out["tradable"] = {**{k: v for k, v in t.items() if k != "costs"},
+                           "costs": (t.get("costs") or {}).get("name")}
+    return out
+
+
 def _sharpe(metrics: dict | None):
     return metrics.get("sharpe") if metrics else None
 
@@ -181,6 +195,7 @@ class Lab:
         self.runs_path = self.root / "runs.jsonl"
         self._listing: dict[str, tuple[bool, float]] = {}
         self._probed: dict[str, pd.DataFrame] = {}
+        self._tradables: dict = {}
 
     def _now(self) -> pd.Timestamp:
         return pd.Timestamp.now(tz="UTC")
@@ -398,6 +413,7 @@ class Lab:
         trials, tinfo = self._count(sym, self._runs(), {(sha, split)})
         v = validate(bt, search=trials, bar_returns=bar)
 
+        trad = tradable.block(self, inst, sig, test.index, m, hm, cut, model.preset, cost_settings)
         full = run_backtest(px, sig, cfg)
         full_hold = run_backtest(px, pd.Series(1.0, index=px.index), cfg)
         ts = self._now()
@@ -419,6 +435,7 @@ class Lab:
             "turnover": sb.turnover(bt.positions, ppy), "exposure": m["exposure"],
             "cost_stress": sb.cost_stress(test, sig_t, base=cfg),
             "costs": model.table(test.index, test["close"].to_numpy()),
+            "tradable": {k: v for k, v in trad.items() if k != "equity"},
             "breakeven_bps": sb.breakeven_bps(test, sig_t, base=cfg),
             "trials": tinfo,
             "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
@@ -429,7 +446,8 @@ class Lab:
             "in_market_now": bool(sig.clip(lower=0).shift(1).fillna(0.0).iloc[-1] > 0),
         }
         frame = pd.DataFrame({"ret": bt.returns, "pos": bt.positions, "bar": bar})
-        curves = {"equity": _weekly(full.equity), "hold_equity": _weekly(full_hold.equity)}
+        curves = {"equity": _weekly(full.equity), "hold_equity": _weekly(full_hold.equity),
+                  "tradable_equity": trad.get("equity", [])}
         self._store(record, frame, curves)
         offer = self.split_offer(px) if len(build) < MIN_BUILD else None
         return clean({**_show(record), **curves, "split_offer": offer, "resolved": inst.note})
@@ -517,7 +535,7 @@ class Lab:
         runs = self._runs()
         latest: dict[tuple[str, str], dict] = {}
         for r in runs:
-            latest[(r["model"], _iid(r["symbol"]))] = _show(r)
+            latest[(r["model"], _iid(r["symbol"]))] = _lean(_show(r))
 
         rows, frames = [], {}
         trials = {s: self._count(s, runs) for s in sorted({s for _, s in latest})}
@@ -765,7 +783,7 @@ class Lab:
         result = clean({
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
             "model": name, "symbol": sym, "market": inst.market, "currency": inst.currency,
-            "resolved": inst.note, "costs": run.get("costs"), "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
+            "resolved": inst.note, "costs": run.get("costs"), "tradable": run.get("tradable"), "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
             "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,
