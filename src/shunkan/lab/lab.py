@@ -46,7 +46,7 @@ from shunkan.backtest.engine import BacktestConfig, run_backtest
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation, deflated_sharpe,
                                        validate)
-from shunkan.lab import costing, tradable
+from shunkan.lab import costing, regimes, tradable
 from shunkan.data.provider import NoData, SyntheticProvider
 from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
                              legacy_name, resolve)
@@ -167,11 +167,13 @@ def board_order(rows: list[dict]) -> list[dict]:
 
 def _lean(r: dict) -> dict:
     """A board row: the cost table and the tradable's by name, not period by
-    period; GET /api/lab/costs/{symbol} and the run itself carry the tables."""
+    period, and no regime table; GET /api/lab/costs/{symbol} and the run
+    itself carry them."""
     out = dict(r)
     c = r.get("costs")
     if isinstance(c, dict):
         out["costs"] = {k: c.get(k) for k in ("preset", "name", "market", "currency")}
+    out.pop("regimes", None)
     t = r.get("tradable")
     if isinstance(t, dict):
         out["tradable"] = {**{k: v for k, v in t.items() if k != "costs"},
@@ -436,6 +438,7 @@ class Lab:
             "cost_stress": sb.cost_stress(test, sig_t, base=cfg),
             "costs": model.table(test.index, test["close"].to_numpy()),
             "tradable": {k: v for k, v in trad.items() if k != "equity"},
+            "regimes": regimes.table(inst.market, bt.returns, hold.returns, ppy),
             "breakeven_bps": sb.breakeven_bps(test, sig_t, base=cfg),
             "trials": tinfo,
             "dsr": v.deflation.deflated, "expected_max_sharpe": v.deflation.expected_max_sharpe,
@@ -783,7 +786,8 @@ class Lab:
         result = clean({
             "id": rid, "ts": ts_now.isoformat(timespec="seconds"), "kind": ROBUST,
             "model": name, "symbol": sym, "market": inst.market, "currency": inst.currency,
-            "resolved": inst.note, "costs": run.get("costs"), "tradable": run.get("tradable"), "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
+            "resolved": inst.note, "costs": run.get("costs"), "tradable": run.get("tradable"),
+            "regimes": run.get("regimes"), "periods_per_year": ppy, "code_sha256": sha, "split": split_s,
             "hypothesis": sb.hypothesis(code), "data": run["data"],
             "settings": [{k: d[k] for k in SETTING_KEYS} for d in declared],
             "x": x, "y": y, "held": held, "map_note": map_note,
