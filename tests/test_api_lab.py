@@ -336,3 +336,74 @@ def test_instrument_endpoint_says_how_a_bare_symbol_was_read(client):
     assert i["id"] == "NSE:ZZQX" and i["market"] == "NSE" and "no market lists" in i["resolved"]
     q = client.get("/api/lab/instrument/US:INFY").json()
     assert q["id"] == "US:INFY" and q["resolved"] is None
+
+
+def test_curves_carry_what_the_lean_board_drops(client):
+    r = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["^GSPC", "NIFTY"]})
+    assert r.status_code == 200, r.text
+    rows = {x["symbol"]: x for x in client.get("/api/lab/board").json()["board"]["rows"]}
+    assert all("regimes" not in x and "periods" not in (x.get("costs") or {}) for x in rows.values())
+    for sym in ("^GSPC", "NIFTY"):
+        c = client.get(f"/api/lab/curves/{rows[sym]['id']}").json()
+        assert c["regimes"]["rows"] and c["costs"]["periods"] and c["costs"]["name"]
+        assert c["currency"] == ("USD" if sym == "^GSPC" else "INR")
+        assert c["periods_per_year"] == 252 and c["market"] in ("US", "NSE")
+        assert "instrument" in c["tradable"]
+    us = client.get(f"/api/lab/curves/{rows['^GSPC']['id']}").json()
+    assert us["tradable"]["instrument"] == "US:SPY" and us["tradable"]["available"] is True
+    assert us["tradable"]["costs"]["name"] and us["tradable_equity"]
+
+
+def test_presets_are_long_flat_models_with_settings_and_not_seeded(client):
+    body = client.get("/api/lab/presets").json()
+    _gate(body)
+    names = [p["name"] for p in body["presets"]]
+    assert names == ["bollinger_breakout", "ema_cross", "macd_trend", "momentum", "rsi_reversion",
+                     "sma_cross"]
+    for p in body["presets"]:
+        assert p["hypothesis"] and p["settings"], p["name"]
+        assert not [w for w in p["lint"] if "settings declared" not in w], p["name"]
+        assert "NIFTY" not in p["hypothesis"]
+    assert len(client.get("/api/lab/models").json()["models"]) == 6
+    sma = next(p for p in body["presets"] if p["name"] == "sma_cross")
+    assert client.put("/api/lab/models/sma_cross", json={"code": sma["code"]}).status_code == 200
+    run = client.post("/api/lab/run", json={"model": "sma_cross", "symbols": ["NIFTY"]})
+    assert run.status_code == 200 and run.json()["runs"][0]["model"] == "sma_cross"
+
+
+def test_presets_match_the_python_presets_long_side():
+    from importlib import resources
+
+    from shunkan.backtest import get_strategy
+    from shunkan.script import run_script
+
+    rng = np.random.default_rng(7)
+    idx = pd.bdate_range("2015-01-01", periods=1500)
+    close = pd.Series(1000 * np.exp(np.cumsum(rng.normal(0.0003, 0.012, len(idx)))), index=idx)
+    px = pd.DataFrame({"open": close, "high": close * 1.004, "low": close * 0.996,
+                       "close": close, "volume": 1e6})
+    for f in resources.files("shunkan.lab").joinpath("examples", "presets").iterdir():
+        st = get_strategy(f.name[:-4])
+        got = run_script(f.read_text(), px).signal.reindex(idx).fillna(0.0)
+        want = st.build_signal(px, **st.defaults).clip(lower=0.0).reindex(idx).fillna(0.0)
+        assert (got.iloc[60:] == want.iloc[60:]).all(), f.name
+
+
+def test_an_ml_fit_is_a_counted_trial(client):
+    body = {"symbol": "NIFTY", "period": "5y", "features": ["ret5", "rsi14"]}
+    first = client.post("/api/ml/train", json=body).json()
+    assert first["trials"]["n"] == 1 and first["test_sharpe"] is not None
+    again = client.post("/api/ml/train", json=body).json()
+    assert again["trials"]["n"] == 1
+    other = client.post("/api/ml/train", json={**body, "horizon": 10}).json()
+    assert other["trials"]["n"] == 2
+    lab = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["NIFTY"]}).json()
+    assert lab["runs"][0]["trials"]["n"] == 3
+
+
+def test_the_cross_check_step_names_its_symbol(client):
+    r = client.post("/api/lab/robustness", json={"model": "06_three_down", "symbol": "^GSPC",
+                                                 "cross": "US:AAPL"}).json()["robustness"]
+    assert r["funnel"][-1]["step"] == "positive test Sharpe on the cross-check (US:AAPL)"
+    got = client.get("/api/lab/robustness/06_three_down/^GSPC").json()["robustness"]
+    assert got["funnel"][-1]["step"] == r["funnel"][-1]["step"]

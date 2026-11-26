@@ -63,7 +63,7 @@ where = ["src"]
 # The dated rules registry and the NSE trading calendar the Lab charges and audits by.
 "shunkan.markets.rules" = ["*.json"]
 # The Lab's starter models, copied into a new Lab folder on first open.
-"shunkan.lab" = ["examples/*.shn"]
+"shunkan.lab" = ["examples/*.shn", "examples/presets/*.shn"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

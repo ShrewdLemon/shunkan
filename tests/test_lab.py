@@ -503,7 +503,7 @@ def test_robustness_shape_and_saved(robust):
     assert cross["symbol"] == "BANKNIFTY" and cross["test_sharpe"] is not None
     steps = [f["step"] for f in r["funnel"]]
     assert len(steps) == 10 and steps[0] == "written hypothesis"
-    assert steps[-1] == "positive test Sharpe on the other index"
+    assert steps[-1] == "positive test Sharpe on the cross-check (BANKNIFTY)"
     cx = r["funnel"][-1]
     assert cx["passed"] == (cross["test_sharpe"] > 0)
     assert ("gate there PASS" if cross["passes"] else "gate there FAIL") in cx["detail"]

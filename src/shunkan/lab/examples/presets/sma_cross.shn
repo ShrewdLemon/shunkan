@@ -1,0 +1,6 @@
+# hypothesis: Holding only while the 20-day average is above the 50-day average rides the trends and earns more per unit of risk than buy-and-hold
+# preset: sma_cross from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: fast = 20 range 5..50 step 5
+# setting: slow = 50 range 50..200 step 25
+long_when(sma(close, fast) > sma(close, slow))
+exit_when(sma(close, fast) <= sma(close, slow))

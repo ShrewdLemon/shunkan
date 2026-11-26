@@ -80,7 +80,7 @@ const pbStep = e.funnel.find((f) => f.step === "PBO < 0.3");
 check(pbStep && pbStep.passed === (e.pbo.pbo < 0.3), "PBO step passes only below 0.3", pbStep);
 check(L.LAB_RB_TIPS.pbo(e).includes("0.30") && /Lab's own rule/.test(L.LAB_RB_TIPS.pbo(e)), "PBO tooltip states the Lab's rule");
 const cx = e.funnel[e.funnel.length - 1];
-check(cx.step === "positive test Sharpe on the other index" && cx.detail.includes("gate there"), "cross-check step", cx);
+check(cx.step === `positive test Sharpe on the cross-check (${e.cross.symbol})` && cx.detail.includes("gate there"), "cross-check step", cx);
 
 const fn = L.labFunnelHtml(e, false, { model: e.model, sym: e.symbol });
 clean(fn.meta + fn.body, "funnel");

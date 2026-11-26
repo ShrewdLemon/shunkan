@@ -103,6 +103,17 @@ def _iid(key: str) -> str:
     return instrument_id(key)
 
 
+def _label_or(sym) -> str | None:
+    """A cross-check's label for the funnel step, the spelling as given when it
+    does not resolve."""
+    if not sym:
+        return None
+    try:
+        return label(sym)
+    except ValueError:
+        return str(sym)
+
+
 def _show(r: dict) -> dict:
     """A stored record as the API shows it: `symbol` is the spelling that
     reads back as the instrument from the home market, `instrument` its id."""
@@ -233,6 +244,17 @@ class Lab:
         self._seed()
         return [self._model(p.stem, p.read_text(encoding="utf-8"))
                 for p in sorted(self.models_dir.glob("*.shn")) if NAME.fullmatch(p.stem)]
+
+    def presets(self) -> list[dict]:
+        """The six old BTL presets as long/flat Lab models with declared settings.
+        They are not seeded into the models folder: a preset becomes a model,
+        and starts counting trials, only when someone opens it in the Lab."""
+        out = []
+        for f in sorted(resources.files("shunkan.lab").joinpath("examples", "presets").iterdir(),
+                        key=lambda f: f.name):
+            if f.name.endswith(".shn") and NAME.fullmatch(f.name[:-4]):
+                out.append(self._model(f.name[:-4], f.read_text(encoding="utf-8")))
+        return out
 
     def save(self, name: str, code: str) -> dict:
         p = self._path(name)
@@ -535,14 +557,17 @@ class Lab:
             return {k: [] for k in CURVES}
 
     def curves(self, rid: str) -> dict:
-        """One run's weekly equity and hold curves, so the board can leave them out."""
+        """One run's weekly equity and hold curves, so the board can leave them out,
+        with what the lean board row drops: the regime table, the cost table
+        period by period and the tradable's own cost table."""
         if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
             raise UnknownRun(f"no run with id {rid!r}")
         r = next((r for r in self._runs() if r["id"] == rid), None)
         p = self.root / "curves" / f"{rid}.json"
         if r is None or not p.exists():
             raise UnknownRun(f"no run with id {rid!r}")
-        keep = ("id", "model", "symbol", "split", "data")
+        keep = ("id", "model", "symbol", "split", "data", "market", "currency", "periods_per_year",
+                "costs", "tradable", "regimes")
         return clean({**_show({k: r.get(k) for k in keep}), **self._curves(rid)})
 
     def board(self, curves: bool = False) -> dict:
@@ -791,7 +816,7 @@ class Lab:
                "the model declares 0 settings, so there is nothing to nudge")
         steps = self._funnel(sb.hypothesis(code), inst.label(), run, plateaus, pbo, wf, rand, jit,
                              cross and {**cross, "symbol": label(cross["symbol"])}, why,
-                             cross_err or f"{other} not run")
+                             cross_err or f"{other} not run", _label_or(other))
         out, survived, verdict = self._read_funnel(steps)
         secs["total"] = time.perf_counter() - t_all
         ts_now = self._now()
@@ -833,7 +858,8 @@ class Lab:
         return out, survived, verdict
 
     @staticmethod
-    def _funnel(hyp, sym, run, plateaus, pbo, wf, rand, jit, cross, whys, cross_why) -> list:
+    def _funnel(hyp, sym, run, plateaus, pbo, wf, rand, jit, cross, whys, cross_why,
+                xsym=None) -> list:
         why, why_jitter = whys
         def na(reason):
             return f"not measured: {reason}; an unmeasured check does not pass"
@@ -898,7 +924,8 @@ class Lab:
                           f"{t['share_positive']:.0%} of {k} distinct versions nudged by up to "
                           f"{jit['pct']:.0%} (at least one unit) are positive on test (median "
                           f"{t['median']:.2f}, min {t['min']:.2f})"))
-        cx = "positive test Sharpe on the other index"
+        xs = (cross or {}).get("symbol") or xsym
+        cx = "positive test Sharpe on the cross-check" + (f" ({xs})" if xs else "")
         if cross is None:
             steps.append((cx, None, na(cross_why)))
         else:
@@ -980,7 +1007,8 @@ class Lab:
                 "the model declares 0 settings, so there is nothing to nudge")
         steps = self._funnel(saved.get("hypothesis"), label(sym), run, saved.get("plateau"), pbo,
                              saved.get("walk_forward"), saved["random_entry"], saved.get("jitter"),
-                             cross, whys, saved.get("cross_note") or f"{other} not run")
+                             cross, whys, saved.get("cross_note") or f"{other} not run",
+                             _label_or((saved.get("cross") or {}).get("symbol") or peer))
         out, survived, verdict = self._read_funnel(steps)
         added = {label(_iid(k)): v for k, v in (saved.get("trials_added") or {}).items()}
         return {**saved, **{f"{k}_at_run": saved.get(k) for k in ("funnel", "survived", "verdict")},

@@ -6469,7 +6469,7 @@ const LAB_RB = { up: [0x23, 0xd1, 0x8b], down: [0xff, 0x5c, 0x5c], mid: [0x1c, 0
 const LAB_RB_STALE = "STALE — code changed since this robustness run; ROBUST to score it";
 const labPc = (v, d = 0) => (labNum(v) ? (v * 100).toFixed(d) + "%" : "—");
 const labSet = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v}`).join(", ");
-const labRbStep = (e, key) => ((e && e.funnel) || []).find((f) => f.step.includes(key)) || null;
+const labRbStep = (e, key) => ((e && e.funnel) || []).find((f) => (key instanceof RegExp ? key.test(f.step) : f.step.includes(key))) || null;
 
 const LAB_RB_TIPS = {
   map: (e) => `Scores every pair of settings${e && e.grid ? ` (${e.grid.cells} runs)` : ""} before and after the split. Catches a setting that only works as a lucky spike; it can't prove a smooth map isn't smooth noise.`,
@@ -6722,7 +6722,7 @@ function labPboSvg(p, W, H) {
 
 /* ---- cross-check ---- */
 function labCxPanel(e, stale = false) {
-  const c = e.cross, f = labRbStep(e, "other index");
+  const c = e.cross, f = labRbStep(e, /on the cross-check|on the other index/);
   const head = `<div class="panel-head"><span class="panel-title">CROSS-CHECK${c ? " · " + labIdx(c.symbol) : ""}<span class="q" data-tip-k="cx">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
   if (!c) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
   const k = (l, v, cls, sub) => `<div style="min-width:0"><div style="color:var(--blue);font-size:9px;letter-spacing:.1em">${l}</div><div style="font-size:15px;color:var(--amber)" class="${cls}">${v}</div><div style="font-size:9.5px;color:var(--text-faint);white-space:nowrap">${sub}</div></div>`;

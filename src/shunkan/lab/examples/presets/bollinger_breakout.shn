@@ -1,0 +1,6 @@
+# hypothesis: A close above the upper Bollinger band starts a run, so holding from there until the close falls below the middle band earns more per unit of risk than buy-and-hold
+# preset: bollinger_breakout from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: window = 20 range 10..40 step 5
+# setting: k = 2.0 range 1.5..3.0 step 0.5
+long_when(close > bb_upper(close, window, k))
+exit_when(close < sma(close, window))

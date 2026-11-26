@@ -1,0 +1,6 @@
+# hypothesis: Holding only while the 12-day exponential average is above the 26-day one rides the trends and earns more per unit of risk than buy-and-hold
+# preset: ema_cross from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: fast = 12 range 4..20 step 2
+# setting: slow = 26 range 16..96 step 10
+long_when(ema(close, fast) > ema(close, slow))
+exit_when(ema(close, fast) <= ema(close, slow))

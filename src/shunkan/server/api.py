@@ -2030,6 +2030,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     def lab_models():
         return _lab_out([], models=_lab_call(_lab().models))
 
+    @app.get("/api/lab/presets")
+    def lab_presets():
+        return _lab_out([], presets=_lab_call(_lab().presets))
+
     @app.put("/api/lab/models/{name}")
     def lab_save(name: str, req: LabModelRequest):
         return _lab_out([], model=_lab_call(_lab().save, name, req.code))
@@ -3642,8 +3646,14 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         except (DataError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
         edge = r.acc_test - r.baseline_test
+        sharpe = _ml_sharpe(r, req.symbol)
+        trials.record(req.symbol, {"kind": "ml", "model": r.model, "features": sorted(r.features),
+                                   "horizon": r.horizon, "test_split": req.test_split,
+                                   "period": req.period, "start": req.start, "end": req.end},
+                      sharpe)
         return _clean({
             **_data_tag(len(hist)),
+            "trials": _trials_out(trials, req.symbol), "test_sharpe": sharpe,
             "model": r.model, "symbol": req.symbol.upper(), "features": r.features,
             "horizon": r.horizon, "n_train": r.n_train, "n_test": r.n_test,
             "purged": r.purged, "embargo": r.embargo,
@@ -4483,6 +4493,26 @@ def _data_tag(bars: int, interval: str = "1d") -> dict:
                              "so these results say nothing about any market. "
                              "Set SHUNKAN_OFFLINE=0 for real history."}
     return {"synthetic": False, "data_note": f"{bars:,} {interval} bars of real history."}
+
+
+def _ml_sharpe(r, symbol: str) -> float | None:
+    """A fit's test-segment Sharpe, the number the trial ledger keeps for it:
+    one return per `horizon` bars, annualised at the market's bars a year
+    divided by the horizon. A fit is a look at the data, so it is counted."""
+    import numpy as np
+
+    from shunkan.analytics.stats import sharpe
+    from shunkan.markets import resolve
+
+    eq = np.asarray(r.equity_model, dtype=float)
+    if eq.size < 2:
+        return None
+    try:
+        ppy = resolve(symbol).periods_per_year
+    except ValueError:
+        ppy = 252
+    prev = np.concatenate([[1.0], eq[:-1]])
+    return sharpe(pd.Series(eq / prev - 1.0), periods_per_year=ppy / max(r.horizon, 1))
 
 
 def _trials_out(ledger, symbol: str) -> dict:
