@@ -38,7 +38,8 @@ def _ranges(days: list[pd.Timestamp], market: str) -> list[dict]:
 def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """The rows a model may be scored on, and the rows it may not, with why.
 
-    Two kinds of row are not the instrument's: one dated on a day its market
+    Three kinds of row are not the instrument's: a capture that is another
+    listing's series (_foreign), one dated on a day its market
     was shut (where the calendar covers the day; a Muhurat session stays),
     and one from an older capture that a newer capture from the same source
     spans but does not have. A store file keeps a date until a newer capture
@@ -50,8 +51,10 @@ def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     df = df.sort_values("date", kind="stable").reset_index(drop=True)
     cal = rules.calendar(market)["covered"]
     closed, unchecked = [], 0
-    drop = np.zeros(len(df), dtype=bool)
+    foreign, drop = _foreign(market, df)
     for i, d in enumerate(df["date"]):
+        if drop[i]:
+            continue
         if cal is None or not rules.covers(market, d):
             unchecked += 1
             continue
@@ -65,7 +68,8 @@ def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         src = (df["source"].astype(str) if "source" in df else pd.Series([""] * len(df))).to_numpy()
         days = df["date"].to_numpy()
         dated = np.array([x[:1].isdigit() for x in cap])
-        spans = df.assign(_c=cap, _s=src).groupby(["_s", "_c"])["date"].agg(["min", "max"])
+        spans = df[~drop].assign(_c=cap[~drop], _s=src[~drop]).groupby(["_s", "_c"])["date"].agg(
+            ["min", "max"])
         for (s, c), (lo, hi) in spans.iterrows():
             if not c[:1].isdigit():
                 continue
@@ -76,11 +80,94 @@ def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                                 "omitted_by": c})
             drop |= hit
     omitted.sort(key=lambda r: r["date"])
-    report = {"market": market, "calendar": cal is not None, "closed_days": closed,
-              "omitted": omitted, "kept": int((~drop).sum()), "dropped": int(drop.sum()),
+    report = {"market": market, "calendar": cal is not None, "foreign": foreign,
+              "closed_days": closed, "omitted": omitted, "kept": int((~drop).sum()), "dropped": int(drop.sum()),
               "unchecked": {"rows": unchecked,
                             "before": cal[0] if cal is not None else None} if unchecked else None}
     return df[~drop].reset_index(drop=True), report
+
+
+OTHER_CALENDAR = {"india": "US", "us": "NSE"}
+FOREIGN_SCALE = 20.0
+
+
+def _shut(market: str, d) -> bool:
+    why = rules.closed(market, d)
+    return bool(why) and "Muhurat" not in why
+
+
+def _calendar_of(market: str, other: str, dates) -> str | None:
+    """Why these dates are the other market's sessions, or None."""
+    days = [d for d in dates if d.weekday() < 5 and rules.covers(market, d) and rules.covers(other, d)]
+    own = sum(_shut(market, d) for d in days)
+    if own < 3 or any(rules.closed(other, d) for d in days):
+        return None
+    have, near = set(dates), [pd.Timedelta(days=n) for n in range(1, 5)]
+    chances = sum(1 for d in pd.bdate_range(min(days), max(days))
+                  if rules.closed(other, d) and not _shut(market, d)
+                  and any(d - n in have for n in near) and any(d + n in have for n in near))
+    if chances < 3:
+        return None
+    return (f"on the {other} calendar, not {market}'s: {own} rows on {market} holidays, none on "
+            f"the {chances} {other} holidays it spans")
+
+
+def _foreign(market: str, df: pd.DataFrame) -> tuple[list[dict], np.ndarray]:
+    """Captures that are another listing's series, and the rows they hold.
+
+    A capture sits on the calendar of the market that traded it: Yahoo's
+    INFY (the NYSE ADR) has rows on Diwali and none on Thanksgiving, NSE's
+    INFY the reverse. A capture with three or more rows on days this market
+    was shut and none on three or more of the other market's holidays that
+    it holds the days either side of, is the other listing (a sparse
+    capture, whose other rows were overwritten, shows no calendar: its
+    holiday rows are left to the closed-day rule). Short captures do not show
+    a calendar, so a capture whose prices sit FOREIGN_SCALE times or more
+    from the nearest rows of the other captures (dollars among rupees) and
+    holds fewer rows than they do is the other listing too; captures are
+    judged smallest first, each against what is still kept, so a dollar
+    capture never makes its rupee neighbour look foreign."""
+    drop = np.zeros(len(df), dtype=bool)
+    if "captured_at" not in df or df.empty:
+        return [], drop
+    src = df["source"].astype(str) if "source" in df else pd.Series("", index=df.index)
+    key = src + "|" + df["captured_at"].astype(str)
+    other = OTHER_CALENDAR.get(rules.registry(market) or "")
+    close = df["close"].astype(float)
+    groups = sorted(df.groupby(key, sort=False), key=lambda kg: (len(kg[1]), kg[0]))
+    whole = _calendar_of(market, other, df["date"]) if other else None
+    if whole:
+        drop[:] = True
+        return [{"captured_at": "", "source": "", "rows": len(df), "first": str(df["date"].min().date()),
+                 "last": str(df["date"].max().date()), "dates": [str(d.date()) for d in df["date"].iloc[:SHOW]],
+                 "why": f"the whole stored series is {whole}"}], drop
+    whys: dict[str, str] = {}
+    for k, g in groups:
+        why = _calendar_of(market, other, g["date"]) if other else None
+        if why:
+            whys[k] = why
+            drop[g.index] = True
+    for k, g in groups:
+        rest = ~df.index.isin(g.index) & ~drop
+        if k in whys or not 0 < len(g) < rest.sum():
+            continue
+        ref = pd.merge_asof(g[["date"]].assign(c=close[g.index].to_numpy()),
+                            df.loc[rest, ["date"]].assign(r=close[rest].to_numpy()),
+                            on="date", direction="nearest", tolerance=pd.Timedelta(days=10))
+        q = np.log(ref["c"] / ref["r"]).dropna()
+        q = q[np.isfinite(q)]
+        if len(q) and abs(float(q.median())) >= np.log(FOREIGN_SCALE):
+            whys[k] = f"prices {float(np.exp(q.median())):.3g}x the neighbouring captures"
+            drop[g.index] = True
+    out = []
+    for k, g in groups:
+        if k in whys:
+            s, _, cap = k.partition("|")
+            out.append({"captured_at": cap, "source": s, "rows": len(g),
+                        "first": str(g["date"].min().date()), "last": str(g["date"].max().date()),
+                        "dates": [str(d.date()) for d in g["date"].iloc[:SHOW]], "why": whys[k]})
+    out.sort(key=lambda f: f["first"])
+    return out, drop
 
 
 def _dates(rows: list[dict], key: str | None = None, show: int = 6) -> str:
@@ -92,6 +179,12 @@ def _dates(rows: list[dict], key: str | None = None, show: int = 6) -> str:
 def screen_note(report: dict) -> str:
     """What the Lab left out and why, in a sentence for the data note."""
     m, bits = report["market"], []
+    for f in report.get("foreign", []):
+        days = (_dates([{"date": d} for d in f["dates"]]) if f["rows"] <= SHOW
+                else f"{f['first']} to {f['last']}")
+        what = (f"of a capture that is not {m}'s listing (captured {f['captured_at'][:10]}: "
+                if f["captured_at"] else f"that are not {m}'s listing (")
+        bits.append(f"dropped {f['rows']:,} rows {what}{days}; {f['why']})")
     if report["closed_days"]:
         n = len(report["closed_days"])
         bits.append(f"dropped {n:,} row{'s' * (n != 1)} dated on days {m} was shut "

@@ -48,9 +48,10 @@ from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validati
                                        validate)
 from shunkan.lab import audit as data_audit
 from shunkan.lab import costing, regimes, tradable
+from shunkan.data import listings
 from shunkan.data.provider import NoData, SyntheticProvider
-from shunkan.markets import (Instrument, default_symbols, instrument_id, instrument_ids, label,
-                             legacy_name, resolve)
+from shunkan.markets import (Instrument, candidates, default_symbols, instrument_id, instrument_ids,
+                             label, legacy_name, resolve)
 from shunkan.script import run_script
 from shunkan.script import settings as declared_settings
 from shunkan.script.engine import MAX_SOURCE_CHARS, ScriptError
@@ -208,6 +209,7 @@ class Lab:
         self.models_dir = self.root / "models"
         self.runs_path = self.root / "runs.jsonl"
         self._listing: dict[str, tuple[bool, float]] = {}
+        self._why: dict[str, str] = {}
         self._probed: dict[str, pd.DataFrame] = {}
         self._tradables: dict = {}
 
@@ -270,22 +272,34 @@ class Lab:
 
     def instrument(self, symbol: str) -> Instrument:
         """A bare ticker goes to the home market when it lists it, else to the
-        first market that does (markets.FALLBACK); `note` says which."""
+        first market that does (markets.FALLBACK); `note` says which, and on
+        what evidence."""
         sym = str(symbol).strip().upper()
         if not SYMBOL.fullmatch(sym):
             raise ValueError(f"symbol {symbol!r} is not a ticker")
-        return resolve(sym, listed=self._listed)
+        inst = resolve(sym, listed=self._listed)
+        why = [f"{i.split(':', 1)[0]}: {self._why[i]}" for i in candidates(sym)
+               if inst.note and i in self._why]
+        return replace(inst, note=f"{inst.note} ({'; '.join(why)})") if why else inst
 
     def _listed(self, iid: str) -> bool | None:
-        """Whether a market lists the instrument: a file in the store, else rows
-        from the provider (synthetic bars list everything, so they are never
-        asked). A yes is kept for the session and a no for UNLISTED_TTL
-        seconds; a failed check is no answer and is not kept. The rows a
-        check fetched are kept for the history read that follows it."""
+        """Whether a market lists the instrument: the exchange's own contract
+        master kept in the store (NSE, BSE), else store rows that are this
+        listing's series (audit.screen: a US-calendar file named AAPL is not
+        NSE's AAPL), else rows from the provider (synthetic bars list
+        everything, so they are never asked). A yes is kept for the session
+        and a no for UNLISTED_TTL seconds; a failed check is no answer and is
+        not kept. The rows a check fetched are kept for the history read that
+        follows it."""
         hit, now = self._listing.get(iid), time.monotonic()
         if hit and (hit[0] or now - hit[1] < UNLISTED_TTL):
             return hit[0]
-        if self.archive.read(iid) is not None:
+        market, code = iid.split(":", 1)
+        master = listings.lists(market, code, root=self.archive.root.parent)
+        if master is not None:
+            ok = master[0]
+            self._why[iid] = f"{'listed' if ok else 'not listed'} in its contract master of {master[1]}"
+        elif self._frame(self.archive.read(iid), resolve(iid)) is not None:
             ok = True
         elif isinstance(self.provider, SyntheticProvider):
             ok = False
@@ -312,9 +326,14 @@ class Lab:
         inst = self.instrument(symbol)
         if inst.yahoo is None:
             raise ValueError(f"{inst.id} has no daily history source yet")
-        stored = self._frame(self.archive.read(inst.id), inst)
+        raw = self.archive.read(inst.id)
+        stored = self._frame(raw, inst)
         age = (date.today() - stored.index[-1].date()).days if stored is not None else None
         whole = inst.id in self.archive.full()
+        if stored is None and raw is not None and not raw.empty:
+            gone = data_audit.screen_note(data_audit.screen(inst.market, raw)[1])
+            inst = replace(inst, note="; ".join(x for x in (inst.note, f"the store's {len(raw):,} "
+                                                f"rows are not this listing: {gone}") if x))
         if stored is not None and age <= STALE_DAYS and whole:
             return stored, self._note("store", stored)
         why = (f"stale by {age} days" if stored is not None and age > STALE_DAYS
@@ -344,7 +363,11 @@ class Lab:
             return df, self._note("synthetic (offline)", df, "not real prices")
         src = getattr(self.provider, "history_source", None) or "unknown"
         self.archive.upsert(inst.id, df, src, full=True)
-        fresh = self._frame(self.archive.read(inst.id), inst)
+        kept = self.archive.read(inst.id)
+        fresh = self._frame(kept, inst)
+        if fresh is None:
+            gone = data_audit.screen_note(data_audit.screen(inst.market, kept)[1])
+            raise ValueError(f"no usable history for {inst.id} ({inst.yahoo}): {gone}{hint}")
         return fresh, self._note(f"fetched from {src} into store", fresh)
 
     @staticmethod
@@ -378,7 +401,8 @@ class Lab:
         if not rep:
             return None
         u = rep.get("unchecked")
-        return {"closed_days": len(rep["closed_days"]), "omitted": len(rep["omitted"]),
+        return {"foreign": sum(f["rows"] for f in rep.get("foreign", [])),
+                "closed_days": len(rep["closed_days"]), "omitted": len(rep["omitted"]),
                 "calendar": rep["calendar"], "unchecked": u["rows"] if u else 0}
 
     def _code(self, name: str) -> str:
@@ -435,7 +459,8 @@ class Lab:
         out = data_audit.audit(inst, raw, note)
         rep = px.attrs.get("screen")
         if rep:
-            out["lab_screen"] = {**rep, "closed_days": rep["closed_days"][:data_audit.SHOW],
+            out["lab_screen"] = {**rep, "foreign": rep.get("foreign", [])[:data_audit.SHOW],
+                                 "closed_days": rep["closed_days"][:data_audit.SHOW],
                                  "omitted": rep["omitted"][:data_audit.SHOW],
                                  "note": "rows the Lab leaves out before scoring; the store keeps them"}
         return clean(out)

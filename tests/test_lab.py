@@ -827,7 +827,7 @@ def test_robustness_annualises_by_the_market(tmp_path):
 def test_us_symbols_never_try_an_indian_listing(tmp_path, monkeypatch):
     from shunkan import markets
 
-    aapl = _bars(date.today(), 2000, seed=7)
+    aapl = _bars(date.today(), 2000, seed=7, market="US")
     feed = Many({"AAPL": aapl})
     lab = _lab(tmp_path, provider=feed)
     lab.save("m", MODEL)
@@ -891,7 +891,8 @@ def test_short_build_history_offers_a_split_that_is_a_new_trial(tmp_path):
 def test_defaults_come_from_the_home_market(tmp_path, monkeypatch):
     from shunkan import markets
 
-    frames = {"^GSPC": _bars(date.today(), 2000, seed=11), "^IXIC": _bars(date.today(), 2000, 12)}
+    frames = {"^GSPC": _bars(date.today(), 2000, seed=11, market="US"),
+              "^IXIC": _bars(date.today(), 2000, 12, market="US")}
     lab = _lab(tmp_path, provider=Many(frames))
     lab.save("m", MODEL)
     monkeypatch.setattr(markets, "home_market", lambda: "US")
@@ -899,7 +900,8 @@ def test_defaults_come_from_the_home_market(tmp_path, monkeypatch):
 
 
 def test_bare_symbol_runs_on_the_first_market_that_lists_it(tmp_path):
-    feed = Many({"AAPL": _bars(date.today(), 1800, seed=21), "INFY": _bars(date.today(), 1800, seed=22),
+    feed = Many({"AAPL": _bars(date.today(), 1800, seed=21, market="US"),
+                 "INFY": _bars(date.today(), 1800, seed=22, market="US"),
                  "INFY.NS": _bars(date.today(), 1800, seed=23)})
     lab = _lab(tmp_path, provider=feed)
     lab.save("m", MODEL)
@@ -948,6 +950,12 @@ def _nse_infy(seed=31):
     return good, dirty, shut
 
 
+def data_audit_screen(market, raw):
+    from shunkan.lab.audit import screen
+
+    return screen(market, raw)
+
+
 def test_usd_rows_on_indian_holidays_are_never_scored(tmp_path):
     from shunkan.analytics import stats
 
@@ -961,7 +969,7 @@ def test_usd_rows_on_indian_holidays_are_never_scored(tmp_path):
     before = pd.read_parquet(lab.archive._path("INFY"))
     px, note = lab.history("INFY")
     assert len(px) == len(good) and np.allclose(px["close"].to_numpy(), good["close"].to_numpy())
-    assert "dropped 16 rows dated on days NSE was shut" in note
+    assert "dropped 16 rows" in note and "not NSE's listing" in note
     assert str(shut[0].date()) in note and "store is unchanged" in note
     assert pd.read_parquet(lab.archive._path("INFY")).equals(before)
     r = lab.run("01_trend_calm", ("INFY",), split="2023-01-01")[0]
@@ -969,10 +977,14 @@ def test_usd_rows_on_indian_holidays_are_never_scored(tmp_path):
     vol = stats.volatility(lab._returns(r["id"])["bar"])
     assert vol < 0.5 and vol == pytest.approx(stats.volatility(clean_lab._returns(c["id"])["bar"]))
     assert r["dsr"] == pytest.approx(c["dsr"]) and r["test_sharpe"] == pytest.approx(c["test_sharpe"])
-    assert r["data"]["screened"]["closed_days"] == 16 and "dropped 16" in r["data"]["note"]
+    assert r["data"]["screened"]["foreign"] == 16 and "dropped 16" in r["data"]["note"]
     a = lab.audit("INFY")
     assert a["off_calendar_rows"]["count"] == 16 and a["lab_screen"]["dropped"] == 16
-    assert a["lab_screen"]["closed_days"][0]["date"] == str(shut[0].date())
+    assert a["lab_screen"]["foreign"][0]["dates"][0] == str(shut[0].date())
+    only, rep = data_audit_screen("NSE", dirty.assign(close=np.where(dirty["close"] < 100, 1450.0,
+                                                                     dirty["close"])))
+    assert len(only) == len(good) and [r["date"] for r in rep["closed_days"]][:1] == [
+        str(shut[0].date())] and len(rep["closed_days"]) == 16
 
 
 def test_an_older_capture_a_newer_one_omits_is_left_out(tmp_path):
@@ -1034,3 +1046,59 @@ def test_a_max_upsert_marks_the_instrument_full(tmp_path):
     a.upsert("RELIANCE.NS", _bars(date.today(), 30), "yahoo", full=True)
     a.upsert("INFY", _bars(date.today(), 30), "yahoo")
     assert set(a.full()) == {"NSE:RELIANCE"}
+
+
+# -- a store file must be the listing it is read as -----------------------------------------------
+
+
+def _us_aapl(n=1500, seed=51):
+    usd = _bars(date.today(), n, seed=seed, market="US") * 0.5
+    return usd.assign(volume=1e7)
+
+
+def _nse_master(lab, codes):
+    d = lab.archive.root.parent / "instruments" / "NSE"
+    d.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"tradingsymbol": codes, "segment": "NSE"}).to_parquet(
+        d / f"{date.today().isoformat()}.parquet")
+
+
+def test_a_us_series_in_a_bare_file_is_not_read_as_nse(tmp_path):
+    lab = _lab(tmp_path, provider=Broken())
+    _stored(lab, "AAPL", _us_aapl(), "2026-09-20T02:38:30+00:00")
+    i = lab.instrument("AAPL")
+    assert "listed on the home market" not in (i.note or "")
+    with pytest.raises(ValueError, match="AAPL") as e:
+        lab.history("NSE:AAPL")
+    assert "US calendar" in str(e.value)
+
+
+def test_nse_contract_master_decides_a_bare_ticker(tmp_path):
+    feed = Many({"AAPL": _us_aapl()})
+    lab = _lab(tmp_path, provider=feed)
+    _nse_master(lab, ["INFY", "RELIANCE"])
+    _stored(lab, "AAPL", _us_aapl(), "2026-09-20T02:38:30+00:00")
+    i = lab.instrument("AAPL")
+    assert i.id == "US:AAPL" and "contract master" in i.note
+    assert "NSE:AAPL" not in feed.calls
+    j = lab.instrument("INFY")
+    assert j.id == "NSE:INFY" and "contract master" in j.note and "NSE:INFY" not in feed.calls
+
+
+def test_a_capture_on_another_markets_calendar_is_left_out(tmp_path):
+    from shunkan.lab.audit import screen
+
+    good, _, _ = _nse_infy(seed=52)
+    adr = _bars(date.today(), 250, seed=53, market="US").reset_index(names="date")
+    adr = adr.assign(close=adr["close"] * 0.15, source="yahoo", captured_at="2026-11-25T00:00:00+00:00")
+    both = pd.concat([good[~good["date"].isin(adr["date"])], adr]).sort_values("date")
+    kept, rep = screen("NSE", both)
+    assert [f["captured_at"] for f in rep["foreign"]] == ["2026-11-25T00:00:00+00:00"]
+    assert "US calendar" in rep["foreign"][0]["why"]
+    assert kept["close"].min() > 100 and rep["omitted"] == []
+    tiny = good.copy()
+    k = tiny.index[-30]
+    tiny.loc[k, ["open", "high", "low", "close", "captured_at"]] = [15.0, 15.2, 14.8, 15.0,
+                                                                   "2026-09-20T02:38:30+00:00"]
+    kept, rep = screen("NSE", tiny)
+    assert len(kept) == len(good) - 1 and "x the neighbouring captures" in rep["foreign"][0]["why"]
