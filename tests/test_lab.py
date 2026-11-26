@@ -830,13 +830,14 @@ def test_us_symbols_never_try_an_indian_listing(tmp_path, monkeypatch):
     aapl = _bars(date.today(), 2000, seed=7, market="US")
     feed = Many({"AAPL": aapl})
     lab = _lab(tmp_path, provider=feed)
+    _nse_master(lab, ["INFY"])
     lab.save("m", MODEL)
     r = lab.run("m", ("US:AAPL",))[0]
     assert feed.calls == ["US:AAPL"] and r["symbol"] == "US:AAPL" and r["currency"] == "USD"
     assert (tmp_path / "store" / "history" / "US_AAPL.parquet").exists()
     bare = lab.run("m", ("AAPL",))[0]
     assert (bare["symbol"], bare["instrument"]) == ("US:AAPL", "US:AAPL")
-    assert feed.calls == ["US:AAPL", "NSE:AAPL"]
+    assert feed.calls == ["US:AAPL"]
     monkeypatch.setattr(markets, "home_market", lambda: "US")
     again = lab.run("m", ("AAPL",))[0]
     assert again["symbol"] == "AAPL" and again["instrument"] == "US:AAPL"
@@ -904,18 +905,32 @@ def test_bare_symbol_runs_on_the_first_market_that_lists_it(tmp_path):
                  "INFY": _bars(date.today(), 1800, seed=22, market="US"),
                  "INFY.NS": _bars(date.today(), 1800, seed=23)})
     lab = _lab(tmp_path, provider=feed)
+    _nse_master(lab, ["INFY", "RELIANCE"])
     lab.save("m", MODEL)
     r = lab.run("m", ("AAPL",))[0]
     assert (r["symbol"], r["instrument"], r["market"], r["currency"]) == (
         "US:AAPL", "US:AAPL", "US", "USD")
-    assert "NSE" in r["resolved"] and "US" in r["resolved"]
-    assert feed.calls == ["NSE:AAPL", "US:AAPL"]
+    assert "NSE" in r["resolved"] and "US" in r["resolved"] and "contract master" in r["resolved"]
+    assert feed.calls == ["US:AAPL"]
     lab.run("m", ("AAPL",))
-    assert lab.instrument("aapl").id == "US:AAPL" and feed.calls == ["NSE:AAPL", "US:AAPL"]
+    assert lab.instrument("aapl").id == "US:AAPL" and feed.calls == ["US:AAPL"]
     infy = lab.run("m", ("INFY",))[0]
     assert infy["instrument"] == "NSE:INFY" and infy["currency"] == "INR"
     assert lab.instrument("US:INFY").id == "US:INFY" and lab.instrument("US:INFY").note is None
-    assert feed.calls[2:] == ["NSE:INFY"]
+    assert feed.calls[1:] == ["NSE:INFY"]
+
+
+def test_an_empty_answer_never_moves_a_bare_ticker(tmp_path):
+    feed = Many({"HAL": _us_aapl(seed=61)})
+    lab = _lab(tmp_path, provider=feed)
+    i = lab.instrument("HAL")
+    assert i.id == "NSE:HAL" and "could not check whether NSE lists it" in i.note
+    assert "empty answer" in i.note and "US:HAL" in i.note
+    assert feed.calls == ["NSE:HAL"]
+    lab.instrument("HAL")
+    assert feed.calls == ["NSE:HAL"]
+    with pytest.raises(ValueError, match="US:HAL"):
+        lab.history("HAL")
 
 
 def test_bare_symbol_listed_in_the_store_needs_no_provider(tmp_path):

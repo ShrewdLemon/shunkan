@@ -81,7 +81,8 @@ def screen(market: str, raw: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             drop |= hit
     omitted.sort(key=lambda r: r["date"])
     report = {"market": market, "calendar": cal is not None, "foreign": foreign,
-              "closed_days": closed, "omitted": omitted, "kept": int((~drop).sum()), "dropped": int(drop.sum()),
+              "closed_days": closed, "omitted": omitted, "kept": int((~drop).sum()),
+              "dropped": int(drop.sum()),
               "unchecked": {"rows": unchecked,
                             "before": cal[0] if cal is not None else None} if unchecked else None}
     return df[~drop].reset_index(drop=True), report
@@ -138,8 +139,9 @@ def _foreign(market: str, df: pd.DataFrame) -> tuple[list[dict], np.ndarray]:
     whole = _calendar_of(market, other, df["date"]) if other else None
     if whole:
         drop[:] = True
-        return [{"captured_at": "", "source": "", "rows": len(df), "first": str(df["date"].min().date()),
-                 "last": str(df["date"].max().date()), "dates": [str(d.date()) for d in df["date"].iloc[:SHOW]],
+        return [{"captured_at": "", "source": "", "rows": len(df),
+                 "first": str(df["date"].min().date()), "last": str(df["date"].max().date()),
+                 "dates": [str(d.date()) for d in df["date"].iloc[:SHOW]],
                  "why": f"the whole stored series is {whole}"}], drop
     whys: dict[str, str] = {}
     for k, g in groups:

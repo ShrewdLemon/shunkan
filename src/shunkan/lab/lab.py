@@ -50,6 +50,7 @@ from shunkan.lab import audit as data_audit
 from shunkan.lab import costing, regimes, tradable
 from shunkan.data import listings
 from shunkan.data.provider import NoData, SyntheticProvider
+from shunkan import markets
 from shunkan.markets import (Instrument, candidates, default_symbols, instrument_id, instrument_ids,
                              label, legacy_name, resolve)
 from shunkan.script import run_script
@@ -287,10 +288,13 @@ class Lab:
         master kept in the store (NSE, BSE), else store rows that are this
         listing's series (audit.screen: a US-calendar file named AAPL is not
         NSE's AAPL), else rows from the provider (synthetic bars list
-        everything, so they are never asked). A yes is kept for the session
-        and a no for UNLISTED_TTL seconds; a failed check is no answer and is
-        not kept. The rows a check fetched are kept for the history read that
-        follows it."""
+        everything, so they are never asked). An empty answer is no answer:
+        Yahoo gives the same empty frame for an unknown ticker and for a
+        hiccup (INFY.NS came back empty on 20-Sep-2026), so it never moves a
+        ticker to another market. A yes is kept for the session, a no or an
+        empty answer for UNLISTED_TTL seconds; a failed check is no answer
+        and is not kept. The rows a check fetched are kept for the history
+        read that follows it."""
         hit, now = self._listing.get(iid), time.monotonic()
         if hit and (hit[0] or now - hit[1] < UNLISTED_TTL):
             return hit[0]
@@ -299,6 +303,9 @@ class Lab:
         if master is not None:
             ok = master[0]
             self._why[iid] = f"{'listed' if ok else 'not listed'} in its contract master of {master[1]}"
+        elif market == "NSE" and code in self._nse_names():
+            ok = True
+            self._why[iid] = "in NSE's index constituent lists"
         elif self._frame(self.archive.read(iid), resolve(iid)) is not None:
             ok = True
         elif isinstance(self.provider, SyntheticProvider):
@@ -313,8 +320,23 @@ class Lab:
             ok = df is not None and not df.empty
             if ok:
                 self._probed[iid] = df
+            else:
+                why = "the source gave an empty answer, which is not taken as 'not listed'"
+                if market == markets.home_market():
+                    alt = next(m for m in ("US", "NSE") if m != market)
+                    why += f"; to read another market's listing, name it ({alt}:{code})"
+                self._why[iid], ok = why, None
         self._listing[iid] = (ok, now)
         return ok
+
+    @staticmethod
+    def _nse_names() -> set[str]:
+        try:
+            from shunkan.data.constituents import cached_universe
+
+            return {c.symbol for c in cached_universe(("NIFTY50", "BANKNIFTY")) or ()}
+        except Exception:
+            return set()
 
     def history(self, symbol: str) -> tuple[pd.DataFrame, str]:
         """Store first, when it is fresh and holds the full history: the
