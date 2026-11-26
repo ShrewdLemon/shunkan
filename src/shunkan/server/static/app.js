@@ -6553,7 +6553,8 @@ function labPinsHtml(pins, cur, labels = {}) {
 function labCostShort(c) {
   if (!c) return "COSTS NOT NAMED";
   if (c.preset === "flat") return "FLAT 5 + 5 BPS A SIDE";
-  return String(c.name || c.preset || "").split(": ")[0].toUpperCase();
+  const [head, tail] = String(c.name || c.preset || "").split(": ");
+  return (/^stated$/i.test(head) && tail ? `stated ${tail.split(" (")[0]}` : head).toUpperCase();
 }
 
 function labAuditChip(a) {
@@ -6620,7 +6621,8 @@ function labBoardHtml(board, sel, models = [], f = {}) {
   if (!all.length) return `<tr><td class="txt faint" colspan="8">No runs yet. RUN ALL fills the board.</td></tr>`;
   const rows = labBoardRows(board, sel, f);
   if (!rows.length) {
-    return `<tr><td class="txt faint" colspan="8">${filter === "pinned" ? "No runs on the pinned symbols yet. RUN ALL runs every model on them."
+    return `<tr><td class="txt faint" colspan="8">${f.refused && filter === "this" ? `No runs: the Lab refused ${esc(sel.sym)} before anything ran.`
+      : filter === "pinned" ? "No runs on the pinned symbols yet. RUN ALL runs every model on them."
       : `No runs on ${esc(sel.sym || "this symbol")} yet. RUN scores the selected model here and on its cross-check.`}</td></tr>`;
   }
   const syms = [...new Set(rows.map((r) => r.symbol))];
@@ -7860,7 +7862,7 @@ function labPaint() {
   $("#lab-mcount").textContent = `${LAB.models.length} FILES`;
   $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, b, LAB.sel, LAB.drafts, labCols());
   $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel, LAB.models, labRbRes(), labCols());
-  const f = { filter: LAB.lbf, pins: LAB.panes.pins || [], id: LAB.inst && LAB.inst.id };
+  const f = { filter: LAB.lbf, pins: LAB.panes.pins || [], id: LAB.inst && LAB.inst.id, refused: !!LAB.refused };
   $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel, LAB.models, f);
   $("#lab-lbseg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.f === LAB.lbf));
   const shown = labBoardRows(b, LAB.sel, f), n = new Set(shown.map((r) => r.symbol)).size;
@@ -7941,8 +7943,8 @@ function labPaintRegimes(r) {
   if (!t) return;
   const full = r && (LAB.full.get(r.id) || LAB.curves.get(r.id));
   const rg = full && full.regimes;
-  const reg = rg && rg.registry ? rg.registry.toUpperCase() : (LAB.inst && LAB.inst.market) || "";
-  t.textContent = `REGIMES · ${reg ? `${reg} ` : ""}DATED RULES`;
+  const mk = (rg && rg.market) || (LAB.inst && LAB.inst.market) || "";
+  t.textContent = rg && !rg.registry ? `REGIMES · NO DATED RULES FOR ${mk}` : `REGIMES · ${rg ? `${rg.registry.toUpperCase()} ` : ""}DATED RULES`;
   const synth = r && r.data && r.data.synthetic;
   $("#lab-rg-m").innerHTML = synth ? `<span class="down">SYNTHETIC</span>` : rg ? `${(rg.rows || []).length} SPAN${(rg.rows || []).length === 1 ? "" : "S"}` : "";
   $("#lab-rg").innerHTML = r && !full ? `<div class="ft">reading the run's regime table…</div>` : labRegimesHtml(rg, r, LAB.inst);
