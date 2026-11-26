@@ -28,22 +28,23 @@ const sel = { model: rows[0].model, sym: rows[0].symbol };
 const clean = (html, what) => check(!/NaN|undefined|\bnull\b|\[object/.test(html), `${what} leaks a raw value`, html.match(/.{0,40}(NaN|undefined|null|\[object).{0,40}/));
 
 check(rows.length >= 2 && rows.every((r) => !("equity" in r)), "board rows should come without curves");
-const lb = L.labBoardHtml(board, sel);
+const lb = L.labBoardHtml(board, sel, [], { filter: "this" });
+const mine = rows.filter((r) => r.symbol === sel.sym);
 const order = [...lb.matchAll(/data-m="([^"]+)" data-s="([^"]+)"/g)].map((m) => `${m[1]}|${m[2]}`);
-check(JSON.stringify(order) === JSON.stringify(rows.map((r) => `${r.model}|${r.symbol}`)), "leaderboard order is not the API's DSR order", order);
+check(JSON.stringify(order) === JSON.stringify(mine.map((r) => `${r.model}|${r.symbol}`)), "leaderboard order is not the API's DSR order", order);
 const dsr = rows.map((r) => r.dsr).filter((d) => d !== null).map((d) => Math.round(d * 100) / 100);
 check(JSON.stringify(dsr) === JSON.stringify([...dsr].sort((a, b) => b - a)), "API rows not ranked by DSR as shown", dsr);
 rows.forEach((a, i) => { const b = rows[i + 1];
   if (b && a.dsr !== null && b.dsr !== null && Math.round(a.dsr * 100) === Math.round(b.dsr * 100))
     check((a.test_sharpe ?? -9) >= (b.test_sharpe ?? -9), "a DSR tie is not broken by test Sharpe", [a.model, b.model]); });
-check((lb.match(/<td/g) || []).length === rows.length * 8, "leaderboard needs 8 cells a row");
+check((lb.match(/<td/g) || []).length === mine.length * 8, "leaderboard needs 8 cells a row");
 check(lb.includes('class="on"') || lb.includes('class="on" '), "selected row not marked");
 check(lb.includes(`title="${L.LAB_TIMING_TIP}"`), "TIMING p cell lacks its tooltip");
 check(lb.includes("at the run it was"), "DSR at run missing from the tooltip");
 clean(lb, "leaderboard");
 
-const view = src.slice(src.indexOf("async function renderLab(view)"), src.indexOf("\nfunction labChrome()"));
-for (const h of ["MODEL", "INDEX", "DSR", "TEST SR", "BUILD SR", "HOLD SR", "${LAB_P}", "GATE", "RANKED BY DSR",
+const view = src.slice(src.indexOf("async function renderLab(view"), src.indexOf("\nfunction labChrome()"));
+for (const h of ["MODEL", "SYMBOL", "DSR", "TEST SR", "BUILD SR", "HOLD SR", "${LAB_P}", "GATE", "RANKED BY DSR",
                  "TRIAL LEDGER", "PATH TO LIVE", "EQUITY", "BUILD ◂ ▸ TEST", "COST STRESS"]) {
   check(view.includes(h), `view lacks ${h}`);
 }
@@ -76,7 +77,7 @@ check(L.labWhyHtml(r, r.symbol, synth).includes("Synthetic prices"), "verdict mu
 check(L.labWhyHtml({ ...r, passes: true }, r.symbol, true).indexOf("paper trading tomorrow") < 0, "a synthetic pass must not read as tradable");
 check(L.labStatusText(board, synth).includes("SYNTHETIC"), "status bar must say synthetic");
 check(L.labStatusText(board, false).includes("RUNS COUNTED"), "status bar credits");
-check(L.labDataChip(board).includes("DAYS"), "data chip");
+check(L.labDataChip(r.symbol, null, null, r).includes("DAYS"), "data chip");
 check(L.labPipeHtml(r).includes("timing p") && L.labPipeHtml(r).includes("4 LIVE"), "path to live");
 clean(L.labModelsHtml(models, board, sel), "models");
 
@@ -95,15 +96,16 @@ for (const [what, html] of [["kv", L.labKvHtml(won, true)], ["pipe", L.labPipeHt
 }
 check((L.labKvHtml(won, true).match(/<label>/g) || []).length === 12, "stale KV keeps its 12 cells");
 check(!L.labKvHtml(won, false).includes("STALE") && L.labWhyHtml(won, r.symbol, false, false).includes("Passed"), "fresh code is not stale");
-const slb = L.labBoardHtml(sb, sel, [moved]);
+const slb = L.labBoardHtml(sb, sel, [moved], { filter: "this" });
 const srow = slb.split("</tr>")[0];
 check(/class="[^"]*stale/.test(srow) && srow.includes("STALE") && !srow.includes("PASS"), "stale board row", srow);
-check((slb.match(/<td/g) || []).length === rows.length * 8, "stale board keeps 8 cells a row");
-check(L.labBoardHtml(sb, sel, [fresh]).split("</tr>")[0].includes("PASS"), "fresh passing row says PASS");
+check((slb.match(/<td/g) || []).length === mine.length * 8, "stale board keeps 8 cells a row");
+check(L.labBoardHtml(sb, sel, [fresh], { filter: "this" }).split("</tr>")[0].includes("PASS"), "fresh passing row says PASS");
 check(!/st pass/.test(L.labModelsHtml([moved], sb, sel)), "stale model dot must not read as a pass");
 check(/st stale/.test(L.labModelsHtml([moved], sb, sel)), "stale model dot");
 const livePass = rows.slice(1).filter((x) => x.passes && x.model !== r.model).length;
-check(L.labLedgerHtml(sb, sel, [moved]).includes(`${livePass} / ${rows.length}</div>`), "ledger counts a stale pass");
+const liveMine = rows.slice(1).filter((x) => x.symbol === sel.sym && x.passes && x.model !== r.model).length;
+check(L.labLedgerHtml(sb, sel, [moved]).includes(`${liveMine} / ${mine.length}</div>`), "ledger counts a stale pass");
 check(L.labStatusText(sb, false, [moved]).endsWith(` ${livePass} PASS`), "status bar counts a stale pass");
 check(L.labStatusText(sb, false, [fresh]).endsWith(` ${livePass + 1 + rows.slice(1).filter((x) => x.passes && x.model === r.model).length} PASS`), "status bar counts a fresh pass");
 const byRuns = { ...board, symbols: { ...board.symbols, [r.symbol]: { ...board.symbols[r.symbol],

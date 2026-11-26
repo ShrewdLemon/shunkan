@@ -113,7 +113,7 @@ check(sf.meta.includes("STALE") && sf.body.includes("fn-list stale"), "stale fun
 check(L.labRbVerdictHtml(e, true).includes("STALE"), "stale verdict");
 check(L.labRbMeta(e, false, true).includes("STALE"), "stale tab meta");
 
-const plan = L.labRbPlan(m, "NIFTY");
+const plan = L.labRbPlan(m, "NIFTY", "BANKNIFTY");
 check(plan.map === cells && plan.wf === 7 && plan.jit === 50 && plan.total === cells + 58, "ROBUST plan counts", plan);
 check(plan.text.includes(`searches ${cells} settings`) && plan.text.includes("CONFIRM") && plan.text.includes("BANKNIFTY"), "plan text", plan.text);
 const none = models.find((x) => x.name === bare.model);

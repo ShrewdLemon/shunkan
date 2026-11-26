@@ -407,3 +407,28 @@ def test_the_cross_check_step_names_its_symbol(client):
     assert r["funnel"][-1]["step"] == "positive test Sharpe on the cross-check (US:AAPL)"
     got = client.get("/api/lab/robustness/06_three_down/^GSPC").json()["robustness"]
     assert got["funnel"][-1]["step"] == r["funnel"][-1]["step"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_lab_stage3_view_renders_real_results(client, tmp_path):
+    assert client.post("/api/lab/run_all", json={"symbols": ["NIFTY", "BANKNIFTY"]}).status_code == 200
+    run_us = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["^GSPC"]}).json()
+    run_btc = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["BTC-USD"]}).json()
+    run_nifty = client.post("/api/lab/run", json={"model": "05_golden_cross", "symbols": ["NIFTY"]}).json()
+    rob = client.post("/api/lab/robustness", json={"model": "05_golden_cross", "symbol": "^GSPC",
+                                                   "cross": "NIFTY"})
+    assert rob.status_code == 200, rob.text
+    fixture = {
+        "board": client.get("/api/lab/board").json(), "models": client.get("/api/lab/models").json(),
+        "run_us": run_us, "run_btc": run_btc, "run_nifty": run_nifty, "rob": rob.json(),
+        "curves_us": client.get(f"/api/lab/curves/{run_us['runs'][0]['id']}").json(),
+        "curves_btc": client.get(f"/api/lab/curves/{run_btc['runs'][0]['id']}").json(),
+        "audit": client.get("/api/lab/audit/NIFTY").json(),
+        "inst": {s: client.get(f"/api/lab/instrument/{s}").json()
+                 for s in ("NIFTY", "BANKNIFTY", "^GSPC", "BTC-USD", "US:AAPL")},
+    }
+    path = tmp_path / "stage3.json"
+    path.write_text(json.dumps(fixture))
+    js = Path(__file__).parent / "lab_stage3_test.js"
+    out = subprocess.run(["node", str(js), str(path)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout + out.stderr

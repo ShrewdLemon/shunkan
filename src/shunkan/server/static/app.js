@@ -430,13 +430,13 @@ function buildRail() {
 
 // Exchange tickers, not free text: M&M, BAJAJ-AUTO and ^NSEI must pass, and a
 // hash someone typed by hand must not reach state.symbol unchecked.
-const SYM_RE = /^[\^A-Z0-9][A-Z0-9._&^-]{0,23}$/;
+const SYM_RE = /^[\^A-Z0-9][A-Z0-9._&^=:-]{0,23}$/;
 
 // Views that take a symbol. The rest refuse one, so #/tape/RELIANCE does not
 // quietly set the global symbol as a side effect of a malformed link.
 const SYMBOL_VIEWS = new Set([
   "chart", "chain", "payoff", "iv", "volume", "news", "backtest",
-  "viz", "mlstudio", "brief", "oicharts", "oieod",
+  "viz", "mlstudio", "brief", "oicharts", "oieod", "lab",
 ]);
 
 let _routing = false;   // true while show() is being driven BY the hash
@@ -1390,8 +1390,10 @@ async function renderChart(view) {
             <option value="overlay_only">Overlays only (no strategy)</option>
           </select>
           <button class="viz-mini run" id="shn-run">RUN ▶</button>
-          <span class="faint" id="shn-note">safe DSL · vectorized · backtests on the same engine</span>
+          <button class="viz-mini" id="shn-lab" title="Save this script as a Lab model and score it there, gate and all">OPEN IN LAB ▸</button>
+          <span class="faint" id="shn-note">a preview on the chart's bars, not gated: score it in the Lab · each run is counted as a look</span>
         </div>
+        <div class="shn-ask" id="shn-ask" hidden></div>
         <textarea id="shn-code" class="shn-code" rows="7" spellcheck="false"
           placeholder="fast = ema(close, 12)&#10;slow = ema(close, 26)&#10;plot(fast, color='amber')&#10;plot(slow, color='blue')&#10;long_when(cross_above(fast, slow))&#10;short_when(cross_below(fast, slow))"></textarea>
         <div id="shn-out"></div>
@@ -1422,9 +1424,41 @@ function wireShnDrawer() {
     }
   };
   $("#shn-run").onclick = runShnScript;
+  $("#shn-lab").onclick = shnToLab;
   code.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") runShnScript();
   });
+}
+
+const SHN_HYP = /^\s*#\s*hypothesis\s*:\s*\S/im;
+
+function shnToLab() {
+  const code = $("#shn-code").value.trim(), ask = $("#shn-ask");
+  if (!code) { $("#shn-out").innerHTML = `<div class="empty">Write a script or pick a template first.</div>`; return; }
+  const sym = state.symbol, has = SHN_HYP.test(code);
+  const base = `chart_${String(sym).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`.slice(0, 36);
+  const notes = [state.chartInterval !== "1d" ? `the Lab is daily-only: it scores this on daily bars, not ${esc(state.chartInterval)}` : "",
+    /short_when\s*\(/.test(code) ? "the Lab is long/flat: short entries are not taken" : ""].filter(Boolean);
+  ask.hidden = false;
+  ask.innerHTML = `<span class="faint">MODEL</span><input class="in" id="shn-ask-name" value="${esc(base)}" size="18" spellcheck="false">
+    ${has ? "" : `<span class="faint">HYPOTHESIS</span><input class="in" id="shn-ask-hyp" size="52" spellcheck="false" placeholder="what should happen on ${esc(sym)}, written before the run">`}
+    <button class="viz-mini run" id="shn-ask-go">SAVE TO LAB ▸</button><button class="viz-mini" id="shn-ask-no">CANCEL</button>
+    <span class="faint" id="shn-ask-msg">${has ? "" : "the Lab refuses a model without a written hypothesis"}${notes.length ? `${has ? "" : " · "}${notes.join(" · ")}` : ""}</span>`;
+  const go = async () => {
+    const name = $("#shn-ask-name").value.trim(), hyp = has ? "" : ($("#shn-ask-hyp").value || "").trim(), msg = $("#shn-ask-msg");
+    if (!/^[a-z0-9_]{1,40}$/.test(name)) { msg.textContent = "model name: 1 to 40 lowercase letters, digits or _"; return; }
+    if (!has && !hyp) { msg.textContent = "write the hypothesis first: what should happen, before you see the result"; return; }
+    try {
+      const have = (await getJSON("/api/lab/models")).models || [];
+      if (have.some((m) => m.name === name)) { msg.textContent = `models/${name}.shn exists; pick another name`; return; }
+      await postJSON(`/api/lab/models/${encodeURIComponent(name)}`, { code: has ? code : `# hypothesis: ${hyp}\n${code}\n` }, "PUT");
+    } catch (e) { msg.textContent = `not saved: ${e.message}`; return; }
+    show("lab", { symbol: sym, model: name });
+  };
+  $("#shn-ask-go").onclick = go;
+  $("#shn-ask-no").onclick = () => { ask.hidden = true; ask.innerHTML = ""; };
+  ask.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") go(); }));
+  ($("#shn-ask-hyp") || $("#shn-ask-name")).focus();
 }
 
 async function runShnScript() {
@@ -1471,7 +1505,7 @@ async function runShnScript() {
           <span>SHARPE ${bt.metrics.sharpe.toFixed(2)}</span>
           <span class="down">MAXDD ${fmt.pct(bt.metrics.max_drawdown)}</span>
           <span>TRADES ${fmt.i(bt.metrics.num_trades)}</span>
-          <span class="faint">RUN ${fmt.i((d.trials || {}).n || 1)} ON ${esc(d.symbol)}${ledgerRestart(d.trials) ? " · " + ledgerRestart(d.trials).toUpperCase() : ""}</span>
+          <span class="faint">RUN ${fmt.i((d.trials || {}).n || 1)} ON ${esc(d.symbol)}${ledgerRestart(d.trials) ? " · " + ledgerRestart(d.trials).toUpperCase() : ""} · NOT GATED: OPEN IN LAB TO SCORE IT</span>
           ${iM(bt.prov, "SCRIPT BACKTEST")}` : `<span class="faint">no strategy verbs — overlays only</span>`}
       </div>`;
   } catch (e) {
@@ -1521,6 +1555,7 @@ function chartControls(sym) {
         `<option value="${t}" ${t === state.chartType ? "selected" : ""}>${t.toUpperCase()}</option>`).join("")}
     </select>
     <button class="btn ghost" id="chart-ind-btn">+ INDICATOR</button>
+    <button class="btn ghost" id="chart-lab" title="Open the Lab on this symbol with a new model draft">TEST A MODEL</button>
     <button class="btn" id="chart-go">LOAD</button></span>`;
 }
 
@@ -1545,6 +1580,10 @@ function wireChartControls() {
     state.chartType = $("#chart-type").value; saveChartConfig(); loadChart();
   };
   $("#chart-ind-btn").onclick = (e) => { e.stopPropagation(); toggleIndMenu(); };
+  $("#chart-lab").onclick = () => {
+    if (state.chartInterval !== "1d") toast(`The Lab is daily-only: it tests ${$("#chart-sym").value.toUpperCase()} on daily bars, not ${state.chartInterval}`);
+    show("lab", { symbol: $("#chart-sym").value, draft: true });
+  };
 }
 
 function toggleIndMenu() {
@@ -2612,10 +2651,10 @@ function newsRow(it) {
 async function renderBacktest(view) {
   const sym = state.symbol;
   view.innerHTML = panel({
-    title: `STRATEGY LAB — <span class="hl">${sym}</span>`, id: "bt-panel", flush: true,
+    title: `RULE BUILDER — <span class="hl">${sym}</span>`, id: "bt-panel", flush: true,
     meta: `<span class="controls">
-      <button class="tbtn active" id="bt-tab-preset">PRESET</button>
-      <button class="tbtn" id="bt-tab-builder">BUILDER</button></span>`,
+      <button class="tbtn" id="bt-tab-preset" title="The presets are Lab models now">PRESETS → LAB</button>
+      <button class="tbtn active" id="bt-tab-builder">BUILDER</button></span>`,
     body: `<div id="bt-content"></div>`,
   });
   const tabs = { preset: showPresetTab, builder: showBuilderTab };
@@ -2626,60 +2665,24 @@ async function renderBacktest(view) {
       tabs[k]();
     };
   }
-  showPresetTab();
+  showBuilderTab();
 }
 
 async function showPresetTab() {
   const sym = state.symbol;
-  $("#bt-content").innerHTML = `
-    <div class="controls" style="padding:9px 12px">
-      <input class="in" id="bt-sym" value="${sym}" size="7">
-      <select class="in" id="bt-strat"></select>
-      <input class="in" id="bt-params" placeholder="fast=20 slow=50" size="13">
-      <select class="in" id="bt-period">${["1y","2y","5y","10y"].map((p) =>
-        `<option ${p === "5y" ? "selected" : ""}>${p}</option>`).join("")}</select>
-      <select class="in" id="bt-mode">
-        <option value="backtest">BACKTEST</option>
-        <option value="walkforward">WALK-FWD</option>
-        <option value="montecarlo">MONTE CARLO</option>
-        <option value="validate">VALIDATE</option>
-      </select>
-      <button class="btn" id="bt-go">RUN</button>
-    </div>
-    <div id="bt-result"><div class="empty">Backtest, then validate: walk-forward asks "do optimized params survive out-of-sample?", Monte Carlo asks "is the equity curve luck?"</div></div>`;
-  try {
-    const strats = await getJSON("/api/strategies");
-    $("#bt-strat").innerHTML = Object.keys(strats).filter((s) => s !== "buy_hold")
-      .map((s) => `<option>${s}</option>`).join("");
-  } catch {}
-  $("#bt-go").onclick = runBacktest;
-}
-
-async function runBacktest() {
-  const body = $("#bt-result");
-  const mode = $("#bt-mode").value;
-  body.innerHTML = loading(mode === "montecarlo" ? "bootstrapping 2,000 histories" :
-    mode === "walkforward" ? "optimizing in-sample / testing out-of-sample" :
-    mode === "validate" ? "1,000 permutations and a deflated Sharpe" : "vectorized backtest");
-  const params = {};
-  $("#bt-params").value.split(/\s+/).filter(Boolean).forEach((kv) => {
-    const [k, v] = kv.split("=");
-    if (k && v && !isNaN(parseFloat(v))) params[k] = parseFloat(v);
-  });
-  try {
-    const r = await postJSON("/api/backtest", {
-      symbol: $("#bt-sym").value, strategy: $("#bt-strat").value,
-      params, period: $("#bt-period").value, mode,
-    });
-    state.symbol = $("#bt-sym").value.toUpperCase();
-    $("#bt-panel .panel-meta") && ($("#bt-panel .panel-head .panel-meta") || {});
-    if (r.mode === "backtest") drawBacktest(body, r);
-    else if (r.mode === "walkforward") drawWalkforward(body, r);
-    else if (r.mode === "validate") drawValidate(body, r);
-    else drawMonteCarlo(body, r);
-  } catch (e) {
-    body.innerHTML = `<div class="empty">${e.message}</div>`;
-  }
+  const box = $("#bt-content");
+  box.innerHTML = loading("reading the presets");
+  let presets = [];
+  try { presets = (await getJSON("/api/lab/presets")).presets || []; } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (!$("#bt-content")) return;
+  box.innerHTML = `<div class="empty" style="text-align:left;padding:12px 14px;line-height:1.6">The six presets moved to the Lab as long/flat models with declared settings.
+      There a run is gated (timing test and deflated Sharpe at the trial count), and ROBUST does what WALK-FWD, MONTE CARLO and VALIDATE did here,
+      plus the settings map, jitter, random entries and a cross-check. Opening one saves it as a Lab model; its runs count from then.</div>
+    <table class="tbl"><thead><tr><th>PRESET</th><th>HYPOTHESIS</th><th>SETTINGS</th><th></th></tr></thead><tbody>
+    ${presets.map((p) => `<tr><td class="txt sym">${esc(p.name)}</td><td class="txt" style="white-space:normal">${esc(p.hypothesis)}</td>
+      <td class="txt">${esc((p.settings || []).map((x) => `${x.name} ${x.default}`).join(" · "))}</td>
+      <td><button class="btn ghost" data-preset="${esc(p.name)}">OPEN IN LAB ▸</button></td></tr>`).join("")}</tbody></table>`;
+  box.querySelectorAll("[data-preset]").forEach((b) => { b.onclick = () => show("lab", { symbol: sym, model: b.dataset.preset }); });
 }
 
 // Offline mode backtests random-walk prices; every result says so first.
@@ -2798,24 +2801,6 @@ function drawMonteCarlo(body, r) {
       chart.addSeries(LWC.LineSeries, { color, lineWidth: width }).setData(linePts(r.bands[key]));
     });
   chart.timeScale().fitContent();
-}
-
-function drawValidate(body, r) {
-  const d = r.deflated_sharpe, p = r.permutation, n = r.trials.n;
-  body.innerHTML = `${synthBanner(r)}
-    ${metricsStrip([
-      ["SHARPE", d.observed.toFixed(2)],
-      ["BEST OF " + n + " ON NOISE", d.expected_max_from_trials.toFixed(2)],
-      ["DEFLATED SHARPE", d.dsr === null ? "n/a" : d.dsr.toFixed(2), d.survives ? "up" : "down"],
-      ["PERMUTATION p", p.p_value.toFixed(3), p.significant ? "up" : "down"],
-      ["TRIALS", n],
-    ])}
-    <div style="padding:9px 12px"><div class="verdict ${r.passes ? "good" : "bad"}">${esc(r.verdict).toUpperCase()}</div></div>
-    ${insightBlock([
-      { what: `Deflated by ${n} trial${n === 1 ? "" : "s"}`,
-        why: `${esc(r.trials.source)}: presets, builder rules, scripts and walk-forward grids all count, re-running one does not` },
-      { what: esc(d.verdict), why: esc(p.verdict) },
-    ])}`;
 }
 
 /* ---------- STRATEGY BUILDER (no-code) ---------- */
@@ -3298,7 +3283,8 @@ const ANL_GROUPS = [
     ["screener", "SCR", "Screener", "rule-based scan over real dailies"],
     ["heatmap", "MAP", "Heatmap", "sector-grouped day moves; equal tiles, no fake cap weights"],
     ["payoff", "PAY", "Payoff builder", "strategy P&L at expiry, real lots"],
-    ["backtest", "BTL", "Strategy lab", "walk-forward + validators that can and do say no"],
+    ["lab", "LAB", "Lab", "models with a written hypothesis on any market, scored so they can fail: DSR, timing, robustness"],
+    ["backtest", "BLD", "Rule builder", "point-and-click rules with stops and sessions; score them in the Lab"],
     ["viz", "QNT", "Quant lab", "surfaces, Monte Carlo on real returns, Heston, VaR"],
     ["mlstudio", "MLS", "ML studio", "chronological split, baseline always shown"],
   ]],
@@ -4502,7 +4488,10 @@ let gsGrid = null;
 let wsSeq = 0;
 const wsInstances = new Map(); // domId -> { type, config, el, onSymbol?, destroy? }
 
+/* A channel carries a symbol and, for the Lab widgets, the selected model. */
+const WS_CHAN_LIFT_START = true;
 const CHANNELS = { A: "NIFTY", B: "BANKNIFTY", C: "RELIANCE" };
+const CHMODEL = { A: null, B: null, C: null };
 
 function chanBroadcast(ch, symbol) {
   if (!ch || !CHANNELS.hasOwnProperty(ch)) return;
@@ -4512,6 +4501,32 @@ function chanBroadcast(ch, symbol) {
   });
   saveLayoutSoon();
 }
+
+function chanSetModel(ch, model) {
+  if (!ch || !Object.hasOwn(CHMODEL, ch)) return;
+  CHMODEL[ch] = model || null;
+  wsInstances.forEach((inst) => {
+    if (inst.config.channel === ch && inst.onModel) inst.onModel(CHMODEL[ch]);
+  });
+  saveLayoutSoon();
+}
+
+function wsModelOf(inst) {
+  return (inst.config.channel ? CHMODEL[inst.config.channel] : inst.config.model) || null;
+}
+
+function wsSetModel(inst, model) {
+  if (inst.config.channel) return chanSetModel(inst.config.channel, model);
+  inst.config.model = model || null;
+  if (inst.onModel) inst.onModel(inst.config.model);
+  saveLayoutSoon();
+}
+
+function wsLayoutBody(widgets) {
+  return { widgets, channels: { ...CHANNELS }, models: { ...CHMODEL }, ...(WS_EXTRA.lab ? { lab: WS_EXTRA.lab } : {}) };
+}
+const WS_CHAN_LIFT_END = true;
+const WS_EXTRA = { lab: null };
 
 const WS_WIDGETS = {
   watchlist: { title: "WATCHLIST", w: 3, h: 5 },
@@ -4526,6 +4541,10 @@ const WS_WIDGETS = {
   pulse:     { title: "PULSE", w: 3, h: 4 },
   heat:      { title: "HEATMAP MINI", w: 4, h: 4 },
   macro:     { title: "RBI POLICY CORRIDOR", w: 2, h: 3 },
+  labboard:  { title: "LAB · LEADERBOARD", w: 5, h: 4, hasSymbol: true },
+  labmap:    { title: "LAB · PARAMETER MAP", w: 4, h: 4, hasSymbol: true },
+  labfunnel: { title: "LAB · FUNNEL", w: 3, h: 4, hasSymbol: true },
+  labequity: { title: "LAB · EQUITY", w: 4, h: 4, hasSymbol: true },
 };
 
 const WS_DEFAULT = [
@@ -4546,6 +4565,15 @@ const WS_DEFAULT_VOL = [
   { type: "news",      x: 8, y: 6, w: 4, h: 4, config: {} },
 ];
 
+const WS_DEFAULT_LAB = [
+  { type: "chart",     x: 0, y: 0, w: 5, h: 4, config: { channel: "A", symbol: "NIFTY", period: "1y" } },
+  { type: "labequity", x: 5, y: 0, w: 4, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "chain",     x: 9, y: 0, w: 3, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labboard",  x: 0, y: 4, w: 5, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labmap",    x: 5, y: 4, w: 4, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labfunnel", x: 9, y: 4, w: 3, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+];
+
 let saveTimer = null;
 function saveLayoutSoon() {
   clearTimeout(saveTimer);
@@ -4558,7 +4586,7 @@ function saveLayoutNow() {
     const inst = wsInstances.get(n.el.id);
     if (inst) widgets.push({ type: inst.type, x: n.x, y: n.y, w: n.w, h: n.h, config: inst.config });
   });
-  postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`, { widgets, channels: CHANNELS }).catch(() => {});
+  postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`, wsLayoutBody(widgets)).catch(() => {});
 }
 
 function wsAddWidget(type, pos = {}, config = {}) {
@@ -4815,6 +4843,7 @@ const WS_RENDER = {
   tape: wTape, news: wNews, straddle: wStraddle,
   oi: wOI, migration: wMigration, positions: wPositions, pulse: wPulse, heat: wHeat,
   macro: wMacro,
+  labboard: wLabWidget("board"), labmap: wLabWidget("map"), labfunnel: wLabWidget("funnel"), labequity: wLabWidget("equity"),
 };
 
 function wOI(body, inst, symInput) {
@@ -4980,6 +5009,109 @@ function wHeat(body, inst) {
   addTimer(`wheat:${inst.el.id}`, paint, 300000);
 }
 
+/* -- Lab widgets: the Lab's board, map, funnel and equity on a channel. The
+   channel carries the symbol and the model; a row clicked on the board widget
+   retunes every Lab widget on it. -- */
+
+const labWs = { board: null, at: 0, inflight: null };
+function labWsBoard() {
+  if (labWs.board && Date.now() - labWs.at < 15000) return Promise.resolve(labWs.board);
+  if (!labWs.inflight) {
+    labWs.inflight = getJSON("/api/lab/board")
+      .then((b) => { labWs.board = b; labWs.at = Date.now(); return b; })
+      .finally(() => { labWs.inflight = null; });
+  }
+  return labWs.inflight;
+}
+
+function wLabWidget(kind) {
+  return (body, inst, symInput) => {
+    let seq = 0, chart = null, which = "test";
+    const drop = () => { if (chart) { try { chart.remove(); } catch {} chart = null; } inst.onResize = null; };
+    const say = (b, t) => `<div class="ph"><b>${b}</b><span>${t}</span></div>`;
+    const load = async () => {
+      const my = ++seq, typed = String(inst.config.symbol || state.symbol || "NIFTY").toUpperCase();
+      drop();
+      let it, b;
+      try { [it, b] = await Promise.all([labInstGet(typed), labWsBoard()]); }
+      catch (e) { if (my === seq && document.body.contains(body)) body.innerHTML = say(`${esc(typed)} · NOT READ`, esc(e.message)); return; }
+      if (my !== seq || !document.body.contains(body)) return;
+      if (symInput && document.activeElement !== symInput) symInput.value = it.label;
+      const board = b.board || {}, rows = (board.rows || []).filter((r) => r.instrument === it.id);
+      let model = wsModelOf(inst);
+      if (!model || !rows.some((r) => r.model === model)) model = (rows.find((r) => r.model === model) || rows[0] || {}).model || model;
+      const r = rows.find((x) => x.model === model) || null, n = ((board.symbols || {})[it.label] || {}).trials;
+      const synth = labSynthetic(b);
+      const tag = synth ? `<span class="down">SYNTHETIC</span>` : "";
+      const foot = (extra) => `<div class="wl-f">${extra}<a data-open="1" title="Open this symbol and model in the Lab">OPEN IN LAB ▸</a></div>`;
+      const wire = () => {
+        const a = body.querySelector("[data-open]");
+        if (a) a.onclick = () => show("lab", { symbol: it.label, model: model || undefined });
+      };
+      if (kind === "board") {
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><span class="k">TEST ${esc(String((r || rows[0] || {}).split || "2020").slice(0, 4))}→</span><span>${labBadge(it)}</span>${tag}<span class="r">RANKED BY DSR</span></div>
+          <div class="wl-b">${labWBoardHtml(rows, model, (n || {}).n)}</div>${foot(`<span>DSR at <b>${labNum((n || {}).n) ? n.n : "—"}</b> trials on ${esc(it.label)}</span>`)}</div>`;
+        body.querySelectorAll("tbody tr[data-m]").forEach((tr) => { tr.onclick = () => wsSetModel(inst, tr.dataset.m); });
+        return wire();
+      }
+      if (!model) { body.innerHTML = say(`${esc(it.label)} · NOT RUN`, "No Lab model has run on this symbol. OPEN IN LAB and RUN."); return; }
+      if (kind === "equity") {
+        if (!r) { body.innerHTML = say("NOT RUN", `${esc(labName(model))} has no run on ${esc(it.label)}.`); return; }
+        let c;
+        try { c = await getJSON(`/api/lab/curves/${encodeURIComponent(r.id)}`); } catch (e) { if (my === seq) body.innerHTML = say("CURVES DID NOT LOAD", esc(e.message)); return; }
+        if (my !== seq || !document.body.contains(body)) return;
+        const ccy = r.currency || it.currency;
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b><span>${labOne(ccy)} START${ccy ? ` (${esc(ccy)})` : ""} · LOG</span>${tag}<span class="r">TEST SR <b>${labF2(r.test_sharpe)}</b> · HOLD ${labF2(r.hold_sharpe)}</span></div>
+          <div class="wl-b"><div class="w-chart-host" style="position:absolute;inset:0"><div class="w-legend"><span class="m">MODEL</span><span class="h">BUY &amp; HOLD</span></div></div></div>
+          ${foot(`<span>CAGR <b>${labPct((r.test || {}).cagr)}</b> test · max DD ${labPct((r.test || {}).max_drawdown)} · ${esc(labCostShort(r.costs))}</span>`)}</div>`;
+        wire();
+        chart = mkChart(body.querySelector(".w-chart-host"), { rightPriceScale: { ...chartTheme.rightPriceScale, mode: 1 }, timeScale: { ...chartTheme.timeScale, timeVisible: false } });
+        const pts = (a) => (a || []).filter(([, v]) => labNum(v) && v > 0).map(([t, v]) => ({ time: t, value: v }));
+        chart.addSeries(LWC.LineSeries, { color: "#63605a", lineWidth: 1, priceLineVisible: false }).setData(pts(c.hold_equity));
+        chart.addSeries(LWC.LineSeries, { color: "#ffa62b", lineWidth: 2, priceLineVisible: false }).setData(pts(c.equity));
+        inst.onResize = () => chart && chart.timeScale().fitContent();
+        requestAnimationFrame(inst.onResize);
+        return;
+      }
+      let e;
+      try { e = (await getJSON(`/api/lab/robustness/${encodeURIComponent(model)}/${encodeURIComponent(it.id)}`)).robustness; }
+      catch (err) {
+        if (my !== seq || !document.body.contains(body)) return;
+        body.innerHTML = /no robustness run/i.test(err.message)
+          ? say("NO ROBUSTNESS RUN", `${esc(labName(model))} on ${esc(it.label)}: stage-1 gate ${r && r.passes ? "PASS" : "FAIL"}, test SR ${labF2(r && r.test_sharpe)}. ROBUST in the Lab runs the ten checks.`)
+          : say("NOT READ", esc(err.message));
+        return;
+      }
+      if (my !== seq || !document.body.contains(body)) return;
+      if (kind === "funnel") {
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b>${tag}<span class="r">SURVIVES <b>${esc(e.survived)}</b> OF ${(e.funnel || []).length}</span></div>
+          <div class="wl-b">${labWFunnelHtml(e)}</div>${foot(`<span>gate ${r && r.passes ? "<b>PASS</b>" : "FAIL"}</span>`)}</div>`;
+        return wire();
+      }
+      const g = e.grid;
+      if (!g) { body.innerHTML = say("NO MAP", esc(e.map_note || "the model declares fewer than two settings")); return; }
+      const f = labRbStep(e, "isolated peak"), ok = f && f.status === "pass";
+      const draw = () => {
+        const el = body.querySelector(".wl-b.hm");
+        if (!el || el.clientHeight < 60 || el.clientWidth < 80) return;
+        el.innerHTML = labHeatSvg(el.clientWidth, el.clientHeight, which === "build" ? g.build_sharpe : g.test_sharpe, which, g, labMapLim(g));
+      };
+      body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b><span>${esc(g.cells)} cells</span>${tag}<span class="r"><span class="${ok ? "up" : "down"}" style="font-weight:700;letter-spacing:.1em">${ok ? "✓ PLATEAU" : f && f.status === "fail" ? "✗ PEAK" : "– N/A"}</span>
+          <span class="seg"><button data-w="build" class="${which === "build" ? "on" : ""}">BUILD</button><button data-w="test" class="${which === "test" ? "on" : ""}">TEST</button></span></span></div>
+        <div class="wl-b hm"></div>${foot(`<span>as written ${labF2(which === "build" ? g.default.build_sharpe : g.default.test_sharpe)} · build peak ${labF2(which === "build" ? g.peak.build_sharpe : g.peak.test_sharpe)}</span>`)}</div>`;
+      body.querySelectorAll(".seg button").forEach((x) => { x.onclick = () => { which = x.dataset.w; load(); }; });
+      wire();
+      inst.onResize = draw;
+      requestAnimationFrame(draw);
+    };
+    inst.onSymbol = (s) => { inst.config.symbol = s; load(); };
+    inst.onModel = () => load();
+    inst.destroy = drop;
+    new ResizeObserver(() => inst.onResize && inst.onResize()).observe(body);
+    load();
+  };
+}
+
 async function renderWorkspace(view) {
   wsInstances.clear();
   gsGrid = null;
@@ -4997,8 +5129,9 @@ async function renderWorkspace(view) {
       </select>
       <button class="btn" id="ws-add">ADD WIDGET</button>
       <button class="btn ghost" id="ws-preset" title="load the volatility-desk preset">VOL PRESET</button>
+      <button class="btn ghost" id="ws-lab" title="load the Lab preset: chart, chain and four Lab widgets on channel A">LAB PRESET</button>
       <button class="btn ghost" id="ws-reset">RESET</button>
-      <span class="ws-hint">SHIFT+W ADDS · DRAG HEADER · CH A/B/C LINK SYMBOLS · AUTOSAVES TO "${esc(state.wsName)}"</span>
+      <span class="ws-hint">SHIFT+W ADDS · DRAG HEADER · CH A/B/C LINK SYMBOLS AND LAB MODELS · AUTOSAVES TO "${esc(state.wsName)}"</span>
     </div>
     <div class="grid-stack"></div>`;
   $("#ws-name").onchange = () => { state.wsName = $("#ws-name").value; show("workspace"); };
@@ -5017,9 +5150,11 @@ async function renderWorkspace(view) {
   let layout = null;
   try {
     const saved = await getJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`);
+    WS_EXTRA.lab = saved.lab || null;
     if (saved.widgets && saved.widgets.length) {
       layout = saved.widgets;
       Object.assign(CHANNELS, saved.channels || {});
+      Object.assign(CHMODEL, saved.models || {});
     }
   } catch {}
   (layout || WS_DEFAULT).forEach((wdg) =>
@@ -5028,12 +5163,19 @@ async function renderWorkspace(view) {
   $("#ws-add").onclick = () => { wsAddWidget($("#ws-add-type").value); saveLayoutSoon(); };
   $("#ws-reset").onclick = async () => {
     await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
-      { widgets: WS_DEFAULT.map((w) => ({ ...w })) });
+      wsLayoutBody(WS_DEFAULT.map((w) => ({ ...w }))));
     show("workspace");
   };
   $("#ws-preset").onclick = async () => {
     await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
-      { widgets: WS_DEFAULT_VOL.map((w) => ({ ...w })) });
+      wsLayoutBody(WS_DEFAULT_VOL.map((w) => ({ ...w }))));
+    show("workspace");
+  };
+  $("#ws-lab").onclick = async () => {
+    const sym = state.symbol || "NIFTY";
+    CHANNELS.A = sym;
+    await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
+      wsLayoutBody(WS_DEFAULT_LAB.map((w) => ({ ...w, config: { ...w.config, symbol: sym } }))));
     show("workspace");
   };
 }
@@ -5178,7 +5320,7 @@ const VIZ_TABS = [
   { id: "frontier",   label: "FRONTIER" },
   { id: "kalman",     label: "KALMAN" },
   { id: "attention",  label: "ATTENTION" },
-  { id: "swarm",      label: "SWARM OPT" },
+  { id: "swarm",      label: "SWARM → LAB" },
 ];
 const vizState = { tab: "surface", greek: "gamma", side: "call", horizon: 60,
                    strategy: "sma_cross", period: "5y", handle: null,
@@ -5617,80 +5759,15 @@ async function vizAttentionTab(host) {
 }
 
 async function vizSwarmTab(host) {
-  const strategies = await getJSON("/api/strategies");
-  const eligible = Object.entries(strategies).filter(([, s]) => {
-    const numeric = Object.values(s.param_grid || {}).filter((v) =>
-      Array.isArray(v) && v.length && v.every((x) => typeof x === "number"));
-    return numeric.length >= 2;
-  }).map(([name]) => name);
-  if (!eligible.includes(vizState.strategy)) vizState.strategy = eligible[0];
-
-  $("#viz-controls").innerHTML = `
-    <select id="swarm-strat" class="viz-select">
-      ${eligible.map((n) => `<option${n === vizState.strategy ? " selected" : ""}>${n}</option>`).join("")}
-    </select>
-    <select id="swarm-period" class="viz-select">
-      ${["2y", "5y", "10y"].map((p) => `<option${p === vizState.period ? " selected" : ""}>${p}</option>`).join("")}
-    </select>
-    <button class="viz-mini run" id="swarm-run">RUN SWARM</button>
-    <button class="viz-mini" id="swarm-replay" disabled>REPLAY</button>
-    <span class="viz-iter" id="swarm-iter"></span>`;
-  $("#swarm-strat").onchange = (e) => { vizState.strategy = e.target.value; };
-  $("#swarm-period").onchange = (e) => { vizState.period = e.target.value; };
-  $("#swarm-run").onclick = runSwarm;
-  host.innerHTML = `<div class="empty">Pick a strategy and RUN SWARM — 24 particles × 30 iterations,
-    every fitness evaluation a full backtest on real ${state.symbol} history.
-    The surface is the actual Sharpe landscape; watch the flock find its peak.</div>`;
-  vizSide(`<div class="feed-note">Particle-swarm optimization (PSO): particles share their best
-    discoveries and orbit toward them — swarm intelligence over the parameter plane.
-    In-sample by construction: validate winners with walk-forward (BTL view) before believing them.</div>`);
-}
-
-async function runSwarm() {
-  const host = vizHost();
-  const btn = $("#swarm-run");
-  btn.disabled = true; btn.textContent = "FLYING…";
-  host.innerHTML = loading(`backtesting the parameter plane of ${vizState.strategy} on ${state.symbol}`);
-  try {
-    const d = await postJSON("/api/swarm", {
-      symbol: state.symbol, strategy: vizState.strategy, period: vizState.period,
-      start: vizState.start || null, end: vizState.end || null,
-    });
-    vizDispose();
-    const iterEl = $("#swarm-iter");
-    vizState.handle = Viz3D.mountSwarm(host, d, {
-      onIter: (i, playing) => {
-        if (iterEl) iterEl.textContent =
-          `ITER ${i + 1}/${d.iterations.length} · GBEST SHARPE ${d.iterations[i].gf.toFixed(2)}${playing ? "" : " · DONE"}`;
-      },
-    });
-    const rp = $("#swarm-replay");
-    rp.disabled = false;
-    rp.onclick = () => vizState.handle && vizState.handle.replay();
-    vizMeta(stamp(`${d.n_evals} UNIQUE BACKTESTS · ${d.bars} BARS EACH · ${(d.elapsed_ms / 1000).toFixed(1)}s TOTAL`));
-    const [px, py] = d.param_names;
-    const m = d.best_metrics;
-    vizSide(`${synthBanner(d)}
-      <table class="viz-kv">
-        <tr><td>BEST ${px.toUpperCase()}</td><td>${d.best_params[px]}</td></tr>
-        <tr><td>BEST ${py.toUpperCase()}</td><td>${d.best_params[py]}</td></tr>
-        <tr><td>SHARPE</td><td class="${d.best_fitness >= 0 ? "up" : "down"}">${d.best_fitness.toFixed(2)} ${iM(d.prov.fitness, "SWARM FITNESS")}</td></tr>
-        <tr><td>TOTAL RETURN</td><td class="${(m.total_return || 0) >= 0 ? "up" : "down"}">${fmt.pct(m.total_return)}</td></tr>
-        <tr><td>MAX DRAWDOWN</td><td class="down">${fmt.pct(m.max_drawdown)}</td></tr>
-        <tr><td>WIN RATE</td><td>${m.win_rate === undefined ? "—" : (m.win_rate * 100).toFixed(1) + "%"}</td></tr>
-        <tr><td>TRADES</td><td>${fmt.i(m.num_trades)}</td></tr>
-        <tr><td>EVALUATIONS</td><td>${d.n_evals} real backtests</td></tr>
-      </table>
-      ${insightBlock([
-        { what: d.verdict.split(" — ")[0], why: d.verdict.split(" — ")[1] || "" },
-        { what: "In-sample optimum", why: `run wf ${state.symbol} ${d.strategy} in the Lab to test it out-of-sample before trusting it` },
-      ])}`);
-  } catch (e) {
-    host.innerHTML = `<div class="empty">${e.message}</div>`;
-    toast(`Swarm: ${e.message}`, "err");
-  } finally {
-    btn.disabled = false; btn.textContent = "RUN SWARM";
-  }
+  const sym = state.symbol;
+  $("#viz-controls").innerHTML = `<button class="viz-mini run" id="swarm-lab">OPEN THE LAB ON ${esc(sym)} ▸</button>`;
+  $("#swarm-lab").onclick = () => show("lab", { symbol: sym });
+  host.innerHTML = `<div class="empty" style="text-align:left;line-height:1.6;max-width:720px">The swarm optimiser moved to the Lab.
+    A model there declares its settings with ranges, and ROBUST searches them on the build period as a counted parameter map
+    (every cell a trial, with its 3D surface), then reads the plateau, PBO, walk-forward, jitter and a cross-check, so the
+    winner is never quoted as if it were the only thing tried. The six presets are Lab models: LAB ${esc(sym)} sma_cross opens one.</div>`;
+  vizSide(`<div class="feed-note">A swarm finds an in-sample peak. The Lab's settings map shows the whole plane and whether the
+    peak is a plateau or a spike, and every point it searched raises the bar the result has to clear.</div>`);
 }
 
 /* ---------- MORNING BRIEF (BRF) ----------
@@ -6076,6 +6153,7 @@ async function trainML() {
         <tr><td>TRAIN ACCURACY</td><td class="faint">${(d.acc_train * 100).toFixed(1)}% ${d.acc_train - d.acc_test > 0.1 ? "· overfit gap!" : ""}</td></tr>
         <tr><td>FWD RET | MODEL SAYS UP</td><td class="${d.up_ret_test >= 0 ? "up" : "down"}">${fmt.pct(d.up_ret_test)}</td></tr>
         <tr><td>FWD RET | MODEL SAYS DOWN</td><td class="${d.down_ret_test >= 0 ? "up" : "down"}">${fmt.pct(d.down_ret_test)}</td></tr>
+        <tr><td>COUNTED IN THE LEDGER</td><td title="${esc((d.trials || {}).source || "")}">${fmt.i((d.trials || {}).n)} looks at ${esc(d.symbol)} · test SR ${d.test_sharpe === null || d.test_sharpe === undefined ? "—" : d.test_sharpe.toFixed(2)} · the Lab's DSR deflates by it</td></tr>
       </table>
       <div class="panel-title" style="margin:12px 0 6px">FEATURE IMPORTANCE</div>
       ${Object.entries(d.importances).map(([n, v]) => `
@@ -6259,7 +6337,6 @@ function macSeries(d) {
 
 const LAB_LIFT_START = true;
 
-const LAB_SYMS = ["NIFTY", "BANKNIFTY"];
 const LAB_TIMING_TIP = "Tests the model's timing against random placement of the same positions. "
   + "It cannot see how many models were tried; the DSR and best-of-N do.";
 const LAB_DSR_TIP = "Deflated Sharpe at today's trial count: how sure we can be the test Sharpe "
@@ -6278,7 +6355,6 @@ const labNum = (v) => v !== null && v !== undefined && !isNaN(v);
 const labF2 = (v) => (labNum(v) ? Number(v).toFixed(2) : "—");
 const labP = (v) => (labNum(v) ? Number(v).toFixed(3) : "—");
 const labPct = (v) => (labNum(v) ? fmt.pct(v, 1) : "—");
-const labIdx = (s) => (s === "BANKNIFTY" ? "BANK" : esc(s));
 
 function labStale(m, r) {
   return !!(m && r && m.code_sha256 && r.code_sha256 && m.code_sha256 !== r.code_sha256);
@@ -6296,17 +6372,18 @@ function labSynthetic(resp) {
   return !!(resp && resp.synthetic) || rows.some((r) => r.data && r.data.synthetic);
 }
 
-function labModelsHtml(models, board, sel, drafts = {}) {
+function labModelsHtml(models, board, sel, drafts = {}, syms = null) {
   if (!models.length) return `<div class="empty">No models yet.</div>`;
+  const cols = (syms || [sel.sym]).filter(Boolean);
   return models.map((m) => {
-    const rs = LAB_SYMS.map((s) => labRow(board, m.name, s));
+    const rs = cols.map((s) => labRow(board, m.name, s));
     const ran = rs.some(Boolean), stale = rs.some((r) => labStale(m, r));
     const pass = rs.some((r) => r && r.passes && !labStale(m, r));
     const edited = m.draft || Object.hasOwn(drafts, m.name);
     return `<div class="mrow ${m.name === sel.model ? "on" : ""}" data-m="${esc(m.name)}">
       <span class="st ${stale ? "stale" : pass ? "pass" : ran ? "fail" : ""}"${stale ? ` title="${LAB_STALE}"` : ""}></span>
       <span class="nm" title="models/${esc(m.name)}.shn">${esc(labName(m.name))}${edited ? " *" : ""}</span>
-      ${rs.map((r, i) => `<span class="sr${m.name === sel.model && LAB_SYMS[i] === sel.sym ? " cur" : ""}" title="${LAB_SYMS[i]} test Sharpe">${labF2(r && r.test_sharpe)}</span>`).join("")}</div>`;
+      ${rs.map((r, i) => `<span class="sr${m.name === sel.model && cols[i] === sel.sym ? " cur" : ""}" title="${esc(cols[i])} test Sharpe">${labF2(r && r.test_sharpe)}</span>`).join("")}</div>`;
   }).join("");
 }
 
@@ -6320,8 +6397,9 @@ function labGauge(label, g) {
     <div class="gz-t"><s class="green" style="width:${w(lo).toFixed(1)}%"></s><s class="amber" style="width:${(w(hi) - w(lo)).toFixed(1)}%"></s><s class="red"></s><i style="left:${w(g.value).toFixed(1)}%"></i></div></div>`;
 }
 
-function labLedgerHtml(board, sel, models = [], rob = null) {
-  const rows = (board && board.rows) || [], syms = (board && board.symbols) || {};
+function labLedgerHtml(board, sel, models = [], rob = null, cols = null) {
+  const pick = (cols || [sel.sym]).filter(Boolean);
+  const rows = ((board && board.rows) || []).filter((r) => pick.includes(r.symbol)), syms = (board && board.symbols) || {};
   const g = (board && board.gauges) || {}, gm = (g.models || {})[sel.model] || {};
   const pass = labLive(rows, models).length;
   const dsrs = rows.map((r) => r.dsr).filter(labNum);
@@ -6331,10 +6409,10 @@ function labLedgerHtml(board, sel, models = [], rob = null) {
       Every run on this data counts, kept or not. More tries raise the bar.
       <div class="bar"><s style="width:${best === null ? 0 : (Math.min(Math.max(best, 0), 1) * 100).toFixed(1)}%"></s><i style="left:95%"></i></div>
       best DSR <b>${labF2(best)}</b> of <b>0.95</b> needed<br>plus <span title="${LAB_TIMING_TIP}">timing p</span> under <b>0.05</b>`
-    : `<div class="big">0 / 0</div>No runs yet. RUN ALL scores every model on both indices, and every run is counted.`;
-  const per = LAB_SYMS.filter((s) => syms[s]).map((s) => {
+    : `<div class="big">0 / 0</div>No runs on ${pick.map(esc).join(" or ")} yet. RUN scores the model on the symbol and its cross-check, RUN ALL every model on the pinned list; every run is counted.`;
+  const per = pick.filter((s) => syms[s]).map((s) => {
     const x = syms[s], t = x.trials || {}, b = x.best_of_n;
-    return `<div class="lg-s"><div class="lg-h"><span>${labIdx(s)}</span>
+    return `<div class="lg-s"><div class="lg-h"><span>${esc(s)}</span>
         <span title="${esc(t.source)}"><b>${labNum(t.n) ? t.n : "—"}</b> trials (N_eff ≈ ${labF2(x.n_eff)})${
           t.set_by === "runs" ? ` · RUNS FILE` : t.set_by === "ledger" ? " · LEDGER" : ""}</span></div>
       <div class="lg-r" title="${LAB_SPREAD_TIP}"><span>SR SPREAD</span><span><b>${labF2(x.measured_spread)}</b> meas · ${labF2(x.spread_used)} used</span></div>
@@ -6345,24 +6423,6 @@ function labLedgerHtml(board, sel, models = [], rob = null) {
   const gz = g.backtests ? `<div class="lg-g"><div class="lg-h"><span>OVERFIT GAUGES</span><span>${esc(labName(sel.model)).toUpperCase()}</span></div>
     ${labGauge("BACKTESTS", g.backtests)}${labGauge("PARAMS", gm.params)}${labGauge("HOURS", gm.hours)}</div>` : "";
   return head + (rows.length ? labRbLedgerHtml(rob, board) : "") + per + gz;
-}
-
-function labBoardHtml(board, sel, models = []) {
-  const rows = (board && board.rows) || [];
-  if (!rows.length) return `<tr><td class="txt faint" colspan="8">No runs yet. RUN ALL fills the board.</td></tr>`;
-  return rows.map((r) => {
-    const t = r.test_sharpe, h = r.hold_sharpe, at = r.trials_at_run || {}, now = r.trials || {};
-    const stale = labStaleIn(models, r);
-    const gate = stale ? `<td class="g stale" title="${LAB_STALE}">STALE</td>`
-      : `<td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td>`;
-    return `<tr class="${r.model === sel.model && r.symbol === sel.sym ? "on" : ""}${stale ? " stale" : ""}" data-m="${esc(r.model)}" data-s="${esc(r.symbol)}"${stale ? ` title="${LAB_STALE}"` : ""}>
-      <td class="txt">${esc(labName(r.model))}</td><td class="txt">${labIdx(r.symbol)}</td>
-      <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at today's N=${esc(now.n)}; at the run it was ${labF2(r.dsr_at_run)} with N=${esc(at.n ?? "—")}">${labF2(r.dsr)}</td>
-      <td class="${t < 0 ? "neg" : labNum(t) && labNum(h) && t > h ? "beat" : ""}">${labF2(t)}</td>
-      <td>${labF2(r.build_sharpe)}</td><td>${labF2(h)}</td>
-      <td class="${r.timing_significant ? "beat" : ""}" title="${LAB_TIMING_TIP}">${labP(r.p_timing)}</td>
-      ${gate}</tr>`;
-  }).join("");
 }
 
 function labKvHtml(r, stale = false) {
@@ -6441,24 +6501,299 @@ function labWhyHtml(r, sym, synthetic, stale = false) {
                             : `<b>Passed.</b> It can start paper trading tomorrow.`);
   }
   const n = (r.trials || {}).n;
-  return pre + `<b>Not tradable yet.</b> Test Sharpe ${labF2(r.test_sharpe)} vs ${labF2(r.hold_sharpe)} for holding the index; `
+  return pre + `<b>Not tradable yet.</b> Test Sharpe ${labF2(r.test_sharpe)} vs ${labF2(r.hold_sharpe)} for holding ${esc(sym)}; `
     + (!labNum(r.p_timing) || r.p_timing >= 0.05
       ? `the timing test can't tell its timing from random (p ${labP(r.p_timing)}).`
       : `deflated for ${esc(n)} trials it falls short (DSR ${labF2(r.dsr)}).`)
     + ` Worst fall ${labPct((r.test || {}).max_drawdown)}, holding ${labPct((r.hold || {}).max_drawdown)}.`;
 }
 
-function labDataChip(board) {
-  const rows = (board && board.rows) || [];
-  const r = rows.find((x) => x.symbol === "NIFTY" && x.data && x.data.first) || rows.find((x) => x.data && x.data.first);
-  if (!r) return "NIFTY · BANKNIFTY";
-  return `NIFTY · BANKNIFTY · ${esc(r.data.first.slice(0, 4))}→${esc(r.data.last)} · ${fmt.i(r.data.days)} DAYS`;
+function labDataChip(sym, inst, audit, row) {
+  const d = (row && row.data) || {}, first = (audit && audit.first) || d.first, last = (audit && audit.last) || d.last;
+  const n = (audit && audit.n_rows) || d.days;
+  const head = `${esc(sym || "—")}${inst ? ` · ${labBadge(inst)}` : ""}`;
+  return first ? `${head} · ${esc(String(first).slice(0, 4))}→${esc(last)} · ${fmt.i(n)} DAYS` : head;
 }
 
 function labStatusText(board, synthetic, models = []) {
   const rows = (board && board.rows) || [];
   const n = (((board || {}).gauges || {}).backtests || {}).value;
   return `${synthetic ? "LAB · SYNTHETIC PRICES" : "LAB · LOCAL DAILY STORE"} · ${labNum(n) ? fmt.i(n) : 0} RUNS COUNTED · ${labLive(rows, models).length} PASS`;
+}
+
+/* ---- stage 3: instruments, markets, tradable, regimes, audit, command verbs ---- */
+const LAB_GLYPH = { INR: "₹", USD: "$", EUR: "€", GBP: "£", JPY: "¥" };
+const labOne = (c) => (LAB_GLYPH[c] ? `${LAB_GLYPH[c]}1` : c ? `1 ${esc(c)}` : "1");
+const labCcyTag = (c) => (LAB_GLYPH[c] || (c ? esc(c) : ""));
+const LAB_KIND = { equity: "STOCK", etf: "ETF", index: "INDEX", future: "FUTURE", crypto: "CRYPTO", fx: "FX" };
+
+function labBadge(inst) {
+  if (!inst) return "—";
+  const ccy = esc(inst.currency || "—"), mk = esc(inst.market || "—");
+  if (inst.periods_per_year && inst.periods_per_year !== 252) return `${mk} · ${inst.periods_per_year}d · ${ccy}`;
+  return `${mk} · ${esc(LAB_KIND[inst.kind] || String(inst.kind || "—").toUpperCase())} · ${ccy}`;
+}
+
+function labResolved(inst, typed) {
+  const note = String((inst && inst.resolved) || "");
+  if (!note) return { text: "", kind: "" };
+  const fall = note.match(/^[^:]+: (.+?) (?:does|do) not list it/);
+  if (fall) return { text: `${esc(typed || inst.code)} → ${esc(inst.id)} (not listed on ${esc(fall[1].replace(/, /g, ", "))})`, kind: "warn", note };
+  if (/no market lists|could not check/i.test(note)) return { text: esc(note), kind: "bad", note };
+  return { text: "", kind: "", note };
+}
+
+function labPinsHtml(pins, cur, labels = {}) {
+  return (pins || []).map((id) => {
+    const t = labels[id] || id;
+    return `<span class="chip${id === cur ? " on" : ""}" data-s="${esc(id)}" title="${esc(id)}">${esc(t)}<span class="x" data-x="${esc(id)}" title="Unpin">×</span></span>`;
+  }).join("") + `<span class="chip add" id="lab-pin-add" title="Pin a symbol (RUN ALL runs the pinned list)">+</span>`;
+}
+
+function labCostShort(c) {
+  if (!c) return "COSTS NOT NAMED";
+  if (c.preset === "flat") return "FLAT 5 + 5 BPS A SIDE";
+  return String(c.name || c.preset || "").split(": ")[0].toUpperCase();
+}
+
+function labAuditChip(a) {
+  if (!a) return `<b>DATA</b> —`;
+  if (a.error) return `<b>DATA</b><span class="no">✗</span> not read`;
+  const is = a.issues || {}, gaps = is["missing sessions"] || 0, sp = is.spikes || 0;
+  const bad = (is["broken bars"] || 0) + (is["rows off the calendar"] || 0) + (is["duplicate dates"] || 0);
+  return `<b>DATA</b><span class="${bad ? "no" : "ok"}">${bad ? "!" : "✓"}</span> ${labNum(a.n_rows) ? fmt.i(a.n_rows) : "—"} days · ${gaps} gap${gaps === 1 ? "" : "s"} · <span class="${sp ? "warn" : ""}">${sp} spike${sp === 1 ? "" : "s"}</span>${a.synthetic ? ` · <span class="no">SYNTHETIC</span>` : ""}`;
+}
+
+function labAuditHtml(a, inst, sym) {
+  const r = (k, v, sub = "") => `<tr><td class="txt">${k}</td><td class="v">${v}${sub ? `<small>${sub}</small>` : ""}</td></tr>`;
+  const head = `<div class="panel-head"><span class="panel-title">DATA AUDIT · ${esc(sym)}</span><span class="panel-meta">${labBadge(inst)}</span></div>`;
+  if (!a || a.error) {
+    return `${head}<table class="tbl"><tbody>${r("STATUS", `<span class="down">${a ? "not read" : "reading…"}</span>`, a ? esc(a.error) : "")}</tbody></table>`;
+  }
+  const src = a.source || {}, g = a.gaps || {}, oc = a.off_calendar_rows || {}, sp = a.spikes || {};
+  const bo = a.broken_ohlc || {}, sl = a.stale || {}, sm = a.seams || {}, cal = a.calendar || {};
+  const n = (v) => (labNum(v) ? fmt.i(v) : "—");
+  const srcs = Object.entries(src.sources || {}).map(([k, v]) => `${esc(k)} ${n(v)}`).join(" · ") || "—";
+  const gl = (g.list || []).slice(0, 4).map((x) => `${esc(x.from)}${x.to && x.to !== x.from ? `→${esc(x.to)}` : ""} (${n(x.sessions)})`).join(" · ");
+  const before = g.weekdays_before_calendar ? `<br>${n(g.weekdays_before_calendar.count)} weekdays before ${esc(g.from || "the calendar")} not judged` : "";
+  const ocl = (oc.list || []).slice(0, 5).map((x) => esc(x.date || x.from || x)).join(" · ");
+  const spl = (sp.list || []).slice(0, 5).map((x) => `${esc(x.date)} ×${labNum(x.times) ? Number(x.times).toFixed(2) : "—"}${x.reverts_next_day ? " · reverts next day" : ""}`).join("<br>");
+  const body = r("SERIES", `<b>${n(a.n_rows)}</b> rows · ${esc(a.first)} → ${esc(a.last)}`, esc(a.data || ""))
+    + r("SOURCE", srcs, `fetched ${esc(String(src.fetched_last || "—").slice(0, 16).replace("T", " "))} · ${n(src.captures)} capture${src.captures === 1 ? "" : "s"}`)
+    + r("CALENDAR", g.judged ? `judged ${esc(g.from)} → ${esc(g.to)}` : "not judged", g.judged ? esc((cal.method || "").split(". ")[0]) : esc(g.note || "no trading calendar for this market in the registry"))
+    + r("GAPS", `<b>${n(g.missing ?? 0)}</b> missing session${g.missing === 1 ? "" : "s"}${labNum(g.runs) ? ` in ${n(g.runs)} run${g.runs === 1 ? "" : "s"}` : ""}`, `${gl}${before}`)
+    + r("OFF CALENDAR", `<b>${n(oc.count ?? 0)}</b> row${oc.count === 1 ? "" : "s"} on closed days`, `${ocl}${(oc.special_sessions || []).length ? `${ocl ? "<br>" : ""}${oc.special_sessions.length} Muhurat or special sessions kept apart` : ""}`)
+    + r("SPIKES", `<b>${n(sp.count ?? 0)}</b>`, `${esc(sp.rule || "")}${spl ? `<br>${spl}` : ""}`)
+    + r("BROKEN OHLC", `<b class="${bo.count ? "down" : "up"}">${n(bo.count ?? 0)}</b>`, "a missing price, a price at or below zero, high below low, open or close outside high-low")
+    + r("STALE", `<b>${n(sl.runs ?? 0)}</b> run${sl.runs === 1 ? "" : "s"}`, esc(sl.rule || ""))
+    + r("SEAMS", `<b>${n(sm.count ?? 0)}</b>`, esc(sm.note || ""))
+    + r("DUPLICATES", `<b>${n((a.duplicate_dates || []).length)}</b>`, "dates stored twice")
+    + r("VERDICT", esc(a.verdict || "—"));
+  const ft = a.synthetic ? `<b class="down">SYNTHETIC PRICES</b> ${esc(a.data_note || "")}`
+    : `<b>NEVER EDITED</b> The audit reads the store as kept, every capture included; it reports and does not drop rows.`;
+  return `${head}<table class="tbl"><tbody>${body}</tbody></table><div class="ft">${ft}</div>`;
+}
+
+function labBoardRow(r, sel, models) {
+  const t = r.test_sharpe, h = r.hold_sharpe, at = r.trials_at_run || {}, now = r.trials || {};
+  const stale = labStaleIn(models, r);
+  const gate = stale ? `<td class="g stale" title="${LAB_STALE}">STALE</td>`
+    : `<td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td>`;
+  return `<tr class="${r.model === sel.model && r.symbol === sel.sym ? "on" : ""}${stale ? " stale" : ""}" data-m="${esc(r.model)}" data-s="${esc(r.symbol)}"${stale ? ` title="${LAB_STALE}"` : ""}>
+      <td class="txt">${esc(labName(r.model))}</td><td class="txt sym" title="${esc(r.instrument || r.symbol)}${r.currency ? ` · ${esc(r.currency)}` : ""}${r.costs ? ` · ${esc(r.costs.name)}` : ""}">${esc(r.symbol)}</td>
+      <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at today's N=${esc(now.n)} on ${esc(r.symbol)}; at the run it was ${labF2(r.dsr_at_run)} with N=${esc(at.n ?? "—")}">${labF2(r.dsr)}</td>
+      <td class="${t < 0 ? "neg" : labNum(t) && labNum(h) && t > h ? "beat" : ""}">${labF2(t)}</td>
+      <td>${labF2(r.build_sharpe)}</td><td>${labF2(h)}</td>
+      <td class="${r.timing_significant ? "beat" : ""}" title="${LAB_TIMING_TIP}">${labP(r.p_timing)}</td>
+      ${gate}</tr>`;
+}
+
+function labBoardRows(board, sel, f = {}) {
+  const all = (board && board.rows) || [], filter = f.filter || "this", pins = f.pins || [];
+  const me = (r) => (f.id ? r.instrument === f.id : r.symbol === sel.sym);
+  return filter === "this" ? all.filter(me)
+    : filter === "pinned" ? all.filter((r) => pins.includes(r.instrument) || pins.includes(r.symbol)) : all;
+}
+
+function labBoardHtml(board, sel, models = [], f = {}) {
+  const all = (board && board.rows) || [], filter = f.filter || "this", pins = f.pins || [];
+  if (!all.length) return `<tr><td class="txt faint" colspan="8">No runs yet. RUN ALL fills the board.</td></tr>`;
+  const rows = labBoardRows(board, sel, f);
+  if (!rows.length) {
+    return `<tr><td class="txt faint" colspan="8">${filter === "pinned" ? "No runs on the pinned symbols yet. RUN ALL runs every model on them."
+      : `No runs on ${esc(sel.sym || "this symbol")} yet. RUN scores the selected model here and on its cross-check.`}</td></tr>`;
+  }
+  const syms = [...new Set(rows.map((r) => r.symbol))];
+  if (syms.length === 1) return rows.map((r) => labBoardRow(r, sel, models)).join("");
+  const pinAt = (s) => { const r = rows.find((x) => x.symbol === s); const i = pins.indexOf(r && r.instrument); return i < 0 ? pins.indexOf(s) : i; };
+  const order = syms.sort((a, b) => (b === sel.sym) - (a === sel.sym)
+    || ((pinAt(a) < 0) - (pinAt(b) < 0)) || (pinAt(a) - pinAt(b)) || a.localeCompare(b));
+  const info = (board && board.symbols) || {};
+  return order.map((s) => {
+    const mine = rows.filter((r) => r.symbol === s), x = info[s] || {}, n = (x.trials || {}).n, c = (mine[0] || {}).currency;
+    return `<tr class="grp" data-g="${esc(s)}"><td class="txt" colspan="8"><b>${esc(s)}</b>${c ? ` · ${esc(c)}` : ""} · ${mine.length} model${mine.length === 1 ? "" : "s"} · N=${labNum(n) ? n : "—"}<span> · ranked by its own DSR</span></td></tr>`
+      + mine.map((r) => labBoardRow(r, sel, models)).join("");
+  }).join("");
+}
+
+function labKvCaption(r, inst, view, preset) {
+  const sym = esc((inst && inst.label) || (r && r.symbol) || "");
+  const idx = !!inst && inst.kind === "index", series = idx ? "INDEX" : "SERIES";
+  const ppy = (r && r.periods_per_year) || (inst && inst.periods_per_year) || 252;
+  const charged = r && r.costs && r.costs.preset && preset && r.costs.preset !== preset
+    ? ` · <span class="warn">SHOWN RUN CHARGED ${esc(r.costs.preset.toUpperCase())}</span>` : "";
+  if (view === "tradable") {
+    const t = (r && r.tradable) || {};
+    if (!r) return `<b>NOT RUN</b>`;
+    if (t.same_as_series) return `<b>${sym} IS WHAT ONE TRADES</b> · THE ${series} RESULT IS THE TRADABLE RESULT`;
+    if (!t.available) return `<b>NO TRADABLE SERIES</b> · THE GATE STAYS ON THE ${series} RESULT`;
+    return `<b>${esc(t.label)}</b> · ${esc(labCostShort({ name: t.costs }))} · THE GATE STAYS ON THE ${series} RESULT UNTIL YOU DECIDE OTHERWISE`;
+  }
+  return `<b>${sym} ${idx ? "INDEX" : "AS STORED"}</b> · THE GATE IS JUDGED ON THIS · SR ×√${ppy} · ${r ? esc(labCostShort(r.costs)) : "—"}${charged}`;
+}
+
+function labBasisNote(t, inst) {
+  const sym = esc((inst && inst.label) || "the index");
+  if (/^(NFO|BFO):/.test(t.instrument || "")) {
+    return `Return basis differs: a future earns no interest on the cash not tied up in margin, so it trails ${sym} by about the carry (interest less dividends), and each of its ${labNum(t.rolls) ? t.rolls : ""} rolls pays a sale and a purchase.`;
+  }
+  if (inst && inst.market === "US" && inst.kind === "index") {
+    return `Return basis differs: ${esc(t.label)}'s closes include dividends and ${sym} is price-only, so the ETF runs ahead of the index.`;
+  }
+  return `Return basis may differ from ${sym}: compare the hold columns before reading the model's.`;
+}
+
+function labTradableHtml(r, inst) {
+  if (!r) return "";
+  const t = r.tradable, sym = esc(r.symbol || (inst && inst.label) || "");
+  const series = inst && inst.kind === "index" ? "index" : "series";
+  const box = (tag, what, lines) => `<div class="notyet"><span class="tag">${tag}</span><span class="what">${what}</span>${lines.map((l) => `<span>${l}</span>`).join("")}</div>`;
+  if (!t) return box("NOT IN THIS RUN", `${sym}: this run predates the tradable block`, ["RUN again to score the model on what one would trade beside it."]);
+  if (t.same_as_series) return box("SAME SERIES", `${sym} is itself what one trades`, [`The ${series} strip is the tradable result: no basis, no roll.`]);
+  if (!t.available) return box("NOT AVAILABLE", esc(t.note || "no tradable series"), [`The gate stays on the ${series} result.`]);
+  const k = (l, v, c = "", sub = "", tip = "") => `<div${tip ? ` title="${esc(tip)}"` : ""}><label>${l}</label><b class="${c}">${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  const ts = t.test || {}, th = t.hold || {}, it = t.index_test || {}, ih = t.index_hold || {};
+  const synth = r.data && r.data.synthetic;
+  return `<p class="trn">${synth ? `<b class="down">Synthetic index prices.</b> ` : ""}${labBasisNote(t, inst)} The gate stays on the ${series} result.</p>`
+    + k("TEST CAGR", labPct(ts.cagr), ts.cagr < 0 ? "down" : "", `${series} ${labPct(it.cagr)}`)
+    + k("TEST SR", labF2(ts.sharpe), "", `${series} ${labF2(it.sharpe)}`)
+    + k("MAX DD", labPct(ts.max_drawdown), "down", `${series} ${labPct(it.max_drawdown)}`)
+    + k("HOLD CAGR", labPct(th.cagr), "", `${series} hold ${labPct(ih.cagr)}`)
+    + k("HOLD SR", labF2(th.sharpe), "", `${series} hold ${labF2(ih.sharpe)}`)
+    + k("IN MARKET", labNum(ts.exposure) ? Math.round(ts.exposure * 100) + "%" : "—", "", `${series} ${labNum(it.exposure) ? Math.round(it.exposure * 100) + "%" : "—"}`)
+    + k("TRADES", labNum(ts.num_trades) ? fmt.i(ts.num_trades) : "—", "", "test period")
+    + k("ROLLS", labNum(t.rolls) ? fmt.i(t.rolls) : "—", "", t.roll_rule ? "charged as trades" : "none: an ETF", t.roll_rule || "")
+    + k("TEST DAYS", labNum(t.days) ? fmt.i(t.days) : "—", "", `${esc(t.first)} → ${esc(t.last)}`)
+    + k("INSTRUMENT", esc(t.label), "", esc(String(t.source || "").split(":")[0]), t.source || "")
+    + k("COST TABLE", esc(labCostShort({ name: t.costs, preset: (r.costs || {}).preset })), "", "its own dated table", typeof t.costs === "string" ? t.costs : "")
+    + k("GATE", series.toUpperCase(), "", "stays there until you decide otherwise", t.gate || "");
+}
+
+function labRegimeShort(x) {
+  const t = String((x.opens_with || [])[0] || ""), y = String(x.from || "").slice(0, 4);
+  if (/start of the test/i.test(t)) return "TEST START";
+  if (/^STT/i.test(t)) return `STT ${y}`;
+  if (/weekly index/i.test(t)) return "WEEKLY CUT";
+  if (/upfront|calendar-spread/i.test(t)) return "UPFRONT";
+  if (/Tuesday/i.test(t)) return "TUE EXPIRY";
+  if (/closing auction/i.test(t)) return "CLOSE AUCTION";
+  if (/Section 31/i.test(t)) return `SEC FEE ${y}`;
+  if (/T\+1/i.test(t)) return "T+1";
+  if (/margin/i.test(t)) return "MARGIN";
+  return t.split(/\s+/).slice(0, 2).join(" ").toUpperCase() || "SPAN";
+}
+
+function labRegimesHtml(rg, r, inst) {
+  if (!r) return `<div class="ft">Not run on this symbol yet.</div>`;
+  const X = (rg && rg.rows) || [];
+  if (!X.length) return `<div class="ft">${rg && rg.note ? esc(rg.note) : "This run predates the regime table; RUN again to split its test period at the market's dated rules."}</div>`;
+  const flat = (x) => x.return === 0 && (x.sharpe === 0 || x.sharpe === null);
+  const cell = (x, v, cls) => `<td class="${cls}${x.tiny ? " tiny" : ""}" title="${esc(x.from)} → ${esc(x.to)} · ${esc(x.days)} days${x.tiny ? " · under a quarter, so noisy" : ""}">${v}</td>`;
+  const ppy = r.periods_per_year || (inst && inst.periods_per_year) || 252, idx = inst && inst.kind === "index";
+  return `<table class="tbl"><thead><tr><th>REGIME</th>${X.map((x) => `<th title="${esc((x.opens_with || []).join("; "))}${(x.rule_rows || []).length ? ` · rules ${esc(x.rule_rows.join(", "))}` : ""} · from ${esc(x.from)}">${esc(labRegimeShort(x))}</th>`).join("")}</tr></thead><tbody>
+    <tr><td class="txt">FROM</td>${X.map((x) => cell(x, esc(String(x.from || "").slice(0, 7)), "dt")).join("")}</tr>
+    <tr><td class="txt">DAYS</td>${X.map((x) => cell(x, `${labNum(x.days) ? fmt.i(x.days) : "—"}${x.tiny ? "·" : ""}`, "dt")).join("")}</tr>
+    <tr><td class="txt">MODEL SR</td>${X.map((x) => cell(x, flat(x) ? "flat" : labF2(x.sharpe), flat(x) ? "flat" : x.sharpe < 0 ? "neg" : labNum(x.sharpe) && labNum(x.hold_sharpe) && x.sharpe > x.hold_sharpe ? "beat" : "")).join("")}</tr>
+    <tr><td class="txt">MODEL RET</td>${X.map((x) => cell(x, flat(x) ? "0%" : labPct(x.return), flat(x) ? "flat" : x.return < 0 ? "neg" : "")).join("")}</tr>
+    <tr><td class="txt">HOLD SR</td>${X.map((x) => cell(x, labF2(x.hold_sharpe), x.hold_sharpe < 0 ? "neg" : "")).join("")}</tr>
+    <tr><td class="txt">HOLD RET</td>${X.map((x) => cell(x, labPct(x.hold_return), x.hold_return < 0 ? "neg" : "")).join("")}</tr></tbody></table>
+    <div class="ft">${rg.note ? `${esc(rg.note)}. ` : ""}Sharpe ×√${esc(ppy)} over each span of the run's own daily test returns; spans under ${esc(rg.tiny_days || 63)} sessions are marked · and dimmed, so read the days.${idx ? " On the index these dates change nothing mechanically: they move the tradable side's costs and expiries." : ""}</div>`;
+}
+
+const LAB_NAMED = [
+  [/\bBANK\s?NIFTY\b|\^NSEBANK\b/i, "NSE:BANKNIFTY", "BANKNIFTY"],
+  [/\bFIN\s?NIFTY\b/i, "NSE:FINNIFTY", "FINNIFTY"],
+  [/\bNIFTY(?:\s?50)?\b|\^NSEI\b/i, "NSE:NIFTY", "NIFTY"],
+  [/\bSENSEX\b|\^BSESN\b/i, "BSE:SENSEX", "SENSEX"],
+  [/S&P\s?500|\bS&P\b|\bSPX\b|\^GSPC\b/i, "US:^GSPC", "the S&P 500"],
+  [/\bNASDAQ\b|\^IXIC\b|\^NDX\b/i, "US:^IXIC", "the Nasdaq"],
+  [/\bDow\b|\^DJI\b/, "US:^DJI", "the Dow"],
+  [/\bbitcoin\b|\bBTC\b/i, "CRYPTO:BTC-USD", "bitcoin"],
+  [/\bether(?:eum)?\b|\bETH\b/i, "CRYPTO:ETH-USD", "ether"],
+  [/\bgold\b/i, "FUT:GC", "gold"],
+];
+const LAB_REGION_WORDS = [[/\bIndian?\b/i, "IN", "India"], [/\bUS\b|\bU\.S\.|\bAmerican?\b|\bWall Street\b/, "US", "the US"],
+  [/\bcrypto\b/i, "CRYPTO", "crypto"]];
+const labRegion = (m) => (["NSE", "BSE", "NFO", "BFO"].includes(m) ? "IN" : m);
+
+function labHypLint(hyp, inst) {
+  if (!hyp || !inst) return [];
+  let t = String(hyp);
+  const named = [];
+  for (const [re, id, say] of LAB_NAMED) {
+    if (!re.test(t)) continue;
+    named.push([id, say]);
+    t = t.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"), " ");
+  }
+  const others = named.filter(([id]) => id !== inst.id);
+  if (others.length) {
+    return [`the hypothesis names ${others.map(([, s]) => s).join(" and ")}, but this runs on ${inst.label} (${inst.market}): a run on one symbol does not test a hypothesis written for another`];
+  }
+  if (named.length) return [];
+  const here = labRegion(inst.market);
+  const away = LAB_REGION_WORDS.filter(([re, reg]) => reg !== here && re.test(t));
+  return away.length ? [`the hypothesis speaks of ${away.map(([, , s]) => s).join(" and ")}, but ${inst.label} trades on ${inst.market}`] : [];
+}
+
+function labModelMatch(models, tok) {
+  const k = String(tok || "").toLowerCase();
+  if (!k) return null;
+  const ms = models || [];
+  const hit = ms.find((m) => m.name === k) || ms.find((m) => m.name.replace(/^\d+_/, "") === k);
+  return hit ? hit.name : null;
+}
+
+function labParseCmd(args, models = []) {
+  const toks = (args || []).map((t) => String(t).trim()).filter(Boolean);
+  const out = { symbol: null, model: null, cross: null };
+  const vs = toks.findIndex((t) => /^vs$/i.test(t));
+  if (vs >= 0 && toks[vs + 1]) out.cross = toks[vs + 1].toUpperCase();
+  for (const t of (vs >= 0 ? toks.slice(0, vs) : toks).slice(0, 2)) {
+    const m = labModelMatch(models, t);
+    const modelish = m || (/_/.test(t) && !/[\^=:.]/.test(t) && /^[a-z0-9_]+$/i.test(t));
+    if (modelish && !out.model) out.model = m || t.toLowerCase();
+    else if (!out.symbol) out.symbol = t.toUpperCase();
+    else if (!out.model) out.model = t.toLowerCase();
+  }
+  return out;
+}
+
+function labWBoardHtml(rows, model, n) {
+  if (!rows.length) return `<div class="ph"><b>NOT RUN HERE</b><span>No Lab runs on this symbol yet. OPEN IN LAB and RUN scores a model on it.</span></div>`;
+  return `<table class="tbl"><thead><tr><th>MODEL</th><th>DSR</th><th>TEST SR</th><th>HOLD SR</th><th>TIMING p</th><th>GATE</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="${r.model === model ? "on" : ""}" data-m="${esc(r.model)}"><td class="txt">${esc(labName(r.model))}</td>
+      <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at N=${esc(n ?? "—")}">${labF2(r.dsr)}</td>
+      <td class="${r.test_sharpe < 0 ? "neg" : labNum(r.test_sharpe) && labNum(r.hold_sharpe) && r.test_sharpe > r.hold_sharpe ? "beat" : ""}">${labF2(r.test_sharpe)}</td>
+      <td>${labF2(r.hold_sharpe)}</td><td class="${r.timing_significant ? "beat" : ""}">${labP(r.p_timing)}</td>
+      <td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function labWFunnelHtml(e) {
+  const fs = (e && e.funnel) || [], stop = fs.findIndex((x) => x.status !== "pass");
+  return fs.map((x, i) => {
+    const mk = x.status === "pass" ? ["ok", "✓"] : x.status === "fail" ? ["no", "✗"] : ["na", "–"];
+    return `<div class="fr ${i === stop ? "stop" : stop >= 0 && i > stop ? "after" : ""}" title="${esc(`${x.step}: ${x.detail}`)}"><span class="m ${mk[0]}">${mk[1]}</span><span class="s">${esc(x.step)}</span>${i === stop ? `<span class="tag">STOPS</span>` : `<span class="n">${x.status === "n/a" ? "N/A" : i + 1}</span>`}</div>`;
+  }).join("");
 }
 
 /* ---------- LAB robustness: ported from the approved prototype (robust.html).
@@ -6478,7 +6813,7 @@ const LAB_RB_TIPS = {
   re: (e) => `Places ${e && e.random_entry ? e.random_entry.n_entries : "the same number of"} entries with the same holding times at random dates, ${e && e.random_entry ? fmt.i(e.random_entry.n) : ""} times. Catches timing no better than chance; it can't see how many models were tried.`,
   jt: (e) => `Nudges every setting by up to ${e && e.jitter ? labPc(e.jitter.pct) : "10%"}, ${e && e.jitter ? e.jitter.n : 50} times, and rescores the test period. Catches a model that only works at exact numbers; it can't save one that is wrong everywhere.`,
   pbo: (e) => `Cuts history into ${e && e.pbo ? e.pbo.s : 16} slices and, over every way of splitting them, asks how often the build winner lands in the bottom half out of sample. Catches overfit from picking the best cell; it only sees the settings on this map. The Lab's own rule, not a published threshold: pass below 0.30; 0.30 to 0.60 is a coin flip; above 0.60 likely overfit.`,
-  cx: () => "Runs the same code, same settings, on the other index. The funnel step asks only for a positive test Sharpe there; the gate beside it is that index's own DSR and timing test. The two indices move together, so passing is weak evidence.",
+  cx: () => "Runs the same code, same settings, on the cross-check symbol (the market's peer unless you pick one). The funnel step asks only for a positive test Sharpe there; the gate beside it is that symbol's own DSR and timing test. Peers move together, so passing is weak evidence.",
   fn: () => "Ten checks in order. The first failure is where the model stops; an unmeasured check never counts as a pass.",
 };
 
@@ -6544,7 +6879,7 @@ function labMapPanel(e, dim = "2d", show3 = false, stale = false) {
       <span class="ph-r">${labMk(f, stale)}${scale}<span class="panel-meta"${metaTip ? ` data-tip="${esc(metaTip)}"` : ""}>${meta}</span>${seg(on3)}</span></div>`;
   if (!g) {
     const note = String(e.map_note || "");
-    return `<div class="panel rb-map">${head("", `${n} SETTING${n === 1 ? "" : "S"} · NOT MEASURED`, "", false)}
+    return `<div class="panel rb-map" data-p="map">${head("", `${n} SETTING${n === 1 ? "" : "S"} · NOT MEASURED`, "", false)}
       <div class="pb"><div class="na" style="align-items:center;text-align:center"><b>NO MAP · ${n ? `${n} SETTING DECLARED, THE MAP NEEDS TWO` : "THE MODEL DECLARES NO SETTINGS"}</b><span>${esc(note.split(" ('")[0])}, for example</span>
         <code style="color:var(--amber);border:1px solid var(--stroke);padding:3px 8px;font:10.5px var(--mono)">${esc((note.match(/'([^']+)'/) || [, ""])[1])}</code>
         <span>Plateau, PBO${n ? "" : ", jitter"} and walk-forward need the map too, so they show N/A; an unmeasured check does not pass.</span></div></div></div>`;
@@ -6564,7 +6899,7 @@ function labMapPanel(e, dim = "2d", show3 = false, stale = false) {
       </div>${foot}`
     : `<div class="v3" id="lab-v3"><div class="v3-l"><i style="background:${labDiv(lim, lim)}"></i>BUILD SHARPE SURFACE<br><i style="background:#e6e1d6;opacity:.5"></i>ZERO PLANE${show3 ? `<br><i style="background:${LAB_RB.blue}"></i>TEST (WIREFRAME)` : ""}<br>drag to turn · scroll to zoom</div>
         <span class="v3-t seg"><button data-t="1" class="${show3 ? "on" : ""}">+ TEST SURFACE</button></span><div id="lab-v3h" style="position:absolute;inset:0"></div></div>${foot}`;
-  return `<div class="panel rb-map">${head(scale, meta, metaTip, true)}<div class="pb">${body}</div></div>`;
+  return `<div class="panel rb-map" data-p="map">${head(scale, meta, metaTip, true)}<div class="pb">${body}</div></div>`;
 }
 
 /* ---- walk-forward ---- */
@@ -6572,7 +6907,7 @@ function labWfPanel(e, stale = false) {
   const w = e.walk_forward, f = labRbStep(e, "walk-forward");
   const head = `<div class="panel-head"><span class="panel-title">WALK-FORWARD<span class="q" data-tip-k="wf">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
   const d = w && w.rolling && w.rolling.default;
-  if (!d) return `<div class="panel wf">${head}<div class="pb">${labNa(f)}</div></div>`;
+  if (!d) return `<div class="panel wf" data-p="wf">${head}<div class="pb">${labNa(f)}</div></div>`;
   const cl = w.rolling.cluster, an = (w.anchored || {}).default;
   const IS = [...new Set(cl.map((c) => c.is_years))], OOS = [...new Set(cl.map((c) => c.oos_months))];
   const lim = Math.max(...cl.map((c) => Math.abs(c.oos_sharpe)).filter(labNum), 0.01);
@@ -6582,24 +6917,25 @@ function labWfPanel(e, stale = false) {
     return `<td class="cell ${def ? "def" : ""}" style="background:${labDiv(c.oos_sharpe, lim * 1.6)}" data-tip="${esc(`${c.is_years}y in-sample / ${c.oos_months}m out · ${c.windows} windows\nOOS Sharpe ${labF2(c.oos_sharpe)} · OOS CAGR ${labPct(c.oos_cagr)}\nWFE ${labF2(c.wfe)} (OOS return ÷ in-sample return) · ${labPc(c.share_profitable)} of windows profitable\npick changed ${c.pick_changes}× · test-era OOS Sharpe ${labF2(c.test_oos_sharpe)} over ${c.test_windows} windows`)}">${labF2(c.oos_sharpe)} <em>·</em> <span class="${c.wfe >= 0.5 ? "up" : ""}">${labF2(c.wfe)}</span></td>`;
   };
   const end = (q) => (q && q.equity && q.equity.length ? q.equity[q.equity.length - 1][1].toFixed(2) : "—");
-  return `<div class="panel wf">${head}<div class="pb"><table class="tbl"><thead><tr><th data-tip="Each cell: out-of-sample Sharpe · walk-forward efficiency (out-of-sample return ÷ in-sample return; needs ≥ 0.50). Amber frame = the 3y/12m cut the funnel uses.">IN ╲ OUT</th>${OOS.map((o) => `<th style="text-align:center">${o}M OUT</th>`).join("")}</tr></thead><tbody>
+  const one = labOne(e.currency);
+  return `<div class="panel wf" data-p="wf">${head}<div class="pb"><table class="tbl"><thead><tr><th data-tip="Each cell: out-of-sample Sharpe · walk-forward efficiency (out-of-sample return ÷ in-sample return; needs ≥ 0.50). Amber frame = the 3y/12m cut the funnel uses.">IN ╲ OUT</th>${OOS.map((o) => `<th style="text-align:center">${o}M OUT</th>`).join("")}</tr></thead><tbody>
     ${IS.map((y) => `<tr><td class="txt">${y}Y</td>${OOS.map((o) => cell(cl.find((c) => c.is_years === y && c.oos_months === o))).join("")}</tr>`).join("")}</tbody></table>
     <div class="wfc" id="lab-wfc"><div class="wfl"><span class="m">OOS ${d.is_years}Y/${d.oos_months}M STITCHED</span><span class="h">BUY &amp; HOLD</span></div></div>
-    <div class="ln" data-tip="${esc(`${f ? f.detail : ""}\nOOS Sharpe ${labF2(d.oos_sharpe)} · ${d.windows.length} windows · picks changed ${d.pick_changes}×\nbuy & hold over the same dates ₹1 → ${end({ equity: d.hold_equity })}`)}">rolling ${d.is_years}y/${d.oos_months}m ₹1 → <b>${end(d)}</b> · WFE <b>${labF2(d.wfe)}</b></div>
-    ${an ? `<div class="ln" data-tip="${esc(`anchored: the in-sample window keeps its start and grows\n${an.windows.length} windows · picks changed ${an.pick_changes}× · ₹1 → ${end(an)}`)}">anchored ${an.is_years}y/${an.oos_months}m SR <b>${labF2(an.oos_sharpe)}</b> · WFE <b>${labF2(an.wfe)}</b></div>` : ""}</div></div>`;
+    <div class="ln" data-tip="${esc(`${f ? f.detail : ""}\nOOS Sharpe ${labF2(d.oos_sharpe)} · ${d.windows.length} windows · picks changed ${d.pick_changes}×\nbuy & hold over the same dates ${one} → ${end({ equity: d.hold_equity })}`)}">rolling ${d.is_years}y/${d.oos_months}m ${one} → <b>${end(d)}</b> · WFE <b>${labF2(d.wfe)}</b></div>
+    ${an ? `<div class="ln" data-tip="${esc(`anchored: the in-sample window keeps its start and grows\n${an.windows.length} windows · picks changed ${an.pick_changes}× · ${one} → ${end(an)}`)}">anchored ${an.is_years}y/${an.oos_months}m SR <b>${labF2(an.oos_sharpe)}</b> · WFE <b>${labF2(an.wfe)}</b></div>` : ""}</div></div>`;
 }
 
 /* ---- trade Monte Carlo ---- */
 function labMcPanel(e) {
   const m = e.trade_mc;
   const head = `<div class="panel-head"><span class="panel-title">MONTE CARLO · TRADES<span class="q" data-tip-k="mc">?</span></span><span class="ph-r"><span class="mk info">PATH RISK</span></span></div>`;
-  if (!m || !m.equity) return `<div class="panel">${head}<div class="pb">${labNa(null, (m && m.reason) || "no trades to resample")}</div></div>`;
-  return `<div class="panel">${head}<div class="pb"><div class="cv" id="lab-mc-c"></div><div class="cv" id="lab-mc-d" style="flex:0 0 22px"></div>
+  if (!m || !m.equity) return `<div class="panel" data-p="mc">${head}<div class="pb">${labNa(null, (m && m.reason) || "no trades to resample")}</div></div>`;
+  return `<div class="panel" data-p="mc">${head}<div class="pb"><div class="cv" id="lab-mc-c"></div><div class="cv" id="lab-mc-d" style="flex:0 0 22px"></div>
     <div class="ln wrap">actual max DD <b class="down">${labPct(m.actual_max_dd)}</b> at the <b>${labNum(m.actual_dd_percentile) ? m.actual_dd_percentile.toFixed(1) : "—"}th</b> percentile; P(below start) <b>${labPc(m.prob_below_start, 1)}</b></div>
     <div class="vt">${esc(m.verdict)}</div></div></div>`;
 }
 
-function labMcSvg(m, W, H) {
+function labMcSvg(m, W, H, ccy = "") {
   const q = m.equity, act = (m.actual_equity || []).filter(labNum), nb = q.p50.length;
   const n = Math.max(nb, act.length);
   const lo = Math.min(...q.p5, ...act, 1), hi = Math.max(...q.p95, ...act, 1), ml = 30, mr = 6, mt = 4, mb = 14;
@@ -6619,8 +6955,8 @@ function labMcSvg(m, W, H) {
   labNice(0, n - 1, 3).filter(Number.isInteger).filter((t) => X(n - 1) - X(t) > 56 || t === 0)
     .forEach((t, k) => { s += `<text x="${X(t)}" y="${H - 2}" text-anchor="${k === 0 ? "start" : "middle"}">${t}</text>`; });
   s += `<text x="${X(n - 1)}" y="${H - 2}" text-anchor="end" style="fill:var(--blue);letter-spacing:.08em">${n - 1} TRADES</text>`;
-  s += `<text x="${ml + 2}" y="${mt + 7}" style="fill:var(--blue);letter-spacing:.1em">₹ · LOG</text>`;
-  const tip = `${fmt.i(m.n_paths)} paths · ${m.trades_per_path} of ${m.n_trades} test trades each (${labPc(m.skip)} skipped)\nfinal ₹1 → p5 ${labF2(m.final.p5)} · p50 ${labF2(m.final.p50)} · p95 ${labF2(m.final.p95)}\nwhite: the real ${m.n_trades} trades in order, ₹1 → ${labF2(act[act.length - 1])}`;
+  s += `<text x="${ml + 2}" y="${mt + 7}" style="fill:var(--blue);letter-spacing:.1em">${ccy ? `${labCcyTag(ccy)} · ` : ""}LOG</text>`;
+  const tip = `${fmt.i(m.n_paths)} paths · ${m.trades_per_path} of ${m.n_trades} test trades each (${labPc(m.skip)} skipped)\nfinal ${labOne(ccy)} → p5 ${labF2(m.final.p5)} · p50 ${labF2(m.final.p50)} · p95 ${labF2(m.final.p95)}\nwhite: the real ${m.n_trades} trades in order, ${labOne(ccy)} → ${labF2(act[act.length - 1])}`;
   return `<svg width="${W}" height="${H}" data-tip="${esc(tip)}">${s}</svg>`;
 }
 
@@ -6641,8 +6977,8 @@ function labDdSvg(m, W2) {
 function labRePanel(e, stale = false) {
   const r = e.random_entry, f = labRbStep(e, "random entries");
   const head = `<div class="panel-head"><span class="panel-title">RANDOM ENTRY<span class="q" data-tip-k="re">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
-  if (!r || !labNum(r.p) || !(r.null_sharpes || []).length) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
-  return `<div class="panel">${head}<div class="pb"><div class="cv" id="lab-re-c"></div>
+  if (!r || !labNum(r.p) || !(r.null_sharpes || []).length) return `<div class="panel" data-p="re">${head}<div class="pb">${labNa(f)}</div></div>`;
+  return `<div class="panel" data-p="re">${head}<div class="pb"><div class="cv" id="lab-re-c"></div>
     <div class="ln">beats <b>${Math.round(r.percentile)}%</b> · p <b>${labP(r.p)}</b> · needs &lt; 0.05</div>
     <div class="vt">${esc(r.verdict)}</div></div></div>`;
 }
@@ -6667,9 +7003,9 @@ function labReSvg(r, W, H) {
 function labJtPanel(e, stale = false) {
   const j = e.jitter, f = labRbStep(e, "jitter");
   const head = `<div class="panel-head"><span class="panel-title">JITTER ${j ? "±" + labPc(j.pct) : ""}<span class="q" data-tip-k="jt">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
-  if (!j || !j.test) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
+  if (!j || !j.test) return `<div class="panel" data-p="jt">${head}<div class="pb">${labNa(f)}</div></div>`;
   const t = j.test;
-  return `<div class="panel">${head}<div class="pb"><div class="cv" id="lab-jt-c"></div>
+  return `<div class="panel" data-p="jt">${head}<div class="pb"><div class="cv" id="lab-jt-c"></div>
     <div class="ln" data-tip="test Sharpe across the jittered versions: min…max, median, share above zero">↔ <b>${labF2(t.min)}</b>…<b>${labF2(t.max)}</b> · med <b>${labF2(t.median)}</b> · <b class="${t.share_positive === 1 ? "up" : t.share_positive < 0.5 ? "down" : ""}">${labPc(t.share_positive)}</b> &gt; 0</div>
     <div class="vt">${esc(f ? f.detail : "")}</div></div></div>`;
 }
@@ -6696,9 +7032,9 @@ function labJtSvg(e, W, H) {
 function labPboPanel(e, stale = false) {
   const p = e.pbo, f = labRbStep(e, "PBO");
   const head = `<div class="panel-head"><span class="panel-title">PBO<span class="q" data-tip-k="pbo">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
-  if (!p || !labNum(p.pbo)) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
+  if (!p || !labNum(p.pbo)) return `<div class="panel" data-p="pbo">${head}<div class="pb">${labNa(f)}</div></div>`;
   const bar = Number(((f && f.step.match(/< ?([\d.]+)/)) || [, 0.3])[1]);
-  return `<div class="panel">${head}<div class="pb"><div style="display:flex;gap:10px;flex:1 1 auto;min-height:0">
+  return `<div class="panel" data-p="pbo">${head}<div class="pb"><div style="display:flex;gap:10px;flex:1 1 auto;min-height:0">
       <div style="flex:0 0 auto;display:flex;flex-direction:column;justify-content:center">
         <div style="font-size:26px;line-height:1;color:var(--amber)">${labF2(p.pbo)}</div>
         <div class="ln" style="font-size:9px;letter-spacing:.1em;color:var(--blue)" data-tip-k="pbo">PBO · NEEDS &lt; ${bar.toFixed(2)}</div>
@@ -6721,17 +7057,25 @@ function labPboSvg(p, W, H) {
 }
 
 /* ---- cross-check ---- */
-function labCxPanel(e, stale = false) {
-  const c = e.cross, f = labRbStep(e, /on the cross-check|on the other index/);
-  const head = `<div class="panel-head"><span class="panel-title">CROSS-CHECK${c ? " · " + labIdx(c.symbol) : ""}<span class="q" data-tip-k="cx">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
-  if (!c) return `<div class="panel">${head}<div class="pb">${labNa(f)}</div></div>`;
+function labCxPanel(e, stale = false, want = null, wantRow = null) {
+  const c = e.cross, f = labRbStep(e, /on the cross-check|on the other index/), ran = c ? c.symbol : null;
+  const other = !!want && !!ran && want !== ran;
+  const title = other ? want : ran;
+  const head = `<div class="panel-head"><span class="panel-title">CROSS-CHECK${title ? " · " + esc(title) : ""}<span class="q" data-tip-k="cx">?</span></span><span class="ph-r">${other
+    ? `<span class="mk stale" data-tip="${esc(`the funnel's cross-check step was scored against ${ran}`)}">STALE</span>` : labMk(f, stale)}</span></div>`;
+  if (!c && !other) return `<div class="panel" data-p="cx">${head}<div class="pb">${labNa(f)}</div></div>`;
+  const s = other ? wantRow : c;
+  if (!s) {
+    return `<div class="panel" data-p="cx">${head}<div class="pb"><div class="na"><b>NOT RUN</b>${esc(want)} has no run of ${esc(labName(e.model))} yet; the funnel's step used ${esc(ran)}. RUN scores it on ${esc(want)}, ROBUST re-scores the funnel against it.</div></div></div>`;
+  }
   const k = (l, v, cls, sub) => `<div style="min-width:0"><div style="color:var(--blue);font-size:9px;letter-spacing:.1em">${l}</div><div style="font-size:15px;color:var(--amber)" class="${cls}">${v}</div><div style="font-size:9.5px;color:var(--text-faint);white-space:nowrap">${sub}</div></div>`;
-  return `<div class="panel">${head}<div class="pb"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:2px">
-      ${k("TEST SR", labF2(c.test_sharpe), c.test_sharpe < 0 ? "down" : c.test_sharpe > c.hold_sharpe ? "up" : "", `hold ${labF2(c.hold_sharpe)}`)}
-      ${k("DSR", labF2(c.dsr), c.dsr > 0.95 ? "up" : "", `at N=${esc((c.trials || {}).n ?? "—")}`)}
-      ${k("TIMING p", labP(c.p_timing), c.timing_significant ? "up" : "", "needs &lt; 0.05")}</div>
-    <div class="ln" style="margin-top:auto">build SR ${labF2(c.build_sharpe)} · gate there <b class="${c.passes ? "up" : "down"}">${c.passes ? "PASS" : "FAIL"}</b></div>
-    <div class="vt" data-tip="${esc(c.verdict)}">${esc(c.verdict)}</div></div></div>`;
+  return `<div class="panel" data-p="cx">${head}<div class="pb"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:2px">
+      ${k("TEST SR", labF2(s.test_sharpe), s.test_sharpe < 0 ? "down" : s.test_sharpe > s.hold_sharpe ? "up" : "", `hold ${labF2(s.hold_sharpe)}`)}
+      ${k("DSR", labF2(s.dsr), s.dsr > 0.95 ? "up" : "", `at N=${esc((s.trials || {}).n ?? "—")}`)}
+      ${k("TIMING p", labP(s.p_timing), s.timing_significant ? "up" : "", "needs &lt; 0.05")}</div>
+    <div class="ln" style="margin-top:auto">build SR ${labF2(s.build_sharpe)} · gate there <b class="${s.passes ? "up" : "down"}">${s.passes ? "PASS" : "FAIL"}</b></div>
+    ${other ? `<div class="cxn" data-tip="${esc(`The numbers above are ${want}'s own run of this model. The funnel's cross-check step was scored against ${ran}.`)}">funnel ran vs ${esc(ran)} · ROBUST to score vs ${esc(want)}</div>`
+      : `<div class="vt" data-tip="${esc(c.verdict)}">${esc(c.verdict)}</div>`}</div></div>`;
 }
 
 function labRbNote(e, o) {
@@ -6744,8 +7088,10 @@ function labRbNote(e, o) {
 function labRbHtml(e, o = {}) {
   const st = !!o.stale;
   return labRbNote(e, o) + labMapPanel(e, o.dim || "2d", !!o.show3, st)
-    + `<div class="rb-row r2">${labWfPanel(e, st)}${labMcPanel(e)}${labRePanel(e, st)}</div>`
-    + `<div class="rb-row r3">${labJtPanel(e, st)}${labPboPanel(e, st)}${labCxPanel(e, st)}</div>`;
+    + `<div class="hs" data-k="r2" data-s="-1" data-min="90" data-def="206" data-g=".rb-map" data-gmin="170" data-p2="r2"></div>`
+    + `<div class="rb-row r2" data-p="r2" data-row="1">${labWfPanel(e, st)}${labMcPanel(e)}${labRePanel(e, st)}</div>`
+    + `<div class="hs" data-k="r3" data-s="-1" data-min="80" data-def="152" data-g=".rb-map" data-gmin="170" data-p2="r3"></div>`
+    + `<div class="rb-row r3" data-p="r3" data-row="1">${labJtPanel(e, st)}${labPboPanel(e, st)}${labCxPanel(e, st, o.cross || null, o.crossRow || null)}</div>`;
 }
 
 function labRbEmptyHtml(state, sel) {
@@ -6755,7 +7101,7 @@ function labRbEmptyHtml(state, sel) {
     : state && state.err ? `The robustness run did not load: ${esc(state.err)}`
     : `No robustness run for ${who} yet.`;
   return `<div class="rb-empty"><b>ROBUSTNESS</b><p>${say}</p>
-    <p class="faint">ROBUST searches the model's declared settings on the build period, walks it forward, jitters it, replays its trades, places random entries and runs it on the other index: ten checks in order. Every setting it shows is counted in the trial ledger.</p>
+    <p class="faint">ROBUST searches the model's declared settings on the build period, walks it forward, jitters it, replays its trades, places random entries and runs it on the cross-check: ten checks in order. Every setting it shows is counted in the trial ledger.</p>
     ${sel.model ? `<button class="tb pri lab-robust" data-robust="1">ROBUST</button>` : ""}</div>`;
 }
 
@@ -6797,12 +7143,12 @@ function labRbLedgerHtml(e, board) {
   const why = added ? `${parts}; ${ta.after} when this run finished`
     : (e.settings || []).length ? `all of it was counted before (same code); ${ta.after} when this run finished`
     : "no settings declared, so nothing was swept";
-  return `<div class="lg-add">+<b>${added}</b> trials from this robustness run · every ${labIdx(sym)} model now judged against <b>${labNum(now) ? now : ta.after}</b>
+  return `<div class="lg-add">+<b>${added}</b> trials from this robustness run · every ${esc(sym)} model now judged against <b>${labNum(now) ? now : ta.after}</b>
     <small>${why}</small></div>`;
 }
 
-function labRbPlan(m, sym) {
-  const ds = (m && m.settings) || [], other = sym === "NIFTY" ? "BANKNIFTY" : "NIFTY";
+function labRbPlan(m, sym, cross = null) {
+  const ds = (m && m.settings) || [], other = cross || "its cross-check";
   const map = ds.length >= 2 ? ds[0].values.length * ds[1].values.length : 0;
   const wf = ds.length >= 2 ? 7 : 0, jit = ds.length ? 50 : 0, total = map + wf + jit + 1;
   const what = ds.length >= 2
@@ -6816,99 +7162,353 @@ function labRbPlan(m, sym) {
 const LAB_LIFT_END = true;
 
 const LAB_NEW = "# hypothesis: \nlong_when(close > sma(close, 50))\nexit_when(close < sma(close, 50))\n";
-const LAB = { models: [], board: null, sel: { model: null, sym: "NIFTY" }, tag: { synthetic: false, note: "" },
-              prov: null, drafts: {}, curves: new Map(), busy: false, chart: null, sM: null, sH: null, cur: null,
-              tab: "eq", rob: new Map(), dim: "2d", show3: false, v3: null, wfChart: null, arm: null };
+const LAB = { models: [], board: null, sel: { model: null, sym: null }, cross: null, inst: null, refused: null, typed: "",
+              tag: { synthetic: false, note: "" }, prov: null, drafts: {}, curves: new Map(), full: new Map(), busy: false,
+              chart: null, sM: null, sH: null, cur: null, tab: "eq", rob: new Map(), dim: "2d", show3: false, v3: null,
+              wfChart: null, arm: null, kv: "series", lbf: "this", costs: "market", split: "2020-01-01", seq: 0,
+              home: null, defaults: [], markets: [], audit: new Map(), pinLabels: {}, pending: null,
+              panes: { sizes: {}, collapsed: {}, pins: null }, layout: null };
 
-async function renderLab(view) {
+const labInstCache = new Map();
+function labInstGet(sym) {
+  const k = String(sym || "").trim().toUpperCase();
+  if (!labInstCache.has(k)) {
+    labInstCache.set(k, getJSON(`/api/lab/instrument/${encodeURIComponent(k)}`)
+      .catch((e) => { labInstCache.delete(k); throw e; }));
+  }
+  return labInstCache.get(k);
+}
+
+/* ---------- LAB panes: sizes, collapsed panels and pins live in the named
+   workspace layout on the server (/api/layout), beside the widgets. ---------- */
+const LAB_PANES_LIFT_START = true;
+
+function labPanesFrom(body) {
+  const l = (body && body.lab) || {};
+  return { sizes: { ...(l.sizes || {}) }, collapsed: { ...(l.collapsed || {}) },
+           pins: Array.isArray(l.pins) ? l.pins.filter((x) => typeof x === "string").slice(0, 24) : null };
+}
+
+function labLayoutMerge(body, panes) {
+  const b = body && typeof body === "object" ? body : {};
+  return { ...b, widgets: b.widgets ?? null, lab: { sizes: { ...panes.sizes }, collapsed: { ...panes.collapsed }, pins: panes.pins } };
+}
+
+async function labPanesLoad(name) {
+  let body = null;
+  try { body = await getJSON(`/api/layout?name=${encodeURIComponent(name)}`); } catch {}
+  LAB.layout = { name, body: body || { widgets: null } };
+  LAB.panes = labPanesFrom(body);
+  return LAB.panes;
+}
+
+async function labPanesSaveNow() {
+  clearTimeout(LAB.panesTimer);
+  LAB.panesTimer = 0;
+  const L = LAB.layout;
+  if (!L) return null;
+  L.body = labLayoutMerge(L.body, LAB.panes);
+  try { await postJSON(`/api/layout?name=${encodeURIComponent(L.name)}`, L.body); } catch {}
+  return L.body;
+}
+
+function labPanesSave() {
+  clearTimeout(LAB.panesTimer);
+  LAB.panesTimer = setTimeout(labPanesSaveNow, 400);
+}
+
+const LAB_PANES_LIFT_END = true;
+
+const LAB_MEASURE = { cl: ".c-left", cr: ".c-right", lg: ".p-ledger", ed: ".ed .editor", fn: ".p-fn", pp: ".p-pipe",
+                      sub: ".p-sub", r2: ".rb-row.r2", r3: ".rb-row.r3" };
+const labRoot = () => document.querySelector(".lab");
+const labStacked = () => innerWidth < 1280;
+
+function labSetSize(k, v) {
+  const root = labRoot();
+  if (!root) return;
+  if (v === null) { root.style.removeProperty(`--${k}`); delete LAB.panes.sizes[k]; }
+  else { root.style.setProperty(`--${k}`, Math.round(v) + "px"); LAB.panes.sizes[k] = Math.round(v); }
+}
+
+function labCurSize(sp) {
+  const k = sp.dataset.k;
+  if (LAB.panes.sizes[k] !== undefined) return LAB.panes.sizes[k];
+  const el = labRoot().querySelector(LAB_MEASURE[k]), r = el && el.getBoundingClientRect();
+  if (r && (r.width || r.height)) return k === "cl" || k === "cr" ? r.width : r.height;
+  return +sp.dataset.def;
+}
+
+function labLimits(sp) {
+  const min = +sp.dataset.min, k = sp.dataset.k, root = labRoot();
+  if (k === "cl" || k === "cr") {
+    const W = $("#lab-cols").clientWidth, other = root.querySelector(`.vs[data-k="${k === "cl" ? "cr" : "cl"}"]`);
+    return [min, Math.max(min, W - labCurSize(other) - 2 - 480)];
+  }
+  const g = sp.parentElement.querySelector(sp.dataset.g);
+  const room = g && !g.classList.contains("collapsed") ? g.getBoundingClientRect().height - (+sp.dataset.gmin) : 0;
+  return [min, Math.max(min, labCurSize(sp) + room)];
+}
+
+const labCollTarget = (p) => { const r = p.parentElement.closest("[data-row]"); return r && !p.dataset.row ? r : p; };
+
+function labAddControls() {
+  document.querySelectorAll(".lab [data-p]").forEach((p) => {
+    if (p.dataset.row) return;
+    const head = p.querySelector(":scope > .panel-head, :scope > .tabs");
+    if (!head || head.querySelector(":scope > .pc")) return;
+    head.appendChild(elv("span", "pc", `<button data-act="col" title="Collapse to the title bar">▾</button><button data-act="max" title="Maximise (Esc returns)">⤢</button>`));
+  });
+}
+
+function labToggleCollapse(p, force) {
+  const t = labCollTarget(p), id = t.dataset.p, on = force !== undefined ? force : !t.classList.contains("collapsed");
+  if (p.classList.contains("maxed")) labToggleMax(p);
+  t.classList.toggle("collapsed", on);
+  if (on) LAB.panes.collapsed[id] = true; else delete LAB.panes.collapsed[id];
+  labPanesSave();
+  labRelayout();
+}
+
+function labToggleMax(p) {
+  const root = labRoot(), on = !p.classList.contains("maxed");
+  root.querySelectorAll(".maxed").forEach((x) => x.classList.remove("maxed"));
+  if (on) { labCollTarget(p).classList.remove("collapsed"); p.classList.add("maxed"); root.scrollTop = 0; }
+  root.classList.toggle("has-max", on);
+  labRelayout();
+}
+
+function labRelayout() {
+  const root = labRoot();
+  if (!root) return;
+  root.querySelectorAll("[data-p]").forEach((p) => {
+    const c = labCollTarget(p).classList.contains("collapsed");
+    const b = p.querySelector(":scope > .panel-head > .pc button[data-act=col], :scope > .tabs > .pc button[data-act=col]");
+    if (b) { b.textContent = c ? "▸" : "▾"; b.title = c ? "Expand" : "Collapse to the title bar"; }
+  });
+  root.querySelectorAll(".fill").forEach((x) => x.classList.remove("fill"));
+  [[".c-left", ".p-models"], [".c-mid", ".res"], [".c-right", ".p-lb"], ["#lab-eq", ".p-eq"], ["#lab-rb", ".rb-map"]].forEach(([c, g]) => {
+    const col = root.querySelector(c), gr = col && col.querySelector(`:scope > ${g}`);
+    if (!gr || !gr.classList.contains("collapsed")) return;
+    const open = [...col.children].filter((x) => x.dataset.p && !x.classList.contains("collapsed"));
+    if (open.length) open[open.length - 1].classList.add("fill");
+  });
+  root.querySelectorAll(".hs").forEach((sp) => {
+    const t = root.querySelector(`[data-p="${sp.dataset.p2}"]`), g = sp.parentElement.querySelector(sp.dataset.g);
+    sp.classList.toggle("off", !!(t && t.classList.contains("collapsed")) || !!(g && g.classList.contains("collapsed")));
+  });
+  requestAnimationFrame(() => { const e = labRbRes(); if (e && LAB.tab === "rb" && $("#lab-rb")) labRbDraw(e, true); labSplit(); });
+}
+
+function labPanesApply() {
+  const root = labRoot();
+  if (!root) return;
+  Object.entries(LAB.panes.sizes).forEach(([k, v]) => { if (LAB_MEASURE[k] && labNum(v)) root.style.setProperty(`--${k}`, v + "px"); });
+  labAddControls();
+  root.querySelectorAll("[data-p]").forEach((p) => { p.classList.toggle("collapsed", !!LAB.panes.collapsed[p.dataset.p]); });
+  labRelayout();
+}
+
+function labPaneWire(view) {
+  const root = view.querySelector(".lab"), tip = view.querySelector("#lab-sz");
+  root.addEventListener("pointerdown", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (!sp || sp.classList.contains("off") || (labStacked() && sp.classList.contains("vs"))) return;
+    ev.preventDefault();
+    const v = sp.classList.contains("vs"), start = v ? ev.clientX : ev.clientY, s0 = labCurSize(sp), sign = +sp.dataset.s;
+    const [lo, hi] = labLimits(sp);
+    sp.classList.add("drag");
+    document.body.classList.add("lab-dragging", v ? "dv" : "dh");
+    try { sp.setPointerCapture(ev.pointerId); } catch {}
+    const move = (e) => {
+      const n = Math.max(lo, Math.min(hi, s0 + sign * ((v ? e.clientX : e.clientY) - start)));
+      labSetSize(sp.dataset.k, n);
+      tip.style.display = "block";
+      tip.textContent = `${Math.round(n)} PX${n <= lo ? " · MIN" : n >= hi ? " · MAX" : ""}`;
+      tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY + 12) + "px";
+    };
+    const up = () => {
+      sp.classList.remove("drag");
+      document.body.classList.remove("lab-dragging", "dv", "dh");
+      tip.style.display = "none";
+      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", up);
+      labPanesSave(); labRelayout();
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  });
+  root.addEventListener("dblclick", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (sp) { labSetSize(sp.dataset.k, null); labPanesSave(); labRelayout(); return; }
+    const head = ev.target.closest(".panel-head, .tabs");
+    if (!head || ev.target.closest("button, input, select, .seg, .tools, .pc")) return;
+    const p = head.parentElement;
+    if (p && p.dataset.p && root.contains(p)) labToggleMax(p);
+  });
+  root.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".pc button");
+    if (!b) return;
+    const p = b.closest("[data-p]:not([data-row])") || b.closest("[data-p]");
+    if (!p) return;
+    if (b.dataset.act === "col") labToggleCollapse(p);
+    else if (b.dataset.act === "max") labToggleMax(p);
+  });
+  root.addEventListener("mouseover", (ev) => { const sp = ev.target.closest(".vs, .hs"); if (sp && !sp.title) sp.title = "Drag to resize · double-click resets"; });
+  onView(window, "keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if ($("#lab-pop") && $("#lab-pop").classList.contains("on")) { labAuditPop(false); return; }
+    const m = root.querySelector(".maxed");
+    if (m) labToggleMax(m);
+  });
+  onView(window, "resize", () => {
+    root.querySelectorAll(".vs").forEach((sp) => {
+      const k = sp.dataset.k;
+      if (LAB.panes.sizes[k] === undefined) return;
+      const [lo, hi] = labLimits(sp);
+      labSetSize(k, Math.max(lo, Math.min(hi, LAB.panes.sizes[k])));
+    });
+  });
+  onTeardown(() => { if (LAB.panesTimer) labPanesSaveNow(); });
+}
+
+/* ---------- LAB view ---------- */
+
+async function renderLab(view, params = {}) {
   view.classList.add("lab-view");
   view.innerHTML = `<div class="lab">
   <div class="lab-synth" id="lab-synth" hidden></div>
-  <div class="lab-cols">
-  <section class="col">
-    <div class="panel grow">
+  <div class="lab-cols" id="lab-cols">
+  <section class="col c-left">
+    <div class="panel grow p-models" data-p="models">
       <div class="panel-head"><span class="panel-title">MODELS</span><span class="panel-meta" id="lab-mcount">—</span></div>
       <div class="newm" id="lab-new">+ NEW MODEL</div>
       <div class="mlist" id="lab-mlist">${loading("reading the lab")}</div>
     </div>
-    <div class="panel">
+    <div class="hs" data-k="lg" data-s="-1" data-min="70" data-def="340" data-g=".p-models" data-gmin="90" data-p2="ledger"></div>
+    <div class="panel p-ledger" data-p="ledger">
       <div class="panel-head"><span class="panel-title">TRIAL LEDGER</span><span class="panel-meta">THIS DATA</span></div>
       <div class="ledger" id="lab-ledger"></div>
     </div>
   </section>
-  <section class="col">
-    <div class="panel">
+  <div class="vs" data-k="cl" data-s="1" data-min="180" data-def="232"></div>
+  <section class="col c-mid">
+    <div class="ed" data-p="editor">
       <div class="panel-head">
         <span class="panel-title" id="lab-fname">—</span>
         <span class="tools">
-          <button class="tb sym" data-sym="NIFTY">NIFTY</button>
-          <button class="tb sym" data-sym="BANKNIFTY">BANKNIFTY</button>
           <button class="tb" id="lab-save" title="Save this model (⌘S)">SAVE</button>
-          <button class="tb" id="lab-runall" title="Run every saved model on both indices (⇧⌘↵)">RUN ALL</button>
-          <button class="tb lab-robust" id="lab-robust" title="Search the settings, walk forward, jitter and cross-check this model on the selected index; asks before it runs">ROBUST</button>
-          <button class="tb pri" id="lab-run" title="Run this model on NIFTY and BANKNIFTY (⌘↵)">RUN ⌘↵</button>
+          <button class="tb" id="lab-runall" title="Run every saved model on the pinned symbols (⇧⌘↵)">RUN ALL</button>
+          <button class="tb lab-robust" id="lab-robust" title="Search the settings, walk forward, jitter and cross-check this model on the symbol; asks before it runs">ROBUST</button>
+          <button class="tb pri" id="lab-run" title="Run this model on the symbol and its cross-check (⌘↵)">RUN ⌘↵</button>
         </span>
       </div>
-      <div class="hyp" id="lab-hyp"></div>
-    </div>
-    <div class="editor"><div class="gutter" id="lab-gutter"></div><textarea class="code" id="lab-code" spellcheck="false"></textarea></div>
-    <div class="lint" id="lab-lint" hidden></div>
-    <div class="lab-msg" id="lab-msg" hidden></div>
-    <div class="tabs" id="lab-tabs"><button data-tab="eq">EQUITY</button><button data-tab="rb">ROBUSTNESS</button><span class="tm" id="lab-tm">—</span></div>
-    <div class="lab-pane" id="lab-eq">
-    <div class="panel grow">
-      <div class="panel-head"><span class="panel-title">EQUITY · ₹1 START · LONG/FLAT · 10 BPS A SIDE · NEXT-DAY FILLS</span><span class="panel-meta" id="lab-range">—</span></div>
-      <div class="chart" id="lab-chart">
-        <div class="legend"><span class="m">MODEL</span><span class="h">BUY &amp; HOLD</span><span class="t">TEST STARTS</span></div>
-        <div class="split" id="lab-split"></div><div class="split-l" id="lab-split-l">BUILD ◂ ▸ TEST</div>
-        <div class="nochart" id="lab-nochart" hidden></div>
+      <div class="symstrip" id="lab-strip">
+        <span class="ss-k">SYMBOL</span>
+        <input class="ss-in" id="lab-sym" list="lab-syms" spellcheck="false" autocomplete="off" title="Any symbol: NIFTY, RELIANCE, AAPL, ^GSPC, BTC-USD, GC=F, or a qualified NSE:INFY / US:INFY">
+        <span class="ss-badge" id="lab-badge" title="Market · kind · currency, from the instrument the symbol resolves to">—</span>
+        <span class="ss-res" id="lab-res" hidden></span>
+        <span class="ss-vs">VS</span>
+        <input class="ss-in x" id="lab-xin" list="lab-syms" spellcheck="false" autocomplete="off" title="Cross-check: the same code and settings run here too. Defaults to the market's peer; type any symbol to override.">
+        <span class="ss-sep"></span>
+        <span class="ss-k" title="The cost table a RUN charges. The preset is part of the run's fingerprint, so changing it makes the next RUN a new trial.">COSTS</span>
+        <span class="seg" id="lab-costs"><button data-c="market" title="Dated costs of the market: India futures STT, exchange, stamp, SEBI, GST; US SEC Section 31 and FINRA TAF; others a stated bps">MARKET</button><button data-c="flat" title="5 bps commission + 5 bps slippage a side, the Lab's stage-1 costs">FLAT 5+5</button></span>
+        <span class="ss-sep"></span>
+        <span class="ss-k pk">PINNED</span>
+        <span class="ss-pins" id="lab-pins"></span>
+        <select class="ss-home" id="lab-home" title="Home market: a bare ticker reads here first, and the default symbols come from it"></select>
+        <button class="dchip" id="lab-dchip" title="The data audit of the stored series: click for the checks">—</button>
       </div>
-      <div class="kvs" id="lab-kvs"></div>
+      <datalist id="lab-syms"></datalist>
+      <div class="lab-msg" id="lab-msg" hidden></div>
+      <div class="hyp" id="lab-hyp"></div>
+      <div class="editor"><div class="gutter" id="lab-gutter"></div><textarea class="code" id="lab-code" spellcheck="false"></textarea></div>
+      <div class="lint" id="lab-lint" hidden></div>
     </div>
-    <div class="panel">
-      <div class="panel-head"><span class="panel-title">COST STRESS · PER YEAR</span><span class="panel-meta">TEST PERIOD · COMMISSION AND SLIPPAGE SCALED TOGETHER</span></div>
-      <div class="sub" id="lab-sub"></div>
+    <div class="hs" data-k="ed" data-s="1" data-min="40" data-def="118" data-g=".res" data-gmin="190" data-p2="editor"></div>
+    <div class="res" data-p="res">
+      <div class="tabs" id="lab-tabs"><button data-tab="eq">EQUITY</button><button data-tab="rb">ROBUSTNESS</button><span class="tm" id="lab-tm">—</span></div>
+      <div class="refuse" id="lab-refuse" hidden></div>
+      <div class="eqp lab-pane" id="lab-eq">
+        <div class="panel p-eq" data-p="eq">
+          <div class="panel-head"><span class="panel-title" id="lab-eq-t">EQUITY · LONG/FLAT · NEXT-DAY FILLS</span><span class="panel-meta" id="lab-range">—</span></div>
+          <div class="chart" id="lab-chart">
+            <div class="legend"><span class="m">MODEL</span><span class="h">BUY &amp; HOLD</span><span class="t">TEST STARTS</span></div>
+            <div class="split" id="lab-split"></div><div class="split-l" id="lab-split-l">BUILD ◂ ▸ TEST</div>
+            <div class="nochart" id="lab-nochart" hidden></div>
+          </div>
+          <div class="kvbar">
+            <span class="seg" id="lab-kvseg"><button data-v="series" id="lab-kv-idx">SERIES</button><button data-v="tradable">TRADABLE</button></span>
+            <span class="cap" id="lab-kvcap">—</span>
+          </div>
+          <div class="kvs" id="lab-kvs"></div>
+        </div>
+        <div class="hs" data-k="sub" data-s="-1" data-min="60" data-def="176" data-g=".p-eq" data-gmin="210" data-p2="subrow"></div>
+        <div class="subrow p-sub" data-p="subrow" data-row="1">
+          <div class="panel" data-p="sub">
+            <div class="panel-head"><span class="panel-title">COST STRESS · PER YEAR</span><span class="panel-meta">TEST PERIOD</span></div>
+            <div class="sb sub" id="lab-sub"></div>
+          </div>
+          <div class="panel rg" data-p="rg">
+            <div class="panel-head"><span class="panel-title" id="lab-rg-t">REGIMES</span><span class="panel-meta" id="lab-rg-m"></span></div>
+            <div class="sb" id="lab-rg"></div>
+          </div>
+        </div>
+      </div>
+      <div class="rb" id="lab-rb" hidden></div>
     </div>
-    </div>
-    <div class="rb" id="lab-rb" hidden></div>
   </section>
-  <section class="col">
-    <div class="panel grow">
-      <div class="panel-head"><span class="panel-title" id="lab-lbt">LEADERBOARD · TEST 2020→</span><span class="panel-meta">RANKED BY DSR <span id="lab-prov"></span></span></div>
+  <div class="vs" data-k="cr" data-s="-1" data-min="360" data-def="472"></div>
+  <section class="col c-right">
+    <div class="panel grow p-lb" data-p="lb">
+      <div class="panel-head"><span class="panel-title" id="lab-lbt">LEADERBOARD · TEST 2020→</span>
+        <span class="ph-r"><span class="seg" id="lab-lbseg"><button data-f="this" title="This symbol">THIS</button><button data-f="pinned" title="The pinned symbols, grouped">PINNED</button><button data-f="all" title="Every symbol, grouped; each group ranked by its own DSR">ALL</button></span><span class="panel-meta" id="lab-lbm">RANKED BY DSR <span id="lab-prov"></span></span></span></div>
       <div class="lb">
-        <table class="tbl"><thead><tr><th>MODEL</th><th>INDEX</th><th title="${LAB_DSR_TIP}">DSR</th><th>TEST SR</th><th>BUILD SR</th><th>HOLD SR</th><th title="${LAB_TIMING_TIP}">${LAB_P}</th><th>GATE</th></tr></thead>
+        <table class="tbl"><thead><tr><th>MODEL</th><th>SYMBOL</th><th title="${LAB_DSR_TIP}">DSR</th><th>TEST SR</th><th>BUILD SR</th><th>HOLD SR</th><th title="${LAB_TIMING_TIP}">${LAB_P}</th><th>GATE</th></tr></thead>
         <tbody id="lab-lb"></tbody></table>
       </div>
     </div>
-    <div class="panel">
+    <div class="hs" data-k="fn" data-s="-1" data-min="60" data-def="300" data-g=".p-lb" data-gmin="110" data-p2="fn"></div>
+    <div class="panel p-fn" data-p="fn">
       <div class="panel-head"><span class="panel-title">SURVIVAL FUNNEL<span class="q" data-tip-k="fn">?</span></span><span class="panel-meta" id="lab-fn-m">—</span></div>
       <div class="fn" id="lab-fn"></div>
     </div>
-    <div class="panel">
+    <div class="hs" data-k="pp" data-s="-1" data-min="60" data-def="206" data-g=".p-lb" data-gmin="110" data-p2="pipe"></div>
+    <div class="panel p-pipe" data-p="pipe">
       <div class="panel-head"><span class="panel-title">PATH TO LIVE</span><span class="panel-meta" id="lab-pipe-m">—</span></div>
-      <div class="pipe" id="lab-pipe"></div>
-      <div class="why" id="lab-why"></div>
-      <div class="why vd" id="lab-vd" hidden></div>
+      <div class="pipe-b"><div class="pipe" id="lab-pipe"></div><div class="why" id="lab-why"></div><div class="why vd" id="lab-vd" hidden></div></div>
     </div>
   </section>
-  </div><div class="lab-tip" id="lab-tip"></div></div>`;
+  </div><div class="lab-tip" id="lab-tip"></div><div class="lab-sz" id="lab-sz"></div><div class="lab-pop" id="lab-pop"></div></div>`;
   labChrome();
   labWire();
   labRbWire(view);
+  labPaneWire(view);
+  LAB.pending = { model: params.model || null, cross: params.cross ? String(params.cross).toUpperCase() : null,
+                  robust: !!params.robust, draft: !!params.draft };
   try {
-    const [m, b] = await Promise.all([getJSON("/api/lab/models"), getJSON("/api/lab/board")]);
+    const [m, b, mk] = await Promise.all([getJSON("/api/lab/models"), getJSON("/api/lab/board"),
+      getJSON("/api/markets").catch(() => null), labPanesLoad(state.wsName || "main")]);
     if (!document.body.contains(view)) return;
     LAB.models = [...m.models, ...LAB.models.filter((x) => x.draft && !m.models.some((y) => y.name === x.name))];
     labTake(m);
     labTake(b);
+    if (mk) { LAB.home = mk.home; LAB.defaults = mk.defaults || []; LAB.markets = mk.markets || []; }
   } catch (e) {
     if (!document.body.contains(view)) return;
     $("#lab-mlist").innerHTML = "";
     labMsg(`the lab did not load: ${e.message}`, "bad");
     return;
   }
-  const keep = LAB.models.some((x) => x.name === LAB.sel.model);
-  labSelect(keep ? LAB.sel.model : (LAB.models[0] || {}).name || null, LAB.sel.sym);
+  labPanesApply();
+  labHomeSelect();
+  await labPinsInit();
+  if (!$("#lab-code")) return;
+  const want = String(params.symbol || state.symbol || LAB.defaults[0] || "").toUpperCase();
+  const p = LAB.pending;
+  await labSetSym(want, { model: p.model, cross: p.cross });
+  if (!$("#lab-code")) return;
+  if (p.draft) labNewDraft();
+  if (p.robust && LAB.sel.model) labRobust();
+  LAB.pending = null;
 }
 
 function labChrome() {
@@ -6923,27 +7523,26 @@ function labChrome() {
   const sb = $("#statusbar"), credit = sb && sb.querySelector("a");
   if (credit) {
     const span = elv("span", "", "LAB"), sep = elv("span", "status-sep");
+    const hint = elv("span", "faint", "DRAG A RULE · DOUBLE-CLICK RESETS · ▾ ⤢ · ESC"), sep2 = elv("span", "status-sep");
     span.id = "sb-lab";
-    sb.insertBefore(span, credit);
-    sb.insertBefore(sep, credit);
-    onTeardown(() => { span.remove(); sep.remove(); });
+    [span, sep, hint, sep2].forEach((x) => sb.insertBefore(x, credit));
+    onTeardown(() => { [span, sep, hint, sep2].forEach((x) => x.remove()); });
   }
   const hint = $(".cmdline .cl-hint");
   if (hint) {
     const was = hint.innerHTML;
-    hint.innerHTML = "⌘↵ <b>RUN</b> · ⇧⌘↵ RUN ALL · ⌘S SAVE";
+    hint.innerHTML = "LAB <b>SYM</b> [model] [vs SYM] · ⌘↵ <b>RUN</b> · ⇧⌘↵ RUN ALL · ⌘S SAVE";
     onTeardown(() => { hint.innerHTML = was; });
   }
   const inp = $("#cl-input");
   if (inp && !inp.value && document.activeElement !== inp) {
     inp.value = "LAB";
-    onView(inp, "focus", () => { if (inp.value === "LAB") inp.select(); });
-    onTeardown(() => { if (inp.value === "LAB") inp.value = ""; });
+    onView(inp, "focus", () => { if (/^LAB\b/.test(inp.value)) inp.select(); });
+    onTeardown(() => { if (/^LAB\b/.test(inp.value)) inp.value = ""; });
   }
 }
 
 function labWire() {
-  document.querySelectorAll(".lab .sym").forEach((b) => { b.onclick = () => labSelect(LAB.sel.model, b.dataset.sym); });
   $("#lab-save").onclick = () => labSave();
   $("#lab-run").onclick = () => labRun(false);
   $("#lab-runall").onclick = () => labRun(true);
@@ -6956,7 +7555,7 @@ function labWire() {
     else LAB.drafts[name] = code.value;
     labGutter(code.value);
     labFname();
-    $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, LAB.board, LAB.sel, LAB.drafts);
+    $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, LAB.board, LAB.sel, LAB.drafts, labCols());
     labWireRows();
   });
   code.addEventListener("scroll", () => { $("#lab-gutter").scrollTop = code.scrollTop; });
@@ -6971,25 +7570,78 @@ function labWire() {
     if (e.key === "Enter") { e.preventDefault(); labRun(e.shiftKey); }
     else if (e.key === "s" || e.key === "S") { e.preventDefault(); labSave(); }
   });
+  const si = $("#lab-sym");
+  si.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { labSetSym(si.value); si.blur(); }
+    else if (e.key === "Escape") { si.value = LAB.sel.sym || ""; si.blur(); }
+  });
+  si.addEventListener("change", () => { if (si.value.trim().toUpperCase() !== LAB.sel.sym && document.activeElement !== si) labSetSym(si.value); });
+  const xi = $("#lab-xin");
+  xi.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { xi.value = LAB.cross || ""; xi.blur(); return; }
+    if (e.key !== "Enter") return;
+    labSetCross(xi.value);
+    xi.blur();
+  });
+  $("#lab-costs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-c]");
+    if (!b || b.dataset.c === LAB.costs) return;
+    LAB.costs = b.dataset.c;
+    labStrip();
+    labPaintResult();
+    labMsg(`costs: ${LAB.costs === "flat" ? "FLAT 5 + 5 bps a side" : "the market's dated cost table"} for the next RUN. The preset is in a run's fingerprint, so a RUN with it is a new trial on ${LAB.sel.sym || "the symbol"}; the result names the cost table it was charged.`, "warn");
+  });
+  $("#lab-kvseg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    LAB.kv = b.dataset.v;
+    labPaintKv(labRow(LAB.board, LAB.sel.model, LAB.sel.sym));
+  });
+  $("#lab-lbseg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-f]");
+    if (!b) return;
+    LAB.lbf = b.dataset.f;
+    labPaint();
+  });
+  $("#lab-pins").addEventListener("click", (e) => {
+    const x = e.target.closest("[data-x]");
+    if (x) { LAB.panes.pins = LAB.panes.pins.filter((s) => s !== x.dataset.x); labPanesSave(); labStrip(); labPaint(); return; }
+    if (e.target.closest("#lab-pin-add")) return labPinAdd();
+    const c = e.target.closest(".chip[data-s]");
+    if (c) labSetSym(c.dataset.s);
+  });
+  $("#lab-home").addEventListener("change", (e) => labSetHome(e.target.value));
+  $("#lab-dchip").onclick = () => labAuditPop();
+  onView(document, "pointerdown", (ev) => {
+    const pop = $("#lab-pop");
+    if (pop && pop.classList.contains("on") && !ev.target.closest("#lab-pop, #lab-dchip")) labAuditPop(false);
+  });
 }
 
 function labWireRows() {
   document.querySelectorAll("#lab-mlist .mrow").forEach((el) => { el.onclick = () => labSelect(el.dataset.m, LAB.sel.sym); });
-  document.querySelectorAll("#lab-lb tr[data-m]").forEach((el) => { el.onclick = () => labSelect(el.dataset.m, el.dataset.s); });
+  document.querySelectorAll("#lab-lb tr[data-m]").forEach((el) => {
+    el.onclick = () => (el.dataset.s === LAB.sel.sym ? labSelect(el.dataset.m, el.dataset.s) : labSetSym(el.dataset.s, { model: el.dataset.m }));
+  });
 }
+
+const labCols = () => [LAB.sel.sym, LAB.cross].filter(Boolean);
 
 function labTake(resp) {
   if (resp.board) LAB.board = resp.board;
   if (resp.board || resp.synthetic) LAB.tag = { synthetic: labSynthetic(resp), note: resp.data_note || "" };
   if (resp.prov) LAB.prov = resp.prov;
+  (resp.runs || []).forEach((r) => { if (r && r.id) LAB.full.set(r.id, r); });
 }
 
-function labMsg(text, kind = "") {
+function labMsg(text, kind = "", html = false) {
   const el = $("#lab-msg");
   if (!el) return;
   el.hidden = !text;
   el.className = `lab-msg ${kind}`;
-  el.textContent = text || "";
+  if (html) el.innerHTML = text || ""; else el.textContent = text || "";
 }
 
 function labBusy(on, what = "") {
@@ -7012,12 +7664,191 @@ function labFname() {
     ? ` <span class="hl">· EDITED, NOT SAVED</span>` : ""}` : "—";
 }
 
+/* ---- symbol, cross-check, pins, home market ---- */
+
+async function labSetSym(raw, o = {}) {
+  const typed = String(raw || "").trim().toUpperCase();
+  if (!typed || !$("#lab-code")) return;
+  const my = ++LAB.seq;
+  labRbDisarm();
+  let inst = null, err = null;
+  try { inst = await labInstGet(typed); } catch (e) { err = e.message; }
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  LAB.typed = typed;
+  if (!inst) {
+    LAB.inst = null;
+    LAB.refused = { sym: typed, error: err };
+    LAB.cross = null;
+    labMsg(`${typed} refused: ${err}`, "bad");
+    labSelect(LAB.models.some((x) => x.name === o.model) ? o.model : LAB.sel.model || (LAB.models[0] || {}).name || null, typed);
+    return;
+  }
+  LAB.refused = null;
+  LAB.inst = inst;
+  const sym = inst.label;
+  const x = o.cross ? await labInstGet(o.cross).catch(() => null) : null;
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  LAB.cross = x && x.id !== inst.id ? x.label : inst.peer_label || null;
+  if (SYM_RE.test(sym)) { state.symbol = sym; if (state.view === "lab") syncHash(); }
+  if (o.cross && !x) labMsg(`cross-check ${o.cross} refused; using ${LAB.cross || "none"}`, "warn");
+  else if (labResolved(inst, typed).kind === "bad") labMsg(inst.resolved, "bad");
+  else labMsg("");
+  labAuditLoad(inst);
+  const model = await labResolveModel(o.model);
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  labSelect(model || LAB.sel.model || (LAB.models[0] || {}).name || null, sym);
+}
+
+async function labSetCross(raw) {
+  const t = String(raw || "").trim().toUpperCase();
+  if (!t) return;
+  let x;
+  try { x = await labInstGet(t); } catch (e) { labMsg(`cross-check ${t} refused: ${e.message}`, "bad"); labStrip(); return; }
+  if (!$("#lab-code")) return;
+  if (LAB.inst && x.id === LAB.inst.id) { labMsg(`The cross-check must be another instrument than ${LAB.sel.sym}.`, "warn"); labStrip(); return; }
+  LAB.cross = x.label;
+  labMsg(x.id === (LAB.inst || {}).peer ? "" : `cross-check ${x.label} (${labBadge(x).replace(/<[^>]+>/g, "")}): RUN scores the model there too; ROBUST re-scores the funnel against it`, "");
+  labSelect(LAB.sel.model, LAB.sel.sym);
+}
+
+async function labResolveModel(name) {
+  if (!name) return null;
+  const hit = labModelMatch(LAB.models, name);
+  if (hit) return hit;
+  let presets = [];
+  try { presets = (await getJSON("/api/lab/presets")).presets || []; } catch {}
+  const pr = presets.find((p) => p.name === String(name).toLowerCase());
+  if (!pr) { labMsg(`no model named ${name}; the models are ${LAB.models.map((m) => labName(m.name)).join(", ")}`, "warn"); return null; }
+  try {
+    const r = await postJSON(`/api/lab/models/${encodeURIComponent(pr.name)}`, { code: pr.code }, "PUT");
+    LAB.models.push(r.model);
+    LAB.models.sort((a, b) => a.name.localeCompare(b.name));
+    labMsg(`opened the ${pr.name} preset as models/${pr.name}.shn: long/flat, settings declared; its runs count from now`, "warn");
+    return pr.name;
+  } catch (e) { labMsg(`preset ${pr.name} not opened: ${e.message}`, "bad"); return null; }
+}
+
+async function labPinsInit() {
+  if (!Array.isArray(LAB.panes.pins)) {
+    const ids = await Promise.all((LAB.defaults || []).map((s) => labInstGet(s).then((i) => i.id).catch(() => null)));
+    LAB.panes.pins = ids.filter(Boolean);
+  }
+  await Promise.all(LAB.panes.pins.map((id) => labInstGet(id).then((i) => { LAB.pinLabels[id] = i.label; }).catch(() => {})));
+}
+
+function labPinAdd() {
+  const el = $("#lab-pin-add");
+  if (!el || el.querySelector("input")) return;
+  el.innerHTML = `+<input list="lab-syms" value="${LAB.inst && !LAB.panes.pins.includes(LAB.inst.id) ? esc(LAB.sel.sym) : ""}" placeholder="SYMBOL">`;
+  const inp = el.querySelector("input");
+  inp.focus(); inp.select();
+  inp.addEventListener("keydown", async (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") return labStrip();
+    if (e.key !== "Enter") return;
+    const t = inp.value.trim().toUpperCase();
+    if (!t) return labStrip();
+    try {
+      const i = await labInstGet(t);
+      if (!LAB.panes.pins.includes(i.id)) { LAB.panes.pins.push(i.id); LAB.pinLabels[i.id] = i.label; labPanesSave(); }
+      labMsg("");
+    } catch (err) { labMsg(`${t} not pinned: ${err.message}`, "bad"); }
+    labStrip(); labPaint();
+  });
+  inp.addEventListener("blur", () => setTimeout(() => { if ($("#lab-pin-add") && document.activeElement !== inp) labStrip(); }, 150));
+}
+
+function labHomeSelect() {
+  const el = $("#lab-home");
+  if (!el) return;
+  const ms = (LAB.markets || []).filter((m) => m.home_ok);
+  el.hidden = !ms.length;
+  el.innerHTML = ms.map((m) => `<option value="${esc(m.code)}"${m.code === LAB.home ? " selected" : ""}>HOME ${esc(m.code)}</option>`).join("");
+}
+
+async function labSetHome(code) {
+  if (!code || code === LAB.home) return;
+  let mk;
+  try { mk = await postJSON("/api/markets/home", { market: code }, "PUT"); }
+  catch (e) { labMsg(`home market not changed: ${e.message}`, "bad"); labHomeSelect(); return; }
+  LAB.home = mk.home; LAB.defaults = mk.defaults || []; LAB.markets = mk.markets || LAB.markets;
+  labInstCache.clear();
+  LAB.pinLabels = {};
+  try { labTake(await getJSON("/api/lab/board")); } catch {}
+  await labPinsInit();
+  if (!$("#lab-code")) return;
+  labHomeSelect();
+  toast(`HOME MARKET ${mk.home}: bare tickers read there first; defaults ${LAB.defaults.join(", ")}`);
+  await labSetSym(LAB.inst ? LAB.inst.id : LAB.defaults[0], { model: LAB.sel.model });
+}
+
+function labStrip() {
+  const si = $("#lab-sym");
+  if (!si) return;
+  const ref = !!LAB.refused, inst = LAB.inst;
+  if (document.activeElement !== si) si.value = LAB.sel.sym || "";
+  si.classList.toggle("bad", ref);
+  const b = $("#lab-badge");
+  b.innerHTML = ref ? "REFUSED" : labBadge(inst);
+  b.classList.toggle("bad", ref);
+  b.title = inst ? `${inst.id} · ${inst.market_name} · ${inst.currency} · ${inst.periods_per_year} bars a year${inst.tradable ? ` · traded as ${inst.tradable}` : ""}` : "";
+  const rs = labResolved(inst, LAB.typed), re = $("#lab-res");
+  re.hidden = !rs.text;
+  re.className = `ss-res ${rs.kind}`;
+  re.innerHTML = rs.text;
+  re.title = rs.note || "";
+  const xi = $("#lab-xin");
+  if (document.activeElement !== xi) xi.value = LAB.cross || "";
+  $("#lab-costs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.c === LAB.costs));
+  $("#lab-pins").innerHTML = labPinsHtml(LAB.panes.pins || [], inst && inst.id, LAB.pinLabels);
+  const opts = new Set([...Object.values(LAB.pinLabels), ...(((LAB.board || {}).rows) || []).map((r) => r.symbol), ...(LAB.defaults || [])]);
+  $("#lab-syms").innerHTML = [...opts].map((s) => `<option value="${esc(s)}"></option>`).join("");
+  const dc = $("#lab-dchip"), a = inst ? LAB.audit.get(inst.id) : null;
+  dc.innerHTML = ref ? `<b>DATA</b><span class="no">✗</span> refused · nothing stored` : labAuditChip(a);
+  const inp = $("#cl-input");
+  if (inp && document.activeElement !== inp && /^LAB\b/i.test(inp.value || "LAB")) {
+    inp.value = `LAB ${LAB.sel.sym || ""}${LAB.cross ? ` VS ${LAB.cross}` : ""}`.trim();
+  }
+}
+
+async function labAuditLoad(inst) {
+  if (!inst || LAB.audit.has(inst.id)) return;
+  LAB.audit.set(inst.id, null);
+  let a;
+  try { a = await getJSON(`/api/lab/audit/${encodeURIComponent(inst.id)}`); } catch (e) { a = { error: e.message }; }
+  LAB.audit.set(inst.id, a);
+  if (LAB.inst && LAB.inst.id === inst.id && $("#lab-strip")) { labStrip(); labTopChip(); if ($("#lab-pop").classList.contains("on")) labAuditPop(true); }
+}
+
+function labAuditPop(force) {
+  const pop = $("#lab-pop"), dc = $("#lab-dchip");
+  if (!pop) return;
+  const on = force === undefined ? !pop.classList.contains("on") : force;
+  pop.classList.toggle("on", on);
+  dc.classList.toggle("open", on);
+  if (!on) return;
+  const inst = LAB.inst, a = LAB.refused ? { error: LAB.refused.error } : inst ? LAB.audit.get(inst.id) : null;
+  pop.innerHTML = labAuditHtml(a, inst, LAB.sel.sym || "");
+  const b = dc.getBoundingClientRect();
+  pop.style.top = (b.bottom + 4) + "px";
+  pop.style.left = Math.max(12, Math.min(b.right - 440, innerWidth - 452)) + "px";
+}
+
+function labTopChip() {
+  const chip = $("#lab-chip");
+  if (!chip) return;
+  const r = labRow(LAB.board, LAB.sel.model, LAB.sel.sym);
+  chip.innerHTML = LAB.refused ? `${esc(LAB.sel.sym)} · REFUSED` : labDataChip(LAB.sel.sym, LAB.inst, LAB.inst && LAB.audit.get(LAB.inst.id), r);
+  chip.title = LAB.tag.note;
+}
+
+/* ---- paint ---- */
+
 function labPaint() {
   const synth = LAB.tag.synthetic, b = LAB.board;
   const s = $("#lab-synth");
   if (s) { s.hidden = !synth; s.textContent = synth ? `SYNTHETIC PRICES · ${LAB.tag.note}` : ""; }
-  const chip = $("#lab-chip");
-  if (chip) { chip.innerHTML = labDataChip(b); chip.title = LAB.tag.note; }
+  labTopChip();
   const tag = $("#lab-tag");
   if (tag) {
     tag.className = `lab-tag ${synth ? "bad" : ""}`;
@@ -7027,12 +7858,17 @@ function labPaint() {
   const sb = $("#sb-lab");
   if (sb) sb.textContent = labStatusText(b, synth, LAB.models);
   $("#lab-mcount").textContent = `${LAB.models.length} FILES`;
-  $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, b, LAB.sel, LAB.drafts);
-  $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel, LAB.models, labRbRes());
-  $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel, LAB.models);
-  const split = (((b || {}).rows || [])[0] || {}).split;
-  $("#lab-lbt").textContent = `LEADERBOARD · TEST ${split ? split.slice(0, 4) : "2020"}→`;
+  $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, b, LAB.sel, LAB.drafts, labCols());
+  $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel, LAB.models, labRbRes(), labCols());
+  const f = { filter: LAB.lbf, pins: LAB.panes.pins || [], id: LAB.inst && LAB.inst.id };
+  $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel, LAB.models, f);
+  $("#lab-lbseg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.f === LAB.lbf));
+  const shown = labBoardRows(b, LAB.sel, f), n = new Set(shown.map((r) => r.symbol)).size;
+  $("#lab-lbm").title = `${shown.length} rows${n > 1 ? `; ${n} symbols, each deflated at its own trial count and ranked within its own group: a DSR on a lightly searched symbol is not comparable with one on a heavily searched symbol` : ""}`;
+  const split = (labRow(b, LAB.sel.model, LAB.sel.sym) || ((b || {}).rows || [])[0] || {}).split || LAB.split;
+  $("#lab-lbt").textContent = `LEADERBOARD · TEST ${String(split).slice(0, 4)}→`;
   $("#lab-prov").innerHTML = iM(LAB.prov, "LAB GATE");
+  labStrip();
   labWireRows();
 }
 
@@ -7047,27 +7883,69 @@ function labSelect(model, sym) {
   ta.disabled = !m;
   labGutter(code);
   labFname();
-  document.querySelectorAll(".lab .sym").forEach((b) => b.classList.toggle("on", b.dataset.sym === sym));
   const hyp = $("#lab-hyp");
   hyp.className = `hyp ${m && m.hypothesis ? "" : "none"}`;
   hyp.innerHTML = `<label>HYPOTHESIS</label>${m && m.hypothesis ? esc(m.hypothesis)
     : "none written. Add a '# hypothesis:' line saying what should happen; RUN refuses without one."}`;
-  const lint = (m && m.lint) || [];
+  const lint = [...((m && m.lint) || []), ...labHypLint(m && m.hypothesis, LAB.inst)];
   const le = $("#lab-lint");
   le.hidden = !lint.length;
   le.innerHTML = lint.map((w) => `<div>▸ ${esc(w)}</div>`).join("")
     + (lint.length && Object.hasOwn(LAB.drafts, model) ? `<div class="faint">checked on the saved version; SAVE to re-check</div>` : "");
   labPaint();
-  const r = labRow(LAB.board, model, sym), stale = labStale(m, r);
-  $("#lab-kvs").innerHTML = labKvHtml(r, stale);
-  $("#lab-sub").innerHTML = r ? labStressHtml(r) + labYearsHtml(r)
-    : `<div class="empty">Not run on ${esc(sym)} yet.</div>`;
-  $("#lab-pipe-m").textContent = model ? `${labName(model).toUpperCase()} · ${sym}` : "—";
-  $("#lab-pipe").innerHTML = labPipeHtml(r, stale);
-  $("#lab-why").innerHTML = labWhyHtml(r, sym, LAB.tag.synthetic || !!(r && r.data && r.data.synthetic), stale);
-  labCurves(r);
+  labPaintResult();
   labRbPaint();
   labRbLoad(model, sym, false);
+}
+
+function labPaintResult() {
+  const model = LAB.sel.model, sym = LAB.sel.sym, ref = !!LAB.refused;
+  const m = LAB.models.find((x) => x.name === model);
+  const r = ref ? null : labRow(LAB.board, model, sym), stale = labStale(m, r);
+  const rf = $("#lab-refuse");
+  if (!rf) return;
+  rf.hidden = !ref;
+  rf.innerHTML = ref ? `<b>${esc(sym)} REFUSED</b><span>The Lab would not read it, so nothing ran and nothing was counted:</span><code>${esc(LAB.refused.error)}</code>
+    <span>A ticker the Lab takes: NIFTY, RELIANCE, AAPL, ^GSPC, BTC-USD, GC=F, EURUSD=X, or a qualified NSE:INFY / US:INFY.</span>` : "";
+  $("#lab-tabs").querySelectorAll("button").forEach((b) => { b.disabled = ref; });
+  labTabSet();
+  const ccy = (LAB.inst && LAB.inst.currency) || (r && r.currency) || "";
+  $("#lab-eq-t").innerHTML = `EQUITY · ${labOne(ccy)} START${ccy ? ` (${esc(ccy)})` : ""} · LONG/FLAT · ${r ? esc(labCostShort(r.costs)) : LAB.costs === "flat" ? "FLAT 5 + 5 BPS A SIDE" : "MARKET COSTS"} · NEXT-DAY FILLS`;
+  $("#lab-eq-t").title = r && r.costs ? r.costs.name : "";
+  labPaintKv(r, stale);
+  $("#lab-sub").innerHTML = r ? labStressHtml(r) + labYearsHtml(r) : `<div class="empty">Not run on ${esc(sym)} yet.</div>`;
+  labPaintRegimes(r);
+  $("#lab-pipe-m").textContent = model ? `${labName(model).toUpperCase()} · ${sym}` : "—";
+  $("#lab-pipe").innerHTML = labPipeHtml(r, stale);
+  $("#lab-why").innerHTML = ref ? `<b>Not run on ${esc(sym)}.</b> The Lab refused the symbol; nothing was counted.`
+    : labWhyHtml(r, sym, LAB.tag.synthetic || !!(r && r.data && r.data.synthetic), stale);
+  labCurves(r);
+}
+
+function labPaintKv(r, stale) {
+  const idx = !!LAB.inst && LAB.inst.kind === "index";
+  if (stale === undefined) stale = labStale(LAB.models.find((x) => x.name === LAB.sel.model), r);
+  $("#lab-kv-idx").textContent = idx ? "INDEX" : "SERIES";
+  $("#lab-kvseg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.v === LAB.kv));
+  const cap = $("#lab-kvcap");
+  cap.innerHTML = labKvCaption(r, LAB.inst, LAB.kv, LAB.costs);
+  cap.title = cap.textContent;
+  const box = $("#lab-kvs");
+  const tr = LAB.kv === "tradable" && r && r.tradable && r.tradable.available;
+  box.className = `kvs${LAB.kv === "tradable" && !tr ? " tr" : ""}`;
+  box.innerHTML = LAB.kv === "tradable" ? labTradableHtml(r, LAB.inst) : labKvHtml(r, stale);
+}
+
+function labPaintRegimes(r) {
+  const t = $("#lab-rg-t");
+  if (!t) return;
+  const full = r && (LAB.full.get(r.id) || LAB.curves.get(r.id));
+  const rg = full && full.regimes;
+  const reg = rg && rg.registry ? rg.registry.toUpperCase() : (LAB.inst && LAB.inst.market) || "";
+  t.textContent = `REGIMES · ${reg ? `${reg} ` : ""}DATED RULES`;
+  const synth = r && r.data && r.data.synthetic;
+  $("#lab-rg-m").innerHTML = synth ? `<span class="down">SYNTHETIC</span>` : rg ? `${(rg.rows || []).length} SPAN${(rg.rows || []).length === 1 ? "" : "S"}` : "";
+  $("#lab-rg").innerHTML = r && !full ? `<div class="ft">reading the run's regime table…</div>` : labRegimesHtml(rg, r, LAB.inst);
 }
 
 async function labCurves(r) {
@@ -7086,14 +7964,14 @@ async function labCurves(r) {
     LAB.curves.set(r.id, c);
     if (LAB.curves.size > 48) LAB.curves.delete(LAB.curves.keys().next().value);
   }
-  if (still()) labDraw(r, c);
+  if (still()) { labDraw(r, c); labPaintRegimes(r); }
 }
 
 function labDraw(r, c, note = "") {
   const host = $("#lab-chart");
   if (!host) return;
   const none = $("#lab-nochart");
-  const say = !r ? (LAB.sel.model ? `NOT RUN ON ${LAB.sel.sym} · PRESS RUN` : "NO MODEL SELECTED") : c ? "" : note || "NO CURVES";
+  const say = LAB.refused ? `${LAB.sel.sym} REFUSED · NOTHING RAN` : !r ? (LAB.sel.model ? `NOT RUN ON ${LAB.sel.sym} · PRESS RUN` : "NO MODEL SELECTED") : c ? "" : note || "NO CURVES";
   none.hidden = !say;
   none.textContent = say;
   if (!LAB.chart) {
@@ -7133,6 +8011,8 @@ function labSplit() {
   if (ok) { line.style.left = x + "px"; lbl.style.left = (x - 44) + "px"; }
 }
 
+/* ---- save, run, new model ---- */
+
 async function labSaveCore(name) {
   const code = Object.hasOwn(LAB.drafts, name) ? LAB.drafts[name] : $("#lab-code").value;
   const r = await postJSON(`/api/lab/models/${encodeURIComponent(name)}`, { code }, "PUT");
@@ -7162,25 +8042,42 @@ async function labSave() {
   labMsg(msg, kind);
 }
 
+function labOffer(rs) {
+  const r = (rs || []).find((x) => x && x.split_offer);
+  return r ? { sym: r.symbol, at: r.split_offer } : null;
+}
+
 async function labRun(all) {
   const name = LAB.sel.model;
-  if (LAB.busy || (!all && !name)) return;
-  labBusy(true, all ? "running every model on NIFTY and BANKNIFTY" : `running ${name} on NIFTY and BANKNIFTY`);
-  let msg = "", kind = "";
+  if (LAB.busy || (!all && !name) || LAB.refused) return;
+  const pins = (LAB.panes.pins || []).slice();
+  const syms = all ? pins : labCols();
+  if (!syms.length) { labMsg(all ? "nothing pinned: pin a symbol with + first" : "no symbol", "warn"); return; }
+  labBusy(true, all ? `running every model on ${syms.map((s) => LAB.pinLabels[s] || s).join(", ")}` : `running ${name} on ${syms.join(" and ")}`);
+  let msg = "", kind = "", offer = null;
   try {
     if (name && Object.hasOwn(LAB.drafts, name)) await labSaveCore(name);
-    const r = all ? await postJSON("/api/lab/run_all") : await postJSON("/api/lab/run", { model: name });
-    labTake(r);
-    const left = Object.keys(LAB.drafts);
+    const body = { split: LAB.split, costs: LAB.costs };
     if (all) {
-      const sk = r.skipped || [];
-      msg = `ran ${r.ran.length} model${r.ran.length === 1 ? "" : "s"} on both indices`
+      const ran = new Set(), sk = [];
+      for (let i = 0; i < syms.length; i += 4) {
+        const r = await postJSON("/api/lab/run_all", { ...body, symbols: syms.slice(i, i + 4) });
+        labTake(r);
+        r.ran.forEach((x) => ran.add(x));
+        sk.push(...(r.skipped || []));
+      }
+      msg = `ran ${ran.size} model${ran.size === 1 ? "" : "s"} on ${syms.length} pinned symbol${syms.length === 1 ? "" : "s"} · costs ${LAB.costs.toUpperCase()}`
         + (sk.length ? `; skipped ${sk.map((s) => `${s.model}: ${s.error}`).join("; ")}` : "");
       kind = sk.length ? "warn" : "";
     } else {
+      const r = await postJSON("/api/lab/run", { ...body, model: name, symbols: syms });
+      labTake(r);
+      offer = labOffer(r.runs);
       const n = (r.runs || []).map((x) => `${x.symbol} N=${(x.trials || {}).n}`).join(", ");
-      msg = `ran ${name} · counted in the ledger (${n})`;
+      const tables = [...new Set((r.runs || []).map((x) => labCostShort(x.costs)))].join("; ");
+      msg = `ran ${name} · counted in the ledger (${n}) · charged ${tables}`;
     }
+    const left = Object.keys(LAB.drafts);
     if (left.length) { msg += ` · unsaved edits to ${left.join(", ")} were not run`; kind = "warn"; }
   } catch (e) {
     msg = `not run: ${e.message}`;
@@ -7189,7 +8086,25 @@ async function labRun(all) {
   labBusy(false);
   if (!$("#lab-code")) return;
   labSelect(LAB.sel.model, LAB.sel.sym);
-  labMsg(msg, kind);
+  if (offer) labOfferMsg(msg, offer);
+  else labMsg(msg, kind);
+}
+
+function labOfferMsg(msg, offer) {
+  labMsg(`${esc(msg)} · <b>${esc(offer.sym)}</b> has too little history before ${esc(LAB.split)} to search on. <button class="tb" id="lab-offer">SPLIT AT ${esc(offer.at)}</button> leaves enough on both sides; a new split is a new trial.`, "warn", true);
+  const b = $("#lab-offer");
+  if (b) b.onclick = () => { LAB.split = offer.at; labMsg(`split ${offer.at} for the next RUN and ROBUST: a new trial on every symbol it runs`, "warn"); };
+}
+
+function labNewDraft(base = "model") {
+  let k = 1, name = `${base}_${k}`;
+  while (LAB.models.some((m) => m.name === name)) name = `${base}_${++k}`;
+  LAB.models.push({ name, code: LAB_NEW, hypothesis: null, params: null, lint: [], draft: true });
+  LAB.drafts[name] = LAB_NEW;
+  labSelect(name, LAB.sel.sym);
+  labMsg(`new model ${name} on ${LAB.sel.sym}: write the hypothesis for ${LAB.sel.sym} first, then SAVE`, "warn");
+  const ta = $("#lab-code");
+  if (ta) { ta.focus(); ta.setSelectionRange(14, 14); }
 }
 
 function labNewModel() {
@@ -7239,7 +8154,7 @@ function labRbTake(resp) {
 }
 
 async function labRbLoad(model, sym, force) {
-  if (!model) return;
+  if (!model || LAB.refused) return;
   const k = labRbKey(model, sym), had = LAB.rob.get(k);
   if (had && !force && (had.res || had.none || had.loading)) return;
   if (!had || !had.res) LAB.rob.set(k, { loading: true });
@@ -7278,7 +8193,7 @@ function labRbWire(view) {
     if (b && !b.disabled) labRobust();
   });
   $("#lab-robust").onclick = () => labRobust();
-  document.querySelectorAll("#lab-tabs button").forEach((b) => { b.onclick = () => labTab(b.dataset.tab); });
+  document.querySelectorAll("#lab-tabs button[data-tab]").forEach((b) => { b.onclick = () => labTab(b.dataset.tab); });
   let rz = 0;
   const ro = new ResizeObserver(() => {
     cancelAnimationFrame(rz);
@@ -7290,13 +8205,13 @@ function labRbWire(view) {
 }
 
 function labTabSet() {
-  document.querySelectorAll("#lab-tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === LAB.tab));
+  document.querySelectorAll("#lab-tabs button[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === LAB.tab));
   const eq = $("#lab-eq"), rb = $("#lab-rb"), root = $(".lab");
   if (!eq || !rb) return;
-  eq.hidden = LAB.tab !== "eq";
-  rb.hidden = LAB.tab !== "rb";
+  eq.hidden = LAB.tab !== "eq" || !!LAB.refused;
+  rb.hidden = LAB.tab !== "rb" || !!LAB.refused;
   root.classList.toggle("rbt", LAB.tab === "rb");
-  if (LAB.tab !== "rb") labRbDispose();
+  if (LAB.tab !== "rb" || LAB.refused) labRbDispose();
 }
 
 function labTab(t) {
@@ -7321,16 +8236,16 @@ function labRbPaint() {
   const st = labRbState(), e = st && st.res ? st.res : null;
   const m = LAB.models.find((x) => x.name === LAB.sel.model), stale = !!e && labStale(m, e);
   const synth = !!(st && st.synthetic);
-  $("#lab-ledger").innerHTML = labLedgerHtml(LAB.board, LAB.sel, LAB.models, e);
+  $("#lab-ledger").innerHTML = labLedgerHtml(LAB.board, LAB.sel, LAB.models, e, labCols());
   const fn = labFunnelHtml(e, stale, LAB.sel);
   $("#lab-fn-m").innerHTML = fn.meta + (e && st.prov ? ` ${iM(st.prov, "ROBUSTNESS")}` : "");
-  $("#lab-fn").innerHTML = fn.body;
+  $("#lab-fn").innerHTML = LAB.refused ? `<div class="fn-empty">Nothing to check: ${esc(LAB.sel.sym)} never loaded.</div>` : fn.body;
   const vd = $("#lab-vd");
   vd.hidden = !e;
   vd.innerHTML = labRbVerdictHtml(e, stale);
-  $("#lab-tm").innerHTML = st && st.loading ? "READING THE LATEST ROBUSTNESS RUN" : labRbMeta(e, synth, stale);
+  $("#lab-tm").innerHTML = LAB.refused ? "REFUSED · NOTHING RAN" : st && st.loading ? "READING THE LATEST ROBUSTNESS RUN" : labRbMeta(e, synth, stale);
   labRbArmLabel();
-  if (LAB.tab !== "rb") return;
+  if (LAB.tab !== "rb" || LAB.refused) return;
   labRbDispose();
   const host = $("#lab-rb");
   if (!e) {
@@ -7339,12 +8254,15 @@ function labRbPaint() {
     if (LAB.busy) host.querySelectorAll(".lab-robust").forEach((b) => { b.disabled = true; });
     return;
   }
-  host.innerHTML = labRbHtml(e, { dim: LAB.dim, show3: LAB.show3, stale, synthetic: synth, note: st.note });
+  const want = LAB.cross && e.cross && e.cross.symbol !== LAB.cross ? LAB.cross : null;
+  host.innerHTML = labRbHtml(e, { dim: LAB.dim, show3: LAB.show3, stale, synthetic: synth, note: st.note,
+                                  cross: want, crossRow: want ? labRow(LAB.board, e.model, want) : null });
   host.querySelectorAll("#lab-dim button").forEach((b) => {
     b.onclick = () => { if (b.disabled || LAB.dim === b.dataset.d) return; LAB.dim = b.dataset.d; labRbPaint(); };
   });
   const t3 = host.querySelector("#lab-v3 .v3-t button");
   if (t3) t3.onclick = () => { LAB.show3 = !LAB.show3; labRbPaint(); };
+  labPanesApply();
   labRbDraw(e, false);
 }
 
@@ -7362,8 +8280,8 @@ function labRbDraw(e, resize) {
     labRbSvg("#lab-hm-b", (W, H) => labHeatSvg(W, H, g.build_sharpe, "build", g, lim));
     labRbSvg("#lab-hm-t", (W, H) => labHeatSvg(W, H, g.test_sharpe, "test", g, lim));
   }
-  if (e.trade_mc && e.trade_mc.equity) {
-    labRbSvg("#lab-mc-c", (W, H) => labMcSvg(e.trade_mc, W, H));
+  if (e.trade_mc && e.trade_mc.equity && $("#lab-mc-c")) {
+    labRbSvg("#lab-mc-c", (W, H) => labMcSvg(e.trade_mc, W, H, e.currency));
     labRbSvg("#lab-mc-d", (W) => labDdSvg(e.trade_mc, W));
   }
   if ($("#lab-re-c")) labRbSvg("#lab-re-c", (W, H) => labReSvg(e.random_entry, W, H));
@@ -7418,8 +8336,10 @@ function labRbArmLabel() {
   document.querySelectorAll(".lab .lab-robust").forEach((b) => {
     b.classList.toggle("arm", on);
     b.textContent = on ? "CONFIRM ROBUST" : "ROBUST";
-    b.disabled = LAB.busy || !LAB.sel.model;
+    b.disabled = LAB.busy || !LAB.sel.model || !!LAB.refused;
   });
+  const run = $("#lab-run");
+  if (run) run.disabled = LAB.busy || !!LAB.refused;
 }
 
 function labRbDisarm() {
@@ -7434,7 +8354,7 @@ function labRbDisarm() {
 
 async function labRobust() {
   const name = LAB.sel.model, sym = LAB.sel.sym, key = labRbKey(name, sym);
-  if (!name || LAB.busy) return;
+  if (!name || LAB.busy || LAB.refused) return;
   if (!LAB.arm || LAB.arm.key !== key || Object.hasOwn(LAB.drafts, name)) {
     labRbDisarm();
     if (Object.hasOwn(LAB.drafts, name)) {
@@ -7445,17 +8365,18 @@ async function labRobust() {
       labSelect(name, sym);
     }
     const m = LAB.models.find((x) => x.name === name);
-    const text = labRbPlan(m, sym).text;
+    const text = `${labRbPlan(m, sym, LAB.cross).text} Costs ${LAB.costs.toUpperCase()}.`;
     LAB.arm = { key, text, timer: setTimeout(labRbDisarm, 15000) };
     labMsg(text, "warn");
     labRbArmLabel();
     return;
   }
   labRbDisarm();
-  labBusy(true, `robustness: searching ${name} on ${sym}, then the other index`);
+  labBusy(true, `robustness: searching ${name} on ${sym}, then the cross-check ${LAB.cross || ""}`);
   let msg = "", kind = "";
   try {
-    const r = await postJSON("/api/lab/robustness", { model: name, symbol: sym });
+    const r = await postJSON("/api/lab/robustness", { model: name, symbol: sym, cross: LAB.cross || null,
+                                                       split: LAB.split, costs: LAB.costs });
     const got = labRbTake(r), res = got.res;
     LAB.rob.set(labRbKey(res.model, res.symbol), got);
     labTake(await getJSON("/api/lab/board"));
@@ -7476,6 +8397,38 @@ async function labRobust() {
   labSelect(LAB.sel.model, LAB.sel.sym);
   labMsg(msg, kind);
 }
+
+/* ---- command verbs: LAB SYM [model] [vs SYM], ROBUST, RUN / RUN ALL, and the old BT/WF/MC/BTL/SWARM ---- */
+
+function labCommand(args, o = {}) {
+  const p = labParseCmd(args, LAB.models);
+  if (state.view === "lab" && $("#lab-code")) {
+    if (p.symbol) {
+      labSetSym(p.symbol, { model: p.model, cross: p.cross }).then(() => { if (o.robust && LAB.sel.model) labRobust(); });
+      return p;
+    }
+    const go = async () => {
+      if (p.cross) await labSetCross(p.cross);
+      if (p.model) { const m = await labResolveModel(p.model); if (m) labSelect(m, LAB.sel.sym); }
+      if (o.robust && LAB.sel.model) labRobust();
+    };
+    go();
+    return p;
+  }
+  show("lab", { symbol: p.symbol || undefined, model: p.model, cross: p.cross, robust: !!o.robust });
+  return p;
+}
+
+function labRunCmd(args) {
+  if (state.view !== "lab" || !$("#lab-code")) { toast("RUN works in the Lab: type LAB first", "err"); return; }
+  labRun((args || []).some((t) => /^all$/i.test(t)));
+}
+
+function labMoved(cmd, args) {
+  toast(`${cmd.toUpperCase()} has moved to the Lab: models are scored there with the gate, and ROBUST does the walk-forward, Monte Carlo and settings search. The rule builder stays as BLD.`);
+  labCommand(args);
+}
+/* ---- end command verbs ---- */
 
 const RENDER = {
   pulse: renderPulse, chart: renderChart, chain: renderChain, payoff: renderPayoff,
@@ -7769,8 +8722,8 @@ function updateStatusbar() {
 /* ---------- command palette ---------- */
 
 const PALETTE_HINTS = ["oc NIFTY", "pay NIFTY iron_condor", "iv BANKNIFTY",
-  "qnt NIFTY", "swarm NIFTY", "c RELIANCE 1y", "news RELIANCE", "vol SBIN",
-  "bt NIFTY momentum", "scr banks rsi<40", "tape", "alert NIFTY > 24000"];
+  "qnt NIFTY", "lab AAPL vs QQQ", "c RELIANCE 1y", "news RELIANCE", "vol SBIN",
+  "lab NIFTY golden_cross", "scr banks rsi<40", "tape", "alert NIFTY > 24000"];
 
 function openPalette() {
   $("#palette-backdrop").hidden = false;
@@ -7791,7 +8744,7 @@ const CODE_ALIAS = { OPT: "oc", PRT: "portfolio", PLS: "pulse", ANL: "analyse",
                      ANA: "brief", BRF: "brief", QNT: "qnt", SCR: "screener",
                      SIG: "signals", FII: "fiidii", OIC: "oicharts", OIE: "oieod",
                      MAP: "heatmap", CAL: "calendar", WSP: "workspace",
-                     VOL: "iv", FLW: "volume", NWS: "news", BTL: "backtest",
+                     VOL: "iv", FLW: "volume", NWS: "news", BTL: "btl", BLD: "backtest",
                      MLS: "mlstudio", PAY: "payoff", MAC: "macro", LAB: "lab" };
 
 /* ---------- plugins ----------
@@ -7859,14 +8812,17 @@ function runCommand(line) {
     iv: () => show("iv", { symbol: sym }),
     vol: () => show("volume", { symbol: sym }), volume: () => show("volume", { symbol: sym }),
     n: () => show("news", { symbol: sym }), news: () => show("news", { symbol: sym }),
-    bt: () => show("backtest", { symbol: sym }), wf: () => show("backtest", { symbol: sym }),
-    mc: () => show("backtest", { symbol: sym }),
+    lab: () => labCommand(tok.slice(1)), robust: () => labCommand(tok.slice(1), { robust: true }),
+    run: () => labRunCmd(tok.slice(1)),
+    bt: () => labMoved("bt", tok.slice(1)), wf: () => labMoved("wf", tok.slice(1)),
+    mc: () => labMoved("mc", tok.slice(1)), btl: () => labMoved("btl", tok.slice(1)),
+    bld: () => show("backtest", { symbol: sym }),
     qnt: () => show("viz", { symbol: sym }), viz: () => show("viz", { symbol: sym }),
     ml: () => show("mlstudio", { symbol: sym }), mls: () => show("mlstudio", { symbol: sym }),
     brf: () => show("brief", { symbol: sym }), brief: () => show("brief", { symbol: sym }),
     surface: () => show("viz", { symbol: sym, tab: "surface" }),
     greeks: () => show("viz", { symbol: sym, tab: "greeks" }),
-    swarm: () => show("viz", { symbol: sym, tab: "swarm" }),
+    swarm: () => labMoved("swarm", tok.slice(1)),
     tape: () => show("tape"), live: () => show("tape"),
     wsp: () => show("workspace"), work: () => show("workspace"), workspace: () => show("workspace"),
     scr: () => show("screener"), screen: () => show("screener"),
@@ -7881,7 +8837,7 @@ function runCommand(line) {
   };
   if (Object.hasOwn(route, cmd)) route[cmd]();
   else if (Object.hasOwn(RENDER, cmd)) show(cmd, sym && SYMBOL_VIEWS.has(cmd) ? { symbol: sym } : {});
-  else toast(`Unknown command "${cmd}" — try oc, pay, iv, c, news, bt, tape`, "err");
+  else toast(`Unknown command "${cmd}" — try oc, pay, iv, c, news, lab, tape`, "err");
 }
 window.runCommand = runCommand;
 
