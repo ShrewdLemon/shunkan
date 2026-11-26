@@ -1965,6 +1965,7 @@ body.lab-dragging.dh, body.lab-dragging.dh * { cursor: row-resize !important; }
 .lab .symstrip { display: flex; align-items: center; gap: 7px; padding: 4px 10px; min-height: 26px; flex-wrap: wrap; row-gap: 4px;
   border-bottom: 1px solid var(--stroke-soft); background: var(--bg-panel); font-size: 10px; min-width: 0; }
 .lab .ss-k { color: var(--blue); font-size: 9px; letter-spacing: .12em; white-space: nowrap; }
+.lab .ss-g { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .lab .ss-in { width: 104px; background: var(--bg); border: 1px solid var(--stroke); color: var(--amber); font: 600 11px var(--mono);
   padding: 1px 6px; height: 18px; text-transform: uppercase; outline: 0; letter-spacing: .04em; }
 .lab .ss-in:focus { border-color: var(--amber); }

@@ -7411,8 +7411,8 @@ async function renderLab(view, params = {}) {
         <span class="ss-vs">VS</span>
         <input class="ss-in x" id="lab-xin" list="lab-syms" spellcheck="false" autocomplete="off" title="Cross-check: the same code and settings run here too. Defaults to the market's peer; type any symbol to override.">
         <span class="ss-sep"></span>
-        <span class="ss-k" title="The cost table a RUN charges. The preset is part of the run's fingerprint, so changing it makes the next RUN a new trial.">COSTS</span>
-        <span class="seg" id="lab-costs"><button data-c="market" title="Dated costs of the market: India futures STT, exchange, stamp, SEBI, GST; US SEC Section 31 and FINRA TAF; others a stated bps">MARKET</button><button data-c="flat" title="5 bps commission + 5 bps slippage a side, the Lab's stage-1 costs">FLAT 5+5</button></span>
+        <span class="ss-g"><span class="ss-k" title="The cost table a RUN charges. The preset is part of the run's fingerprint, so changing it makes the next RUN a new trial.">COSTS</span>
+        <span class="seg" id="lab-costs"><button data-c="market" title="Dated costs of the market: India futures STT, exchange, stamp, SEBI, GST; US SEC Section 31 and FINRA TAF; others a stated bps">MARKET</button><button data-c="flat" title="5 bps commission + 5 bps slippage a side, the Lab's stage-1 costs">FLAT 5+5</button></span></span>
         <span class="ss-sep"></span>
         <span class="ss-k pk">PINNED</span>
         <span class="ss-pins" id="lab-pins"></span>
@@ -7525,10 +7525,10 @@ function labChrome() {
   const sb = $("#statusbar"), credit = sb && sb.querySelector("a");
   if (credit) {
     const span = elv("span", "", "LAB"), sep = elv("span", "status-sep");
-    const hint = elv("span", "faint", "DRAG A RULE · DOUBLE-CLICK RESETS · ▾ ⤢ · ESC"), sep2 = elv("span", "status-sep");
     span.id = "sb-lab";
-    [span, sep, hint, sep2].forEach((x) => sb.insertBefore(x, credit));
-    onTeardown(() => { [span, sep, hint, sep2].forEach((x) => x.remove()); });
+    span.title = "Panes: drag a rule to resize, double-click it to reset; ▾ collapses a panel, ⤢ maximises it (Esc returns)";
+    [span, sep].forEach((x) => sb.insertBefore(x, credit));
+    onTeardown(() => { [span, sep].forEach((x) => x.remove()); });
   }
   const hint = $(".cmdline .cl-hint");
   if (hint) {
