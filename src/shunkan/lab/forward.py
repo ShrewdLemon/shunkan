@@ -42,6 +42,7 @@ import json
 import math
 import re
 import uuid
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -74,6 +75,8 @@ ASSUMED = [
     "positions start flat at promotion; a long signal held at promotion is entered at the first "
     "forward open",
     "position size: whole units of the instrument at the run's capital, no lots or margin",
+    "fixed per-order fees (brokerage, a commission, the TAF cap) are charged on each order's own "
+    "notional, not as a fraction of the cost table's capital",
     "the risk governor sees one P&L number: its loss limit is on total forward P&L, not per day",
     f"a bar is traded and marked only once it is complete: a later bar exists, or it is {GRACE_MIN} "
     "minutes past the rule's close; a bar marked is never marked again",
@@ -94,6 +97,8 @@ ASSUMED_INTRADAY = [
     f"the model's indicators see up to {WARMUP_SESSIONS} sessions before promotion; those bars "
     "are never traded",
     "position size: whole units at the run's capital, no lots or margin",
+    "fixed per-order fees (brokerage, a commission, the TAF cap) are charged on each order's own "
+    "notional, not as a fraction of the cost table's capital",
     "the risk governor checks every entry; the model's own exits are always booked; it sees "
     "equity at each session's close, so a loss limit acts from the next entry",
 ]
@@ -524,13 +529,13 @@ class Forward:
             if not (math.isfinite(o) and o > 0):
                 new.append({"type": "skip", "bar": key, "why": "no data: no open price, no order"})
             else:
-                rates = costing.day_rates(model, t.tz_localize(None) if t.tzinfo else t, o)
-                buy, sell = rates["buy_bps"] / 1e4, rates["sell_bps"] / 1e4
+                day = t.tz_localize(None) if t.tzinfo else t
                 if tripped and st["qty"] > 0 and meta["limits"].get("flatten_on_trip", True):
-                    new.append(_fill(st, key, Side.SELL, st["qty"], o, sell, "flatten on trip"))
+                    new.append(_fill(st, key, Side.SELL, st["qty"], o,
+                                     _rates(model, day, o, st["qty"] * o)[1], "flatten on trip"))
                 elif target != st["held"]:
                     eq = st["cash"] + st["qty"] * o
-                    want = int(max(eq, 0.0) * target // (o * (1.0 + buy))) if target > 0 else 0
+                    want = _units(max(eq, 0.0) * target, o, model, day, 0) if target > 0 else 0
                     delta = want - st["qty"]
                     if not delta:
                         st["held"] = target
@@ -544,8 +549,8 @@ class Forward:
                                     "qty": abs(delta), "at": "open", "allowed": dec.allowed,
                                     "reason": dec.reason.value, "detail": dec.detail})
                         if dec.allowed:
-                            closed = _fill(st, key, side, abs(delta), o, buy if delta > 0 else sell,
-                                           "signal", target)
+                            frac = _rates(model, day, o, abs(delta) * o)[0 if delta > 0 else 1]
+                            closed = _fill(st, key, side, abs(delta), o, frac, "signal", target)
                             new.append(closed)
                             if closed.get("trade_net") is not None:
                                 gov.observe_round_trip(closed["trade_net"])
@@ -617,15 +622,16 @@ class Forward:
             for tr in sim.trades:
                 k, x = loc[pd.Timestamp(tr.entry_time)], loc[pd.Timestamp(tr.exit_time)]
                 d, E, X = int(tr.direction), float(tr.entry_price), float(tr.exit_price)
-                cin = (buy[m] if d > 0 else sell[m])[k]
-                cout = (sell[m] if d > 0 else buy[m])[x]
+                ein = 0 if d > 0 else 1
                 side = Side.BUY if d > 0 else Side.SELL
                 back = Side.SELL if d > 0 else Side.BUY
                 kk, xk = _bar_key(at[k], "1m"), _bar_key(at[x], "1m")
-                qty = int(max(st["cash"], 0.0) // (E * (1.0 + cin)))
+                qty = _units(max(st["cash"], 0.0), E, model, day, ein)
                 if qty <= 0:
                     new.append({"type": "skip", "bar": kk, "why": "equity below one unit"})
                     continue
+                cin = _rates(model, day, E, qty * E)[ein]
+                cout = _rates(model, day, X, qty * X)[1 - ein]
                 secs = at[k].timestamp()
                 dec = gov.check(0, side, qty, None, Tick(token=0, ltp=E, mode="ltp"), st["qty"],
                                 int(secs * 1e9), now=secs)
@@ -741,6 +747,32 @@ class Forward:
                                                "verdict", "alarm")}
                        | {k: v["stats"].get(k) for k in ("sessions", "pnl", "pnl_pct", "trades")})
         return lab_mod.clean(out)
+
+
+def _rates(model, day, price: float, notional: float) -> tuple[float, float]:
+    """Buy and sell fractions of one order of `notional` on `day`. The cost
+    table turns fixed per-order fees (brokerage, a commission, the TAF cap)
+    into fractions at its own capital, as if the whole capital traded; a
+    forward run's orders are their own size, so those fees are charged on
+    the order's notional instead."""
+    if "capital" in model.settings and notional > 0:
+        model = replace(model, settings={**model.settings, "capital": float(notional)})
+    r = costing.day_rates(model, pd.Timestamp(day), price)
+    return r["buy_bps"] / 1e4, r["sell_bps"] / 1e4
+
+
+def _units(budget: float, price: float, model, day, side: int) -> int:
+    """Whole units whose notional and charges, fixed fees on that notional
+    included, fit the budget."""
+    if not (budget > 0 and price > 0):
+        return 0
+    q = int(budget // (price * (1.0 + _rates(model, day, price, budget)[side])))
+    while q > 0:
+        n = int(budget // (price * (1.0 + _rates(model, day, price, q * price)[side])))
+        if n >= q:
+            return q
+        q = n
+    return 0
 
 
 def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, why: str,

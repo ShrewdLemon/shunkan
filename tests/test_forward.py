@@ -113,10 +113,11 @@ def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     assert fill["bar"] == str(d0.date()) and fill["at"] == "open"
     o = float(nxt["open"].iloc[0])
     model = costing.model_for(lab.instrument("NIFTY"), "market")
-    buy = costing.day_rates(model, d0, o)["buy_bps"] / 1e4
     cap = costing.CAPITAL
     assert fill["price"] == pytest.approx(o)
-    assert fill["qty"] == int(cap // (o * (1 + buy)))
+    assert fill["qty"] == fw._units(cap, o, model, d0, 0)
+    buy = fw._rates(model, d0, o, fill["qty"] * o)[0]
+    assert fill["qty"] * o * (1 + buy) <= cap < (fill["qty"] + 1) * o * (1 + buy)
     assert fill["cost_bps"] == pytest.approx(buy * 1e4)
     marks = [r for r in rows if r["type"] == "mark"]
     assert [m["bar"] for m in marks] == [str(d.date()) for d in nxt.index]
@@ -144,6 +145,21 @@ def test_daily_bar_marked_only_once_its_session_is_over(tmp_path, monkeypatch):
     assert "note" not in f.run_due()["runs"][0]
     m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
     assert m["bar"] == str(d1.date()) and m["close"] == pytest.approx(float(final.loc[d1, "close"]))
+
+
+def test_fixed_fees_charged_on_the_order_not_the_cost_tables_capital(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"], capital=10_000.0)["id"]
+    nxt = _extend(box, 2)
+    f.run_due()
+    fill = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "fill"][0]
+    model = costing.model_for(lab.instrument("NIFTY"), "market")
+    assert model.settings["capital"] == costing.CAPITAL and model.settings["brokerage"] == 20.0
+    notional = fill["qty"] * fill["price"]
+    parts = costing.day_rates(model, nxt.index[0], fill["price"])["parts"]
+    variable = sum(b for k, (b, _) in parts.items() if k not in ("brokerage", "gst")) / 1e4
+    assert fill["cost"] - notional * variable >= 20.0
+    assert fill["cost_bps"] > 20.0 and notional + fill["cost"] <= 10_000.0
 
 
 def _restate(box, n, f, seed=8):
