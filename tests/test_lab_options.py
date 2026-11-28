@@ -146,6 +146,65 @@ def test_short_straddle_matches_hand_computed_pnl_with_costs():
     assert t.capital_basis.startswith("assumed")
 
 
+def test_trade_lot_is_the_contracts_own_bhavcopy_lot_not_the_trade_date_rule():
+    rows, settle, _ = _history()
+    d, e = pd.Timestamp("2025-01-09"), pd.Timestamp("2025-01-16")
+    rows["lot"] = np.where(rows["expiry"] <= e, 25.0, 75.0)
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    spec = models.normalise(STRADDLE)
+    t = eng.trade(spec, d, eng.spread_model(spec))
+    assert (t.lot, t.lot_source) == (25, "bhavcopy contract lot")
+    cal = models.normalise({**STRADDLE, "structure": "calendar", "side": "long",
+                            "strikes": {"by": "atm", "right": "CE", "far_dte": 14}})
+    assert eng.trade(cal, d, eng.spread_model(cal)) is None
+    assert any("different contract lots" in n for n in eng.notes)
+    rows.loc[(rows["expiry"] == e) & (rows["date"] >= pd.Timestamp("2025-01-14")), "lot"] = 50.0
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    assert eng.trade(spec, d, eng.spread_model(spec)) is None
+    assert any("lot changed while the trade was open" in n for n in eng.notes)
+
+
+def test_rule_lot_is_labelled_as_the_trade_date_rule():
+    eng, _, _ = _engine()
+    spec = models.normalise(STRADDLE)
+    t = eng.trade(spec, pd.Timestamp("2025-01-09"), eng.spread_model(spec))
+    assert t.lot == 75 and "in force on the trade date 2025-01-09" in t.lot_source
+    assert any("lot from the dated rule" in n for n in eng.notes)
+
+
+def test_stock_settlement_never_reads_the_adjusted_history_close(monkeypatch):
+    from shunkan.lab.options import data
+
+    rows, _, _ = _history()
+    seen = {}
+    monkeypatch.setattr(data, "history_close", lambda code: pd.Series([1.0], index=[pd.Timestamp("2025-01-16")]))
+    def underlying(sym, days, root, hist):
+        seen[sym] = hist
+        return {}
+
+    monkeypatch.setattr(data, "underlying", underlying)
+    Engine(resolve("RELIANCE"), rows=rows)
+    Engine(resolve("NIFTY"), rows=rows)
+    assert seen["RELIANCE"] is None and seen["NIFTY"] is not None
+
+
+def test_surface_lot_is_one_only_when_every_shown_expiry_carries_it(monkeypatch):
+    from shunkan.lab.options import data
+    from shunkan.server import routes_options
+
+    day = pd.Timestamp("2024-12-02")
+    e1, e2 = pd.Timestamp("2024-12-05"), pd.Timestamp("2025-01-02")
+    monkeypatch.setattr(data, "contract_lots", lambda sym, days, root=None, typed=None: {(day, e1): 25, (day, e2): 75})
+    out = {"date": "2024-12-02", "expiries": [{"expiry": "2024-12-05"}, {"expiry": "2025-01-02"}]}
+    lot, src, lots = routes_options._lots("NIFTY", out, "NSE")
+    assert lot is None and "different lots" in src and lots == {"2024-12-05": 25, "2025-01-02": 75}
+    lot, src, _ = routes_options._lots("NIFTY", {**out, "expiries": [{"expiry": "2024-12-05"}]}, "NSE")
+    assert (lot, src) == (25, "bhavcopy contract lot")
+    monkeypatch.setattr(data, "contract_lots", lambda sym, days, root=None, typed=None: {})
+    lot, src, _ = routes_options._lots("NIFTY", out, "NSE")
+    assert lot == 75 and "IN-153" in src and "trade date" in src
+
+
 def test_stop_exits_on_the_first_full_mark_past_the_loss():
     eng, _, _ = _engine()
     spec = models.normalise({**STRADDLE, "exits": {"stop_pct": 1}})

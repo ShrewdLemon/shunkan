@@ -181,15 +181,20 @@ class Engine:
         self.charge, self.charge_name = CHARGES[self.market]
         self.sym = data.fo_symbol(inst)
         self.root = root
+        self.supplied = rows is not None
         if rows is None:
             rows, self.src = data.iv_rows(self.sym, None, None, root, greeks=True)
         else:
             self.src = {"source": "caller-supplied rows", "verified": False}
         self.book = Book(rows)
         self.index = pd.DatetimeIndex(self.book.days)
+        self._lots: dict[str, dict] = {}
+        if self.supplied:
+            self._lots[""] = data.contract_lots(self.sym, None, typed=rows) if "lot" in rows else {}
         self.hist = None
         if settle is None:
-            self.hist = data.history_close(inst.code) if self.market == "india" else None
+            index_like = self.market == "india" and inst.kind == "index"
+            self.hist = data.history_close(inst.code) if index_like else None
             exp_days = sorted({e for v in self.book.expiries.values() for e in v})
             settle = data.underlying(self.sym, [e.date() for e in exp_days], root, self.hist)
         self.settle = {pd.Timestamp(k).normalize(): v for k, v in settle.items()}
@@ -275,6 +280,30 @@ class Engine:
 
     # -- one trade -------------------------------------------------------------------------------
 
+    def _month_lots(self, d: pd.Timestamp) -> dict:
+        if self.supplied:
+            return self._lots[""]
+        key = f"{d:%Y-%m}"
+        if key not in self._lots:
+            days = [x.date() for x in self.book.days if f"{x:%Y-%m}" == key]
+            self._lots[key] = data.contract_lots(self.sym, days, self.root)
+        return self._lots[key]
+
+    def lot(self, d: pd.Timestamp, expiries) -> tuple[int | None, str]:
+        """The legs' own contract lot from that day's bhavcopy, else the dated rule."""
+        got = self._month_lots(d)
+        known = {got[(d, e)] for e in expiries if (d, e) in got}
+        if len(known) > 1:
+            return None, ("legs carried different contract lots on the entry day; one lot a leg "
+                          "would not be the structure, those entries dropped")
+        if known:
+            return known.pop(), "bhavcopy contract lot"
+        lot, src = data.rule_lot(self.sym, d.date(), "NSE" if self.market == "india" else self.inst.market)
+        if lot is not None:
+            self.notes.add("lot from the dated rule on the trade date where the bhavcopy names none "
+                           "(a contract listed before a lot change can carry the previous lot)")
+        return lot, src
+
     def _settle(self, e: pd.Timestamp) -> tuple[float | None, str | None]:
         """The underlying's close on expiry day; a listed expiry that is not a session (a
         holiday moved it earlier) settles on the last session before it."""
@@ -326,7 +355,7 @@ class Engine:
         q0 = [self.book.traded(d, e, k, r) for e, r, k, _ in legs]
         if any(q is None for q in q0):
             return None
-        lot, lot_src = data.lot_on(self.sym, d.date(), "NSE" if self.market == "india" else self.inst.market)
+        lot, lot_src = self.lot(d, sorted({e for e, *_ in legs}))
         if lot is None:
             self.notes.add(lot_src)
             return None
@@ -414,6 +443,11 @@ class Engine:
         if day not in self.index:
             j = min(self.index.searchsorted(day), len(self.index) - 1)
             day = self.index[j]
+        later = self._month_lots(day)
+        if any(later.get((day, e), lot) != lot for e in {e for e, *_ in legs}):
+            self.notes.add("a contract's lot changed while the trade was open (a corporate action "
+                           "adjusts strike and lot); those trades dropped")
+            return None
         a, b = days.get(day, (0.0, 0.0))
         days[day] = (a + (xc_val - prev) * lot - ec, b + (xf_val - prev) * lot - es)
         self.notes |= notes
