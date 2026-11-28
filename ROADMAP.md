@@ -4,7 +4,7 @@ Shunkan is a universal derivatives and quant terminal. You pick the market. Ever
 
 ## Shipped
 
-- **Lab** (`LAB`, or `LAB AAPL vs QQQ`): write a model, test it on any symbol, and get judged by a gate that can say no.
+- **Lab** (`LAB`, or `LAB US:AAPL vs US:QQQ`): write a model, test it on any symbol, and get judged by a gate that can say no.
   - **Gate:** deflated Sharpe at the true trial count, plus a timing test.
   - **Robustness:** parameter map (2D/3D), walk-forward, trade Monte Carlo, random entries, jitter, probability of overfitting, survival funnel.
   - **Markets:** NSE, BSE, US, crypto, FX and futures, with dated costs, expiry calendars and lot sizes for India and the US, each rule sourced.

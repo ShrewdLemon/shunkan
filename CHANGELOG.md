@@ -5,7 +5,7 @@
 Shunkan is now a universal terminal: you pick the market, and India and the US are both first-class.
 
 ### Lab
-- **Models and the gate.** Write a model, run it on any symbol (`LAB`, `LAB AAPL vs QQQ`), and get a verdict from deflated Sharpe at the true trial count plus a timing test. Every run is kept and counted in one trial ledger per instrument, whichever spelling it was typed with.
+- **Models and the gate.** Write a model, run it on any symbol (`LAB`, `LAB US:AAPL vs US:QQQ`), and get a verdict from deflated Sharpe at the true trial count plus a timing test. Every run is kept and counted in one trial ledger per instrument, whichever spelling it was typed with.
 - **Robustness.** Parameter map (2D/3D) with plateau score, probability of overfitting by CSCV, walk-forward, trade Monte Carlo, random entries, jitter and a survival funnel, read at today's trial count.
 - **Markets.** NSE, BSE, US, crypto, FX and futures behind one instrument id (`NSE:`, `BSE:`, `US:`, `CRYPTO:`, `FX:`, `FUT:`); a bare ticker reads on the home market when it lists it.
 - **Dated rules.** Costs, expiry calendars and lot sizes for India and the US come from a dated, sourced rules registry; Lab costs are charged by instrument and trade date.
