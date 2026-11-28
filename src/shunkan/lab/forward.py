@@ -74,7 +74,11 @@ ASSUMED = [
     "forward open",
     "position size: whole units of the instrument at the run's capital, no lots or margin",
     "the risk governor sees one P&L number: its loss limit is on total forward P&L, not per day",
+    "a past bar restated by a clean ratio (a split or bonus) scales the units held, a fraction "
+    "paid as cash at that close; restated lower by up to 20% otherwise is read as a dividend and "
+    "credited as cash at the last marked close (inferred); any other restatement stops the run",
 ]
+SAME_TOL, SPLIT_TOL, DIV_FLOOR = 1e-4, 1e-3, 0.8
 WARMUP_SESSIONS = 20
 GRACE_MIN = 30
 ASSUMED_INTRADAY = [
@@ -485,13 +489,17 @@ class Forward:
         idx = px.index if bars == "1d" else (px.index.tz_localize("UTC") if px.index.tz is None
                                             else px.index.tz_convert("UTC"))
         st = _state(meta, rows)
+        new = []
+        adj = _rebase(st, px, np.array([str(t.date()) for t in idx]))
+        if adj:
+            _adjust(st, adj)
+            new.append(adj)
         inst = resolve(meta["instrument"])
         fp = meta["fingerprint"]["cost_table"]
         model = costing.model_for(inst, fp["preset"], fp.get("settings"))
-        gov = _governor(meta, rows)
+        gov = _governor(meta, rows + new)
         tripped = gov.tripped
         cap = meta["capital"]
-        new = []
         for i in range(1, len(px)):
             t = idx[i]
             if t <= after or (st["last_mark"] is not None and t <= st["last_mark"]):
@@ -748,8 +756,73 @@ def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, w
     return row
 
 
+def _ratio(r: float) -> tuple[int, int] | None:
+    """`r` (new units per old) as p:q with the smaller side at most 10, the
+    shape of a split, bonus or reverse split; None when it is not one."""
+    flip = r < 1.0
+    x = 1.0 / r if flip else r
+    for q in range(1, 11):
+        p = round(x * q)
+        if p > q and abs(x * q / p - 1.0) <= SPLIT_TOL:
+            return (q, p) if flip else (p, q)
+    return None
+
+
+def _rebase(st: dict, px: pd.DataFrame, keys: np.ndarray) -> dict | None:
+    """An adjusted price source (yfinance auto_adjust, the store's rebase onto
+    its newest capture) restates every past bar after a split or dividend,
+    while the ledger holds the units it bought. Compare the last marked close
+    with the source's close for that bar now and book the difference, so a
+    1:1 bonus is not a 50% loss and a dividend is not dropped."""
+    ref = st.get("ref")
+    if ref is None:
+        return None
+    key, was = ref
+    hit = np.flatnonzero(keys == key)
+    now = float(px["close"].iloc[hit[-1]]) if len(hit) else float("nan")
+    if not (math.isfinite(now) and now > 0):
+        raise LedgerError(f"the price source has no close for {key}, the last marked bar, so a "
+                          "split or dividend since then cannot be checked; not advanced")
+    f = now / was
+    if abs(f - 1.0) <= SAME_TOL:
+        return None
+    q = int(st["qty"])
+    row = {"type": "adjust", "basis_bar": key, "close_was": was, "close_now": now, "factor": f,
+           "qty_before": q, "qty_after": q, "cash": 0.0, "ratio": 1.0}
+    if q == 0:
+        return {**row, "kind": "restated", "why": "the source restated past bars; nothing held"}
+    pq = _ratio(1.0 / f)
+    if pq:
+        r = pq[0] / pq[1]
+        after = int(math.floor(q * r + 1e-9))
+        if after < 1:
+            raise LedgerError(f"a {pq[0]}:{pq[1]} restatement of {key} leaves less than one unit "
+                              "held; not advanced")
+        return {**row, "kind": "split", "ratio": r, "split": f"{pq[0]}:{pq[1]}", "qty_after": after,
+                "cash": (q * r - after) * now,
+                "why": f"{key} restated x{f:.6g}: a split or bonus of {pq[0]} units for every "
+                       f"{pq[1]} held (inferred); units scaled, a fraction paid as cash at that "
+                       "close (assumed); unit risk limits scale with it"}
+    if DIV_FLOOR <= f < 1.0:
+        return {**row, "kind": "dividend", "cash": q * was * (1.0 - f),
+                "why": f"{key} restated x{f:.6g}, read as a dividend of {was * (1.0 - f):.6g} a unit "
+                       "(inferred), credited as cash at the last marked close (assumed)"}
+    raise LedgerError(f"the price source restated {key} from {was:.6g} to {now:.6g} (x{f:.6g}): not "
+                      "a clean split ratio nor a dividend, so the units held cannot be carried "
+                      "over; not advanced")
+
+
+def _adjust(st: dict, r: dict) -> None:
+    st["qty"] = int(r["qty_after"])
+    st["cash"] += float(r["cash"])
+    if st.get("trade") and r["cash"]:
+        st["trade"]["out"] += float(r["cash"])
+    st["ref"] = (r["basis_bar"], float(r["close_now"]))
+
+
 def _state(meta: dict, rows: list[dict]) -> dict:
-    st = {"cash": float(meta["capital"]), "qty": 0, "target": 0.0, "held": 0.0, "last_mark": None}
+    st = {"cash": float(meta["capital"]), "qty": 0, "target": 0.0, "held": 0.0, "last_mark": None,
+          "ref": None}
     for r in rows:
         t = r.get("type")
         if t == "fill":
@@ -760,13 +833,22 @@ def _state(meta: dict, rows: list[dict]) -> dict:
             st["target"] = float(r["target"])
         elif t == "mark":
             st["last_mark"] = _ts(r["bar"], meta["bars"])
+            st["ref"] = (r["bar"], float(r["close"]))
+        elif t == "adjust":
+            _adjust(st, r)
     return st
 
 
 def _governor(meta: dict, rows: list[dict]) -> RiskGovernor:
     """The governor as the ledger left it: a trip stays latched, the peak and
-    the losing streak are replayed, so a restart cannot re-arm it."""
-    lim = meta["limits"]
+    the losing streak are replayed, so a restart cannot re-arm it. Unit
+    limits scale with every split booked, so they keep meaning the same
+    money."""
+    lim = dict(meta["limits"])
+    units = math.prod(float(r["ratio"]) for r in rows if r.get("type") == "adjust")
+    for u in ("max_position", "max_order_qty"):
+        if u in lim and units != 1.0:
+            lim[u] = max(1, int(math.ceil(lim[u] * units - 1e-9)))
     gov = RiskGovernor(limits_from_dict({k: v for k, v in lim.items()
                                           if k in limits_to_dict(RiskLimits())}))
     for r in rows:

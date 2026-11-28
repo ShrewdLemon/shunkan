@@ -120,6 +120,71 @@ def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     assert f.run_due()["runs"][0]["added"] == 0
 
 
+def _restate(box, n, f, seed=8):
+    """n more bars continuing the last close, then every bar before them
+    restated x f, as an adjusted source does after a split or dividend."""
+    last = box["px"].index[-1]
+    more = _frame(last + pd.Timedelta(days=1), n, seed=seed)
+    more[["open", "high", "low", "close"]] *= float(box["px"]["close"].iloc[-1]) / float(more["open"].iloc[0])
+    old = box["px"].copy()
+    old[["open", "high", "low", "close"]] *= f
+    box["px"] = pd.concat([old, more])
+    return more
+
+
+def test_split_or_bonus_scales_units_not_equity(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    before = f.show(fid)["stats"]
+    q = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]["qty"]
+    more = _restate(box, 3, 0.5)
+    more[["open", "high", "low", "close"]] *= 0.5
+    box["px"].loc[more.index] = more
+    assert "error" not in f.run_due()["runs"][0]
+    rows = f._ledger(f._meta(fid)).rows()
+    adj = [r for r in rows if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["kind"] == "split" and adj[0]["split"] == "2:1"
+    assert adj[0]["qty_after"] == 2 * q and adj[0]["cash"] == 0.0
+    s = f.show(fid)
+    assert s["status"] == "active" and s["risk"]["tripped"] is None
+    assert abs(s["stats"]["pnl_pct"] - before["pnl_pct"]) < 0.06
+    assert [r["qty"] for r in rows if r["type"] == "mark"][-1] == 2 * q
+    f.run_due()
+    assert len([r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]) == 1
+    assert fw._ratio(1 / 0.5) == (2, 1) and fw._ratio(1 / 10) == (1, 10) and fw._ratio(1.1) == (11, 10)
+    assert fw._ratio(1 / 0.98) is None and fw._ratio(1 / 0.73) is None
+
+
+def test_dividend_restatement_credited_as_cash(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    _restate(box, 2, 0.98)
+    f.run_due()
+    adj = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["kind"] == "dividend" and adj[0]["qty_after"] == m["qty"]
+    assert adj[0]["cash"] == pytest.approx(m["qty"] * m["close"] * 0.02)
+    assert "inferred" in adj[0]["why"]
+    nxt = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-2]
+    assert nxt["cash"] == pytest.approx(m["cash"] + adj[0]["cash"])
+
+
+def test_unexplained_restatement_stops_the_run(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    n = len(f._ledger(f._meta(fid)).rows())
+    _restate(box, 2, 0.73)
+    res = f.run_due()["runs"][0]
+    assert "not a clean split ratio nor a dividend" in res["error"]
+    assert len(f._ledger(f._meta(fid)).rows()) == n
+
+
 def test_ledger_append_only_and_pre_promotion_bars_refused(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"])["id"]
