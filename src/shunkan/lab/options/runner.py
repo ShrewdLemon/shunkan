@@ -529,7 +529,8 @@ class Engine:
     def trades(self, spec: dict, spread: fills.SpreadModel, every_day: bool = False,
                start=None) -> list[Trade]:
         """The rule's trades, one at a time; every_day=True opens one on every session instead
-        (the timing pool), weekday filter ignored."""
+        (the timing pool), weekday filter ignored. A rule entry still open when the data ends
+        holds the one position to the end, so it is counted once and nothing opens after it."""
         wd = spec["entry"]["weekday"]
         out, free = [], pd.Timestamp.min
         for d in self.book.days:
@@ -537,10 +538,13 @@ class Engine:
                 continue
             if not every_day and (d <= free or (wd is not None and d.weekday() != wd)):
                 continue
+            was = self.open_at_end
             t = self.trade(spec, d, spread)
             if t is not None:
                 out.append(t)
                 free = t.exit
+            elif not every_day and self.open_at_end > was:
+                break
         return out
 
     def series(self, trades: list[Trade]) -> pd.DataFrame:

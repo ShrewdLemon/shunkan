@@ -303,6 +303,19 @@ def test_spread_counts_are_the_rules_own_fills_not_the_timing_pool(tmp_path):
     assert f"assumed spread on {2 * n} of the rule's fills" in " ".join(r["assumptions"])
 
 
+def test_open_at_end_is_one_position_and_nothing_opens_after_it():
+    rows, settle, _ = _history(end="2025-06-30")
+    rows = rows[rows["date"] <= pd.Timestamp("2025-06-25")]
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    spec = models.normalise({**STRADDLE, "entry": {"dte": 20, "dte_tol": 10}})
+    tr = eng.trades(spec, eng.spread_model(spec))
+    after = [d for d in eng.book.days if d > tr[-1].exit]
+    assert len(after) > 1 and all(eng.trade(spec, d, eng.spread_model(spec)) is None for d in after)
+    eng.open_at_end = 0
+    eng.trades(spec, eng.spread_model(spec))
+    assert eng.open_at_end == 1
+
+
 def test_grid_with_two_axes_counts_every_cell_and_gives_pbo(tmp_path):
     eng, _, _ = _engine(start="2024-01-01", end="2025-06-30")
     lab = OptionsLab(tmp_path / "olab", TrialLedger(None))
