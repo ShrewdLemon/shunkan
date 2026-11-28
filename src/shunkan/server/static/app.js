@@ -6380,9 +6380,10 @@ function labModelsHtml(models, board, sel, drafts = {}, syms = null) {
     const ran = rs.some(Boolean), stale = rs.some((r) => labStale(m, r));
     const pass = rs.some((r) => r && r.passes && !labStale(m, r));
     const edited = m.draft || Object.hasOwn(drafts, m.name);
+    const mb = (/^\s*#\s*bars\s*:\s*(\d+m)\b/im.exec(edited && Object.hasOwn(drafts, m.name) ? drafts[m.name] : m.code || "") || [])[1];
     return `<div class="mrow ${m.name === sel.model ? "on" : ""}" data-m="${esc(m.name)}">
       <span class="st ${stale ? "stale" : pass ? "pass" : ran ? "fail" : ""}"${stale ? ` title="${LAB_STALE}"` : ""}></span>
-      <span class="nm" title="models/${esc(m.name)}.shn">${esc(labName(m.name))}${edited ? " *" : ""}</span>
+      <span class="nm" title="models/${esc(m.name)}.shn${mb ? ` · minute-bar model: runs in LAB --bars ${esc(mb)}, not here` : ""}">${esc(labName(m.name))}${edited ? " *" : ""}${mb ? ` <small class="faint">${esc(mb.toUpperCase())}</small>` : ""}</span>
       ${rs.map((r, i) => `<span class="sr${m.name === sel.model && cols[i] === sel.sym ? " cur" : ""}" title="${esc(cols[i])} test Sharpe">${labF2(r && r.test_sharpe)}</span>`).join("")}</div>`;
   }).join("");
 }
@@ -7371,8 +7372,11 @@ function labPaneWire(view) {
 
 /* ---------- LAB view ---------- */
 
+/* The bar frequency is per visit: only LAB --bars and the 1D/1M segments ask for minute
+   bars; every other way in (chart LAB, SAVE TO LAB, presets, swarm, the rail) is daily. */
 async function renderLab(view, params = {}) {
-  if ((LAB.bars || "1d") !== "1d") return renderLabBars(view, params);
+  LAB.bars = String(params.bars || "1d").toLowerCase();
+  if (LAB.bars !== "1d") return renderLabBars(view, params);
   view.classList.add("lab-view");
   view.innerHTML = `<div class="lab">
   <div class="lab-synth" id="lab-synth" hidden></div>
@@ -7550,7 +7554,7 @@ function labWire() {
   $("#lab-runall").onclick = () => labRun(true);
   $("#lab-new").onclick = labNewModel;
   $("#lab-promote").onclick = () => labPromote();
-  $("#lab-bars").onclick = (e) => { const b = e.target.closest("button[data-b]"); if (b && b.dataset.b !== "1d") { LAB.bars = b.dataset.b; show("lab", { symbol: LAB.sel.sym || undefined, model: LAB.sel.model || undefined }); } };
+  $("#lab-bars").onclick = (e) => { const b = e.target.closest("button[data-b]"); if (b && b.dataset.b !== "1d") show("lab", { symbol: LAB.sel.sym || undefined, model: LAB.sel.model || undefined, bars: b.dataset.b }); };
   const code = $("#lab-code");
   code.addEventListener("input", () => {
     const name = LAB.sel.model, m = LAB.models.find((x) => x.name === name);
@@ -8057,9 +8061,31 @@ function labOffer(rs) {
   return r ? { sym: r.symbol, at: r.split_offer } : null;
 }
 
+/* A model whose header writes "# bars: 1m" is a minute-bar model: the daily RUN and ROBUST
+   would ignore that header, score it on daily bars and count the trial. */
+function labMinuteOf(name) {
+  const code = Object.hasOwn(LAB.drafts, name) ? LAB.drafts[name] : (LAB.models.find((x) => x.name === name) || {}).code;
+  return s5BarsOf(code);
+}
+
+async function labMinuteRefuse(name) {
+  const b = labMinuteOf(name);
+  if (!b) return false;
+  if (Object.hasOwn(LAB.drafts, name)) {
+    try { await labSaveCore(name); } catch (e) { labMsg(`not saved: ${e.message}`, "bad"); return true; }
+    if (!$("#lab-code")) return true;
+    labSelect(name, LAB.sel.sym);
+  }
+  labMsg(`not run: ${esc(name)} writes <b># bars: ${esc(b)}</b>, a minute-bar model. The daily Lab would score it on daily bars and count the trial. <button class="tb" id="lab-tomin">OPEN IN LAB · ${esc(b.toUpperCase())}</button>`, "warn", true);
+  const btn = $("#lab-tomin");
+  if (btn) btn.onclick = () => show("lab", { symbol: LAB.sel.sym || undefined, model: name, bars: b });
+  return true;
+}
+
 async function labRun(all) {
   const name = LAB.sel.model;
   if (LAB.busy || (!all && !name) || LAB.refused) return;
+  if (!all && await labMinuteRefuse(name)) return;
   const pins = (LAB.panes.pins || []).slice();
   const syms = all ? pins : labCols();
   if (!syms.length) { labMsg(all ? "nothing pinned: pin a symbol with + first" : "no symbol", "warn"); return; }
@@ -8368,6 +8394,7 @@ function labRbDisarm() {
 async function labRobust() {
   const name = LAB.sel.model, sym = LAB.sel.sym, key = labRbKey(name, sym);
   if (!name || LAB.busy || LAB.refused) return;
+  if (await labMinuteRefuse(name)) { labRbDisarm(); return; }
   if (!LAB.arm || LAB.arm.key !== key || Object.hasOwn(LAB.drafts, name)) {
     labRbDisarm();
     if (Object.hasOwn(LAB.drafts, name)) {
@@ -8421,17 +8448,17 @@ function labCommand(args, o = {}) {
     const eq = String(args[bi]).split("=")[1];
     bars = String(eq || args[bi + 1] || "").toLowerCase();
     args.splice(bi, eq ? 1 : 2);
-    if (!/^\d+[md]$/.test(bars)) { toast(`--bars takes 1d, 1m, 5m, 15m or 30m (got "${bars}")`, "err"); return null; }
+    if (!s5BarsOk(bars, LI.bars)) { toast(`--bars takes ${["1d", ...(LI.bars.length ? LI.bars : S5_BARS.slice(1))].join(", ")} (got "${bars}")`, "err"); return null; }
   }
   const p = labParseCmd(args, LAB.models);
-  if (bars && bars !== (LAB.bars || "1d")) {
-    LAB.bars = bars;
-    show("lab", { symbol: p.symbol || undefined, model: p.model });
+  const inMin = state.view === "lab" && !!$("#li-root");
+  if (bars && bars !== (inMin ? LAB.bars : "1d")) {
+    show("lab", { symbol: p.symbol || undefined, model: p.model, bars });
     return p;
   }
-  if ((LAB.bars || "1d") !== "1d") {
-    if (state.view === "lab" && $("#li-root") && !p.symbol) { if (p.model) { LI.sel = p.model; liLoadRun(); } return p; }
-    show("lab", { symbol: p.symbol || undefined, model: p.model });
+  if (inMin) {
+    if (!p.symbol) { if (p.model) liSelect(p.model); return p; }
+    show("lab", { symbol: p.symbol, model: p.model, bars: LAB.bars });
     return p;
   }
   if (state.view === "lab" && $("#lab-code")) {
@@ -8640,7 +8667,40 @@ function s5Days(dte) {
   return [...new Set(Array.from({ length: 11 }, (_, i) => Math.round((i * n) / 10)))];
 }
 
-function s5StratParts(r, ccy) {
+/* The newest run that matches: the API lists runs in file order (oldest first) and a new run
+   is appended; ISO stamps compare as text, and a tie goes to the later entry. */
+function s5Latest(runs, pred) {
+  let best = null;
+  (runs || []).forEach((r) => { if (pred(r) && (!best || String(r.ts || "") >= String(best.ts || ""))) best = r; });
+  return best;
+}
+
+/* A stored minute-bar run with today's verdict: the list row is re-judged at the shared trial
+   count, the stored record is not. Today's DSR, PASS and N replace the at-run ones, which are
+   kept; a run with no saved returns to re-judge keeps its own and says so. */
+function s5Rejudge(rec, hit) {
+  if (!rec || !hit || !hit.trials) return rec;
+  const at = { dsr: rec.dsr, passes: !!rec.passes, trials: rec.trials || {} };
+  if (!s5ok(hit.dsr)) return { ...rec, at_run: { ...at, only: true } };
+  return { ...rec, dsr: hit.dsr, passes: !!hit.passes, trials: hit.trials, at_run: at };
+}
+
+/* What the verdict line says about the gate when the stored words were written at an older
+   trial count: today's count rules, the at-run words are named as such. */
+function s5WhyNow(r) {
+  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
+  const A = r.at_run, n = (r.trials || {}).n, n0 = A && (A.trials || {}).n;
+  if (!A || A.only || n === n0 || r.passes) return why;
+  const keep = A.passes ? [] : why.split(/;\s*(?:and\s+)?/).filter((x) => x && !/sharpe does not survive/i.test(x));
+  const dsr = s5ok(r.dsr) && r.dsr > 0.95 ? [] : [`the deflated Sharpe ${s5f(r.dsr, 2)} is under the 0.95 bar at today's ${n ?? "—"} trials (${s5f(A.dsr, 2)} at ${n0 ?? "—"} when run)`];
+  return [...keep, ...dsr].join("; and ") || why;
+}
+
+const S5_BARS = ["1d", "1m", "5m", "15m", "30m"];
+const s5BarsOk = (b, offered) => ["1d", ...((offered || []).length ? offered : S5_BARS.slice(1))].includes(String(b || "").toLowerCase());
+const s5BarsOf = (code) => { const b = String(s5Directive(code, "bars") || "").toLowerCase(); return b && b !== "1d" ? b : null; };
+
+function s5StratParts(r, ccy, atRun = false) {
   const b = r.build || {}, t = r.test || {};
   const sum = (a, k) => { const v = [b, t].map((x) => (x[a] || {})[k]).filter(s5ok); return v.length ? v.reduce((p, q) => p + q, 0) : null; };
   const trades = [b.trades, t.trades].filter(s5ok).reduce((p, q) => p + q, 0);
@@ -8665,7 +8725,7 @@ function s5StratParts(r, ccy) {
   const ent = (r.spec || {}).entry || {}, entK = Object.keys(ent).filter((k) => ent[k] !== null && ent[k] !== undefined);
   const cal = entK.length > 0 && entK.every((k) => /^(dte|dte_tol|weekday)$/.test(k));
   const calWhat = [s5ok(ent.dte) ? `${ent.dte}${s5ok(ent.dte_tol) ? `±${ent.dte_tol}` : ""} days to expiry` : "", ent.weekday ? `on ${ent.weekday}` : ""].filter(Boolean).join(", ");
-  const verdict = `<b class="${pass ? "ok" : "no"}">${pass ? "Passes the gate." : "Not tradable yet."}</b> `
+  const verdict = `<b class="${pass ? "ok" : "no"}">${pass ? (atRun ? "Passed the gate at the run." : "Passes the gate.") : "Not tradable yet."}</b> `
     + (said ? `${said}${pass ? "." : `, but ${s5Why(why, r, cal)}.`}` : esc(why));
   const row = (k, v, extra = "") => `<div class="r"><span>${k}</span><span>${v}${extra}</span></div>`;
   const money = (v) => `<span class="${s5cls(v)}">${s5money(v, ccy, true)}</span>`;
@@ -8674,7 +8734,8 @@ function s5StratParts(r, ccy) {
     + row("NET P&amp;L · 1 LOT · AT CLOSE", money(net))
     + row(`${nAss ? '<span class="lbl-assumed">ASSUMED</span>' : ""}WITH SPREAD`, money(sp))
     + row("SHARPE · TEST", s5f(r.test_sharpe, 2))
-    + row(`DEFLATED SHARPE · ${esc(n ?? "—")} TRIAL${n === 1 ? "" : "S"}`, `<span class="${s5ok(r.dsr) ? (r.dsr > 0.95 ? "pos" : "neg") : ""}">${s5f(r.dsr, 2)}</span>`)
+    + row(`DEFLATED SHARPE · ${esc(n ?? "—")} TRIAL${n === 1 ? "" : "S"}${atRun ? " AT RUN" : ""}`, `<span class="${s5ok(r.dsr) ? (r.dsr > 0.95 ? "pos" : "neg") : ""}">${s5f(r.dsr, 2)}</span>`,
+      atRun ? `<small data-tip="${esc(`gate and deflated Sharpe as judged when this run was made${r.ts ? ` (${String(r.ts).slice(0, 16).replace("T", " ")})` : ""}; option runs are not re-judged as more trials are counted, so a later trial on ${r.label || "the instrument"} raises the bar without changing this figure`)}">ⓘ</small>` : "")
     + row("TIMING p · RANDOM ENTRY", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`,
       cal && !r.timing_significant ? `<small data-tip="${esc(`The rule enters on the calendar only (${calWhat}), so a random entry date with the same structure and exits is the same bet: like buy-and-hold in the daily Lab, it fails this test by design. ${(r.timing || {}).method || ""}`)}">CALENDAR RULE · FAILS BY DESIGN ⓘ</small>` : `<small data-tip="${esc((r.timing || {}).method || "")}">ⓘ</small>`)
     + row("MAX DRAWDOWN · TEST · 1 LOT", `<span class="neg">${s5money(((t.close || {}).max_drawdown), ccy)}</span>`)
@@ -8693,14 +8754,20 @@ function s5StratParts(r, ccy) {
   return { verdict, kl, spec, curve, assumedSpread: nAss > 0, spreadWord, trades };
 }
 
-/* The API's rejection reasons, deflation first in the approved wording; a calendar rule's
-   timing failure is named as by design rather than read as a finding. */
+/* The API's rejection reasons, deflation first in the approved wording (only where the Sharpe
+   sits at or under the luck bar: DSR <= 0.5); a calendar rule's timing failure is named as by
+   design rather than read as a finding. */
 function s5Why(why, r, cal) {
   const parts = String(why || "").split(/;\s*(?:and\s+)?/).map((x) => x.trim()).filter(Boolean);
   const n = (r.trials || {}).n, lbl = r.label || r.symbol || "";
   const out = [], tail = [];
   parts.forEach((x) => {
-    if (/sharpe does not survive/i.test(x)) out.unshift(`the Sharpe is nowhere near what the best of ${esc(n ?? "—")} ${esc(lbl)} trial${n === 1 ? "" : "s"} scores by luck (DSR ${s5f(r.dsr, 2)})`);
+    if (/sharpe does not survive/i.test(x)) {
+      const tr = `${esc(n ?? "—")} ${esc(lbl)} trial${n === 1 ? "" : "s"}`;
+      out.unshift(!s5ok(r.dsr) || r.dsr < 0.05 ? `the Sharpe is nowhere near what the best of ${tr} scores by luck (DSR ${s5f(r.dsr, 2)})`
+        : r.dsr <= 0.5 ? `the Sharpe is below what the best of ${tr} scores by luck (DSR ${s5f(r.dsr, 2)})`
+        : `the Sharpe beats what the best of ${tr} scores by luck, but the deflated Sharpe ${s5f(r.dsr, 2)} is under the 0.95 bar`);
+    }
     else if (/timing/i.test(x) && cal) tail.push("a calendar rule fails the random-entry timing test by design");
     else out.push(esc(x));
   });
@@ -8777,7 +8844,8 @@ function s5ChipsHtml(c) {
 function s5FwdBand(row) {
   if (row.alarm === true) return /decay|below/i.test(row.verdict || "") ? ["below", "BELOW BAND"] : ["above", "ABOVE BAND"];
   if (row.alarm === false) return ["inside", "INSIDE BAND"];
-  return ["wait", "BEFORE FIRST LOOK"];
+  const L = row.looks || [];
+  return L.length && row.next_look !== L[0] ? ["wait", "NO VERDICT"] : ["wait", "BEFORE FIRST LOOK"];
 }
 
 function s5FwdListHtml(runs, sel) {
@@ -8952,7 +9020,7 @@ async function renderOptLab(view, params = {}) {
   view.classList.add("lab-view");
   const sym = String(params.symbol || state.symbol || "").toUpperCase();
   const my = ++OPTL.seq;
-  Object.assign(OPTL, { sym, inst: null, S: null, Serr: null, H: null, Herr: null, Merr: null, run: null, runErr: null, scen: null, scenErr: null, pos: null, day: 0,
+  Object.assign(OPTL, { sym, inst: null, S: null, Serr: null, H: null, Herr: null, Merr: null, run: null, runErr: null, scen: null, scenErr: null, pos: null, day: 0, busy: false,
                         wait: { S: true, H: true, M: true, run: true } });
   view.innerHTML = `<div class="lab s5" id="ol-root">
   <div class="s5-row top" id="ol-top">
@@ -9043,7 +9111,7 @@ const olLabel = () => (OPTL.inst && OPTL.inst.label) || OPTL.sym;
 
 async function olPickRun() {
   const id = OPTL.inst && OPTL.inst.id;
-  const hit = OPTL.runs.find((r) => r.model === OPTL.model && r.instrument === id);
+  const hit = s5Latest(OPTL.runs, (r) => r.model === OPTL.model && r.instrument === id);
   OPTL.run = null; OPTL.runErr = null;
   if (!hit) return;
   try { OPTL.run = await getJSON(`/api/options/runs/${encodeURIComponent(hit.id)}`); } catch (e) { OPTL.runErr = e.message; }
@@ -9058,7 +9126,7 @@ function olHead() {
   const when = S ? (S.history === "stored" ? `EOD ${s5dmy(S.date).toUpperCase()}` : `${esc(String(S.history || "").toUpperCase())} · ${s5dmy(S.date).toUpperCase()}`)
     : W.S ? "READING" : [noHist ? "LIVE CHAIN ONLY" : "", /offline/i.test(OPTL.Serr || "") ? "OFFLINE" : "NO SURFACE"].filter(Boolean).join(" · ");
   s5Set("s5-chip", I ? `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} OPTIONS · ${esc(I.currency)} · ${when}` : W.M ? `${esc(OPTL.sym)} · …` : `${esc(OPTL.sym)} · REFUSED`);
-  s5Sb(S ? `STORE · ${String(S.source || "").split(/[,(]/)[0].trim()}` : W.S ? "OPT LAB" : "NO SURFACE");
+  s5Sb(S ? `${S.history === "stored" ? "STORE" : "LIVE"} · ${String(S.source || "").split(/[,(]/)[0].trim()}` : W.S ? "OPT LAB" : "NO SURFACE");
   const sv = s5Surface(S || {});
   const beta = ((sv.fitted[0] || {}).fit || {}).beta;
   s5Set("ol-surf-t", `VOL SURFACE · <b>${esc(olLabel())}</b>${S ? ` · ${s5dmy(S.date).toUpperCase()}` : ""}${s5ok(beta) ? ` · SABR β ${beta}` : ""}`);
@@ -9131,6 +9199,8 @@ function olStrategy() {
   const r = OPTL.run, ccy = olCcy(), m = OPTL.models.find((x) => x.name === OPTL.model) || {};
   const runBtn = $("#ol-run");
   if (runBtn) runBtn.disabled = OPTL.busy || !OPTL.model;
+  const sel = $("#ol-model");
+  if (sel) sel.disabled = !!OPTL.busy;
   if (OPTL.busy) { s5Set("ol-st-v", `<span class="s5-wait in">testing ${esc(s5name(OPTL.model))} on ${esc(olLabel())}: a counted trial</span>`); return; }
   if (OPTL.wait && (OPTL.wait.M || OPTL.wait.run)) {
     s5Set("ol-st-v", `<span class="s5-wait in">${OPTL.wait.M ? "reading the option models" : `reading the last ${esc(s5name(OPTL.model))} run on ${esc(olLabel())}`}</span>`);
@@ -9145,7 +9215,7 @@ function olStrategy() {
     s5Set("ol-eq", `<div class="nd-note">No run, no equity curve.</div>`);
     return;
   }
-  const p = s5StratParts(r, ccy);
+  const p = s5StratParts(r, ccy, true);
   s5Set("ol-st-v", p.verdict + (OPTL.runErr ? `<span class="sub">${esc(OPTL.runErr)}</span>` : ""));
   s5Set("ol-st-k", p.kl);
   s5Set("ol-st-s", p.spec);
@@ -9175,21 +9245,22 @@ function olEq() {
 
 async function olRun() {
   if (OPTL.busy || !OPTL.model || !$("#ol-root")) return;
+  const my = OPTL.seq, model = OPTL.model, tok = OPTL.runTok = (OPTL.runTok || 0) + 1;
   OPTL.busy = true; OPTL.runErr = null;
   olStrategy();
-  const my = OPTL.seq;
   try {
-    const r = await postJSON("/api/options/run", { symbol: OPTL.sym, model: OPTL.model });
+    const r = await postJSON("/api/options/run", { symbol: OPTL.sym, model });
     if (my !== OPTL.seq) return;
-    OPTL.run = r;
-    OPTL.runs = [{ id: r.id, model: r.model, instrument: r.instrument }, ...OPTL.runs];
+    OPTL.runs = [...OPTL.runs, { id: r.id, ts: r.ts, model: r.model, instrument: r.instrument }];
     toast(`${s5name(r.model)} on ${r.label}: counted in the ledger (N=${(r.trials || {}).n ?? "—"})`);
+    if (r.model === OPTL.model) OPTL.run = r;
   } catch (e) {
-    if (my !== OPTL.seq) return;
+    if (my !== OPTL.seq || model !== OPTL.model) return;
     OPTL.run = null; OPTL.runErr = e.message;
+  } finally {
+    if (tok === OPTL.runTok) OPTL.busy = false;
+    if (my === OPTL.seq && $("#ol-root")) olStrategy();
   }
-  OPTL.busy = false;
-  olStrategy();
 }
 
 async function olScenario() {
@@ -9275,7 +9346,7 @@ async function renderLabBars(view, params = {}) {
   view.classList.add("lab-view");
   const my = ++LI.seq, b = liBars();
   LI.sym = String(params.symbol || state.symbol || LAB.defaults[0] || "").toUpperCase();
-  LI.run = null; LI.inst = null; LI.close = null; LI.open = null;
+  LI.run = null; LI.inst = null; LI.close = null; LI.open = null; LI.busy = false;
   if (params.model) LI.sel = String(params.model);
   view.innerHTML = `<div class="lab s5" id="li-root"><div class="s5-row fill">
     <section class="s5-col l" id="li-cl">
@@ -9321,9 +9392,9 @@ async function renderLabBars(view, params = {}) {
   $("#li-run").onclick = () => liRun();
   $("#li-new").onclick = () => liNewModel();
   $("#li-promote").onclick = () => liPromote();
-  $("#li-mlist").onclick = (e) => { const r = e.target.closest(".mrow[data-m]"); if (r) { LI.sel = r.dataset.m; liLoadRun(); } };
+  $("#li-mlist").onclick = (e) => { const r = e.target.closest(".mrow[data-m]"); if (r) liSelect(r.dataset.m); };
   $("#li-chips").onclick = (e) => { const c = e.target.closest("button[data-k]"); if (c && !c.classList.contains("on")) liChip(c.dataset.k, c.dataset.v || null); };
-  $("#li-bars").onclick = (e) => { const c = e.target.closest("button[data-b]"); if (c && c.dataset.b !== liBars()) { LAB.bars = c.dataset.b; show("lab", { symbol: LI.sym || undefined }); } };
+  $("#li-bars").onclick = (e) => { const c = e.target.closest("button[data-b]"); if (c && c.dataset.b !== liBars()) show("lab", { symbol: LI.sym || undefined, bars: c.dataset.b }); };
   onView(window, "keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); liRun(); } });
   const [mm, ex, inst] = await Promise.all([getJSON("/api/lab/models").catch((e) => ({ error: e.message, models: [] })),
     getJSON("/api/intraday/examples").catch(() => ({ examples: [], bars: [] })),
@@ -9349,6 +9420,12 @@ async function renderLabBars(view, params = {}) {
 const liModel = () => LI.models.find((m) => m.name === LI.sel) || LI.ex.find((m) => m.name === LI.sel) || null;
 const liSaved = (name) => LI.models.some((m) => m.name === name);
 
+function liSelect(name) {
+  if (LI.busy) { liMsg(`a run is in progress: ${LI.sel} stays selected until it lands`, "busy"); return; }
+  LI.sel = name;
+  liLoadRun();
+}
+
 function liMsg(text, kind = "", html = false) {
   const el = $("#li-msg");
   if (!el) return;
@@ -9365,7 +9442,7 @@ async function liLoadRun() {
   try {
     const rs = (await getJSON(`/api/intraday/runs?symbol=${encodeURIComponent(LI.inst.id)}`)).runs || [];
     const hit = rs.find((r) => r.model === LI.sel && r.bars === liBars());
-    if (hit) LI.run = await getJSON(`/api/intraday/runs/${encodeURIComponent(hit.id)}`);
+    if (hit) LI.run = s5Rejudge(await getJSON(`/api/intraday/runs/${encodeURIComponent(hit.id)}`), hit);
   } catch (e) { liMsg(`runs did not load: ${e.message}`, "bad"); }
   if (my !== LI.seq || !$("#li-root")) return;
   liPaint();
@@ -9412,7 +9489,7 @@ function liPaint() {
     s5Set("li-gate-m", "—"); s5Set("li-kv-m", "—"); s5Set("li-tod-m", "—"); s5Set("li-dist-m", "—");
     return;
   }
-  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
+  const why = s5WhyNow(r);
   const net = (r.test || {}).total_return, M = liMoney(r);
   const lost = M ? (s5ok(M.net) ? `${M.net >= 0 ? "made" : "lost"} ${s5money(Math.abs(M.net), M.ccy)} a ${M.unit} after costs` : "")
     : s5ok(net) ? `${net >= 0 ? "made" : "lost"} ${s5pct(Math.abs(net), 1)} of capital after costs` : "";
@@ -9431,7 +9508,9 @@ function liPaint() {
       : row("NET RETURN AFTER COSTS", `<span class="${s5cls(T.total_return)}">${s5pct(T.total_return, 2, true)}</span>`)
         + row("GROSS RETURN BEFORE COSTS", `<span class="${s5cls(r.gross_test_return)}">${s5pct(r.gross_test_return, 2, true)}</span>`))
     + row("SHARPE · BUILD, ANNUALISED", `<span class="${s5cls(r.build_sharpe)}">${s5f(r.build_sharpe, 2)}</span>`, `${r.periods_note || ""}; built before ${r.split}. Session open-to-close hold, test: ${s5f(r.hold_sharpe, 2)}`)
-    + row(`DEFLATED SHARPE · ${esc(t.n ?? "—")} TRIAL${t.n === 1 ? "" : "S"}`, `<span class="${s5ok(r.dsr) && r.dsr > 0.95 ? "pos" : "neg"}">${s5f(r.dsr, 2)}</span>`, t.source || "")
+    + row(`DEFLATED SHARPE · ${esc(t.n ?? "—")} TRIAL${t.n === 1 ? "" : "S"}${r.at_run && r.at_run.only ? " AT RUN" : ""}`, `<span class="${s5ok(r.dsr) && r.dsr > 0.95 ? "pos" : "neg"}">${s5f(r.dsr, 2)}</span>`,
+      [t.source || "", r.at_run ? (r.at_run.only ? "no saved returns to re-judge: the figure as judged when the run was made"
+        : `today's count; when run: ${(r.at_run.trials || {}).n ?? "—"} trials, DSR ${s5f(r.at_run.dsr, 2)}, ${r.at_run.passes ? "PASS" : "FAIL"}`) : ""].filter(Boolean).join("\n"))
     + row("TIMING p · SESSION BLOCKS", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`, `null: ${r.timing_method || ""}; ${r.n_permutations ?? "—"} random placements`)
     + row(`TEST SHARPE · ${esc(sp)}→`, `<span class="${s5cls(r.test_sharpe)}">${s5f(r.test_sharpe, 2)}</span>`)
     + (M ? row("MAX DRAWDOWN", `<span class="neg">${s5money(M.dd, M.ccy)}</span>`)
@@ -9531,7 +9610,6 @@ function liLayout() { if ($("#li-root")) { liTod(); liDist(); } }
    that already names this bar frequency. */
 function liNewModel() {
   const tpl = `# hypothesis: \n# bars: ${liBars()}\nlong_when(change(close, 20) > 0)\n`, t0 = Date.now();
-  LAB.bars = "1d";
   show("lab", { symbol: LI.sym || undefined });
   const tick = () => { if ($("#lab-new") && LAB.models.length) labNewModel(tpl); else if (Date.now() - t0 < 8000) setTimeout(tick, 150); };
   setTimeout(tick, 150);
@@ -9547,10 +9625,10 @@ async function liSaveIfNeeded(m) {
 async function liRun(code) {
   const m = liModel();
   if (LI.busy || !m || !LI.inst || !$("#li-root")) return;
+  const my = LI.seq, tok = LI.runTok = (LI.runTok || 0) + 1;
   LI.busy = true;
   liMsg(code ? `editing models/${m.name}.shn and running it: a new trial` : `running ${m.name} on ${LI.inst.label} at ${liBars()}`, "busy");
   liPaint();
-  const my = LI.seq;
   try {
     await liSaveIfNeeded(m);
     if (code !== undefined) {
@@ -9560,15 +9638,16 @@ async function liRun(code) {
     }
     const res = await postJSON("/api/lab/run", { model: m.name, symbols: [LI.inst.id], bars: liBars(), costs: LAB.costs || "market" }, "POST");
     if (my !== LI.seq) return;
-    LI.run = (res.runs || [])[0] || null;
-    const n = ((LI.run || {}).trials || {}).n;
+    const got = (res.runs || [])[0] || null, n = ((got || {}).trials || {}).n;
+    if (m.name === LI.sel) LI.run = got;
     liMsg(`ran ${m.name} on ${LI.inst.label} at ${liBars()} · counted in the ledger (N=${n ?? "—"})`);
   } catch (e) {
     if (my !== LI.seq) return;
     liMsg(`not run: ${e.message}`, "bad");
+  } finally {
+    if (tok === LI.runTok) LI.busy = false;
+    if (my === LI.seq) liPaint();
   }
-  LI.busy = false;
-  liPaint();
 }
 
 function liChip(k, v) {

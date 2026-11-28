@@ -232,6 +232,9 @@ def test_routes_answer(tmp_path):
     assert r["matrices"][0]["pnl"][r["iv_pts"].index(0)][r["spot_pct"].index(0)] == 0
     assert c.post("/api/options/run", json={"symbol": "NIFTY", "model": "nope"}).status_code == 400
     assert c.get("/api/options/surface/US:SPY").status_code == 400
+    assert c.get("/api/options/surface/US:SPY/history").json()["detail"].endswith("live chain, no stored history")
+    btc = c.get("/api/options/surface/BTC-USD/history")
+    assert btc.status_code == 400 and btc.json()["detail"].startswith("no option source for BTC-USD")
 
 
 def test_us_live_surface_from_a_chain_is_labelled_no_history():

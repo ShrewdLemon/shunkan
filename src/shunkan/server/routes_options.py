@@ -90,7 +90,10 @@ def router(ledger, root: Path | None = None) -> APIRouter:
 
     def _history(symbol: str, start, end) -> dict:
         inst = resolve(symbol)
-        if data.market_of(inst) != "india":
+        m = data.market_of(inst)
+        if m is None:
+            raise data.NoOptionData(f"no option source for {inst.label()} ({inst.market})")
+        if m != "india":
             raise data.NoOptionData(f"{inst.label()}: live chain, no stored history")
         return {**surface.history(data.fo_symbol(inst), start, end), "instrument": inst.id}
 

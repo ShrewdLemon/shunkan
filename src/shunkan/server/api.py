@@ -364,6 +364,20 @@ class LabRunRequest(BaseModel):
     bars: str = "1d"
 
 
+_MINUTE_BARS = re.compile(r"^\s*#\s*bars\s*:\s*(\d+m)\b", re.IGNORECASE | re.MULTILINE)
+
+
+def _minute_refusal(name: str, code: str | None) -> str | None:
+    """A model whose header writes '# bars: 1m' is a minute-bar model; the daily path ignores
+    that header, so a daily run would score it as something else and count the trial."""
+    m = _MINUTE_BARS.search(code or "")
+    if not m:
+        return None
+    b = m.group(1).lower()
+    return (f"{name} writes '# bars: {b}': a minute-bar model, run on {b} bars "
+            f"(LAB <SYM> {name} --bars {b}), not as a daily run")
+
+
 class LabRunAllRequest(BaseModel):
     symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
     split: str = "2020-01-01"
@@ -2050,10 +2064,18 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     def lab_save(name: str, req: LabModelRequest):
         return _lab_out([], model=_lab_call(_lab().save, name, req.code))
 
+    def _daily_only(lab, name: str) -> None:
+        code = next((m["code"] for m in _lab_call(lab.models) if m["name"] == name), None)
+        why = _minute_refusal(name, code)
+        if why:
+            raise HTTPException(400, why)
+
     @app.post("/api/lab/run")
     def lab_run(req: LabRunRequest, curves: bool = False):
         from shunkan.lab.lab import CURVES
 
+        if req.bars == "1d":
+            _daily_only(_lab(), req.model)
         runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split, req.costs,
                          req.cost_settings, req.bars)
         if not curves:
@@ -2067,6 +2089,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         req = req or LabRunAllRequest()
         ran, skipped = [], []
         for m in _lab_call(lab.models):
+            why = _minute_refusal(m["name"], m.get("code"))
+            if why:
+                skipped.append({"model": m["name"], "error": why})
+                continue
             try:
                 _lab_call(lab.run, m["name"], tuple(req.symbols), req.split, req.costs,
                           req.cost_settings)
@@ -2104,6 +2130,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
     @app.post("/api/lab/robustness")
     def lab_robustness(req: LabRobustRequest):
         lab = _lab()
+        _daily_only(lab, req.model)
         res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split, req.cross,
                         req.costs, req.cost_settings)
         return _robust_out(lab, res)

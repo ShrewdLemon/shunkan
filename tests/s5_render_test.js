@@ -1,6 +1,7 @@
 /* Stage-5 views: the SHIPPED pure builders cut out of app.js (S5_LIFT_START..END), run on
    API-shaped inputs: the vol mesh is clipped to each expiry's quoted k range, rejection
-   reasons read in the approved order, forward rows show the next look. */
+   reasons read in the approved order, forward rows show the next look; the newest stored run is
+   picked, a stored minute run reads today's trial count, --bars takes only offered bars. */
 const fs = require("fs");
 const path = require("path");
 
@@ -19,7 +20,7 @@ const clean = (html, what) => check(!/NaN|undefined|\bnull\b|\[object|Infinity/.
   html.match(/.{0,50}(NaN|undefined|null|\[object|Infinity).{0,50}/));
 
 const S5 = new Function("esc", "fmt", "LAB_GLYPH", `${cut("\nconst S5_LIFT_START = true;", "\nconst S5_LIFT_END = true;")}
-  return { s5Surface, s5Why, s5FwdListHtml, s5StratParts, s5FigsHtml, s5Figs };`)(esc, fmt, { INR: "₹", USD: "$" });
+  return { s5Surface, s5Why, s5FwdListHtml, s5StratParts, s5FigsHtml, s5Figs, s5Latest, s5Rejudge, s5WhyNow, s5BarsOk, s5BarsOf };`)(esc, fmt, { INR: "₹", USD: "$" });
 
 const ks = Array.from({ length: 29 }, (_, i) => -0.15 + (0.3 * i) / 28);
 const row = (lvl) => ks.map((k) => lvl + 0.5 * k * k);
@@ -85,6 +86,51 @@ check(p.spreadWord === "ASSUMED SPREAD" && p.trades === 4 && p.curve.length === 
 
 const waiting = S5.s5FigsHtml(S5.s5Figs(null), "", true);
 check((waiting.match(/reading a year of history/g) || []).length === 4, "figures wait quietly for the history", waiting);
+
+const w1 = S5.s5Why("Sharpe does not survive 1 trial (DSR=0.801)", { trials: { n: 1 }, label: "NIFTY", dsr: 0.801 }, true);
+check(!/nowhere near|below what/.test(w1) && /beats what the best of 1 NIFTY trial scores by luck, but the deflated Sharpe 0\.80 is under the 0\.95 bar/.test(w1),
+  "a Sharpe above the luck bar is not called nowhere near it", w1);
+const w3 = S5.s5Why("Sharpe does not survive 4 trials (DSR=0.300)", { trials: { n: 4 }, label: "NIFTY", dsr: 0.3 }, false);
+check(/^the Sharpe is below what the best of 4 NIFTY trials scores by luck \(DSR 0\.30\)$/.test(w3), "a Sharpe under the luck bar but not far under it", w3);
+
+const ol = [{ id: "a", ts: "2026-11-28T17:09:36", model: "short_straddle_weekly", instrument: "NSE:NIFTY" },
+  { id: "b", ts: "2026-11-28T17:12:00", model: "short_strangle_weekly", instrument: "NSE:NIFTY" },
+  { id: "c", ts: "2026-11-28T17:16:33", model: "short_straddle_weekly", instrument: "NSE:NIFTY" },
+  { id: "d", ts: "2026-11-28T17:20:00", model: "short_straddle_weekly", instrument: "NSE:BANKNIFTY" }];
+const pick = (rs) => (S5.s5Latest(rs, (x) => x.model === "short_straddle_weekly" && x.instrument === "NSE:NIFTY") || {}).id;
+check(pick(ol) === "c", "the newest run of a model is shown, not the first one in the file", pick(ol));
+check(pick([...ol, { id: "e", ts: "2026-11-28T17:16:33", model: "short_straddle_weekly", instrument: "NSE:NIFTY" }]) === "e", "a stamp tie goes to the later entry");
+check(S5.s5Latest(ol, () => false) === null, "no match, no run");
+
+const rec = { id: "h", verdict: "rejected: timing is not distinguishable from random placement (p=0.400); and Sharpe does not survive 3 trials (DSR=0.200) [3 configurations]",
+  dsr: 0.2, passes: false, trials: { n: 3, source: "3 configurations" } };
+const hit = { id: "h", dsr: 0.1, passes: false, trials: { n: 4, source: "4 configurations" }, trials_at_run: { n: 3 } };
+const rj = S5.s5Rejudge(rec, hit);
+check(rj.trials.n === 4 && rj.dsr === 0.1 && rj.at_run.trials.n === 3 && rj.at_run.dsr === 0.2, "a stored run reads today's count, keeps the at-run one", rj);
+const wn = S5.s5WhyNow(rj);
+check(/^timing is not distinguishable/.test(wn) && /under the 0\.95 bar at today's 4 trials \(0\.20 at 3 when run\)$/.test(wn) && !/survive 3 trials/.test(wn), "verdict words at today's count", wn);
+const was = S5.s5Rejudge({ ...rec, verdict: "passes both: the timing fits better than chance AND the Sharpe survives the number of trials. Still in-sample.", dsr: 0.97, passes: true },
+  { ...hit, dsr: 0.93, passes: false });
+check(!rj.passes && !was.passes && was.at_run.passes, "a PASS at run that fails today is not a PASS", was);
+check(/^the deflated Sharpe 0\.93 is under the 0\.95 bar at today's 4 trials \(0\.97 at 3 when run\)$/.test(S5.s5WhyNow(was)), "passed-at-run words", S5.s5WhyNow(was));
+const only = S5.s5Rejudge(rec, { ...hit, dsr: null });
+check(only.trials.n === 3 && only.at_run.only && S5.s5WhyNow(only) === rec.verdict.replace(/^rejected:\s*/, "").replace(/\s*\[[^\]]*\]$/, ""), "no returns to re-judge keeps the at-run figures", only);
+check(S5.s5Rejudge(rec, { id: "h" }) === rec, "an older list row without trials leaves the record alone");
+
+["7m", "2d", "1h", ""].forEach((b) => check(!S5.s5BarsOk(b, []), `--bars ${b} is refused`));
+["1d", "1m", "5m", "15m", "30m"].forEach((b) => check(S5.s5BarsOk(b, []), `--bars ${b} is taken`));
+check(!S5.s5BarsOk("30m", ["1m", "5m"]) && S5.s5BarsOk("5m", ["1m", "5m"]), "the offered bar list rules when the API gave one");
+check(S5.s5BarsOf("# hypothesis: x\n# bars: 1m\nlong_when(close > 0)") === "1m" && S5.s5BarsOf("# bars: 1d\n") === null && S5.s5BarsOf("long_when(close > 0)") === null, "minute-bar header read");
+
+const fw = (o) => S5.s5FwdListHtml([{ id: "g", model: "m", symbol: "NIFTY", instrument: "NSE:NIFTY", bars: "1d", sessions: 30, alarm: null,
+  verdict: "no band verdict at 20 sessions: no closed forward trades yet", pnl: 0, pnl_pct: 0, currency: "INR", promoted_at: "2026-11-01", status: "active", looks: [20, 60, 120], ...o }], "");
+check(/NO VERDICT/.test(fw({ next_look: 60 })) && !/BEFORE FIRST LOOK/.test(fw({ next_look: 60 })), "a look written without a band verdict is not 'before first look'", fw({ next_look: 60 }));
+check(/NO VERDICT/.test(fw({ next_look: null })), "the last look written without a verdict");
+check(/BEFORE FIRST LOOK/.test(fw({ sessions: 12, next_look: 20 })), "before the first look");
+
+const pa = S5.s5StratParts({ ...run, gate: "PASS", dsr: 0.97, ts: "2026-11-28T17:16:33" }, "INR", true);
+check(/DEFLATED SHARPE · 3 TRIALS AT RUN/.test(pa.kl) && /Passed the gate at the run\./.test(pa.verdict), "an option run's gate reads as judged at the run", [pa.kl.slice(0, 0), pa.verdict]);
+check(!/AT RUN/.test(p.kl), "no at-run label unless asked");
 
 if (fails.length) { console.error("FAIL\n" + fails.join("\n")); process.exit(1); }
 console.log("ok");
