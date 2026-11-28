@@ -321,6 +321,16 @@ def test_hypothesis_required_and_bad_fields_refused():
     assert all(models.get(n)["hypothesis"] for n in models.BUILTIN)
 
 
+def test_strike_rule_a_structure_cannot_use_is_refused_not_relabelled():
+    for st, by in (("straddle", "delta"), ("calendar", "points"), ("strangle", "atm"),
+                   ("iron_condor", "atm"), ("vertical", "atm")):
+        with pytest.raises(ValueError, match="strikes.by"):
+            models.normalise({**STRADDLE, "structure": st, "strikes": {"by": by}})
+    s = models.normalise({**STRADDLE, "structure": "strangle", "strikes": {"delta": 0.2}})
+    assert s["strikes"]["by"] == "delta" and "0.2 delta" in models.describe(s)
+    assert all(models.get(n) for n in models.BUILTIN)
+
+
 def test_spread_model_labels_assumed_and_measures_roll(tmp_path):
     sm = fills.SpreadModel("NIFTY", measure=True, store=tmp_path)
     h, src = sm.half(100.0, "2025-01-09")
