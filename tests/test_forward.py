@@ -99,6 +99,33 @@ def test_promote_freezes_fingerprint_and_refuses_twice(tmp_path, monkeypatch):
     assert s["model_edited_since"] and s["status"] == "active"
 
 
+def test_concurrent_promotions_of_one_run_make_one_forward_run(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    orig = fw.Forward._expectation
+
+    def slow(self, *a, **k):
+        time.sleep(0.3)
+        return orig(self, *a, **k)
+
+    monkeypatch.setattr(fw.Forward, "_expectation", slow)
+    res = []
+
+    def go():
+        try:
+            res.append(f.promote(run["id"])["id"])
+        except fw.NotPromotable as exc:
+            res.append(str(exc))
+
+    ts = [threading.Thread(target=go) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(f._metas()) == 1
+    assert sum("already forward-running" in r for r in res) == 1
+
+
 def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"])["id"]

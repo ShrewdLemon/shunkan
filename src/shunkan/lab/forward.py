@@ -368,47 +368,49 @@ class Forward:
                                                         "name": model.name, "settings": cset},
               "bars": bars, "split": r.get("split"), "run_id": run_id}
         fp_id = _sha(_canon(fp))[:16]
-        same = (fp["code_sha256"], sym, cost_id, bars)
-        for m in self._metas():
-            f = m["fingerprint"]
-            if (f["code_sha256"], f["instrument"], f["cost_table"]["id"], f["bars"]) == same:
-                raise NotPromotable(f"this model is already forward-running on {label(sym)} as "
-                                    f"{m['id']}; a second run of the same frozen model is a "
-                                    "second look at the same thing")
-        expect, ref = self._expectation(r, code, inst, model, bars)
-        cap = float(capital) if capital is not None else float(model.settings.get("capital",
-                                                                                  costing.CAPITAL))
-        if not math.isfinite(cap) or cap <= 0:
-            raise NotPromotable("capital must be a positive number")
-        lim = _limits(cap, ref, limits)
-        now = pd.Timestamp(self._clock()).tz_convert("UTC")
-        if bars == "1d":
-            after = pd.Timestamp((now + pd.Timedelta(hours=EARLY_OPEN_H)).date())
-            first = (f"the first bar dated after {after.date()} (promotion's UTC date, the next "
-                     f"day when within {EARLY_OPEN_H} h of midnight UTC, so no forward bar opened "
-                     "before promotion)")
-        else:
-            after, first = now, f"the first bar stamped after {now.isoformat()}"
-        fid = f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
-        meta = {"id": fid, "promoted_at": now.isoformat(timespec="seconds"),
-                "forward_after": _bar_key(after, bars), "first_forward_bar": first,
-                "fingerprint": fp, "fingerprint_id": fp_id, "model": r["model"],
-                "hypothesis": r.get("hypothesis"), "instrument": sym, "market": inst.market,
-                "currency": inst.currency, "periods_per_year": inst.periods_per_year, "bars": bars,
-                "bar_minutes": intraday.BARS.get(bars),
-                "capital": cap, "limits": lim, "looks": list(LOOKS), "expectation": expect,
-                "gate_at_promotion": {k: judged.get(k) for k in ("dsr", "expected_max_sharpe",
-                                                                 "passes", "verdict")}
-                | {"trials": (judged.get("trials") or {}).get("n"), "p_timing": r.get("p_timing")},
-                "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
-        d = self.root / fid
-        d.mkdir(parents=True, exist_ok=False, mode=0o700)
-        (d / "model.shn").write_text(code, encoding="utf-8")
-        tmp = d / "run.tmp"
-        tmp.write_text(_canon(meta))
-        tmp.replace(d / "run.json")
-        self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
-                                    "fingerprint_id": fp_id, "capital": cap}])
+        self.root.mkdir(parents=True, exist_ok=True)
+        with exclusive(self.root / "promote.lock"):
+            same = (fp["code_sha256"], sym, cost_id, bars)
+            for m in self._metas():
+                f = m["fingerprint"]
+                if (f["code_sha256"], f["instrument"], f["cost_table"]["id"], f["bars"]) == same:
+                    raise NotPromotable(f"this model is already forward-running on {label(sym)} as "
+                                        f"{m['id']}; a second run of the same frozen model is a "
+                                        "second look at the same thing")
+            expect, ref = self._expectation(r, code, inst, model, bars)
+            cap = float(capital) if capital is not None else float(model.settings.get("capital",
+                                                                                      costing.CAPITAL))
+            if not math.isfinite(cap) or cap <= 0:
+                raise NotPromotable("capital must be a positive number")
+            lim = _limits(cap, ref, limits)
+            now = pd.Timestamp(self._clock()).tz_convert("UTC")
+            if bars == "1d":
+                after = pd.Timestamp((now + pd.Timedelta(hours=EARLY_OPEN_H)).date())
+                first = (f"the first bar dated after {after.date()} (promotion's UTC date, the next "
+                         f"day when within {EARLY_OPEN_H} h of midnight UTC, so no forward bar opened "
+                         "before promotion)")
+            else:
+                after, first = now, f"the first bar stamped after {now.isoformat()}"
+            fid = f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
+            meta = {"id": fid, "promoted_at": now.isoformat(timespec="seconds"),
+                    "forward_after": _bar_key(after, bars), "first_forward_bar": first,
+                    "fingerprint": fp, "fingerprint_id": fp_id, "model": r["model"],
+                    "hypothesis": r.get("hypothesis"), "instrument": sym, "market": inst.market,
+                    "currency": inst.currency, "periods_per_year": inst.periods_per_year, "bars": bars,
+                    "bar_minutes": intraday.BARS.get(bars),
+                    "capital": cap, "limits": lim, "looks": list(LOOKS), "expectation": expect,
+                    "gate_at_promotion": {k: judged.get(k) for k in ("dsr", "expected_max_sharpe",
+                                                                     "passes", "verdict")}
+                    | {"trials": (judged.get("trials") or {}).get("n"), "p_timing": r.get("p_timing")},
+                    "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
+            d = self.root / fid
+            d.mkdir(parents=True, exist_ok=False, mode=0o700)
+            (d / "model.shn").write_text(code, encoding="utf-8")
+            tmp = d / "run.tmp"
+            tmp.write_text(_canon(meta))
+            tmp.replace(d / "run.json")
+            self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
+                                        "fingerprint_id": fp_id, "capital": cap}])
         return self.show(fid)
 
     def _expectation(self, r: dict, code: str, inst, model, bars: str) -> tuple[dict, float]:
