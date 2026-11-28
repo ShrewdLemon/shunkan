@@ -137,6 +137,7 @@ class Trade:
     stale_marks: int = 0
     settle_source: str | None = None
     notes: list = field(default_factory=list)
+    fills: dict = field(default_factory=dict)  # spread source -> fills of this trade
 
     @property
     def ret(self) -> float:
@@ -410,6 +411,7 @@ class Engine:
         if got is None:
             return None
         legs, near = got
+        u0 = dict(spread.used)
         q0 = [self.book.traded(d, e, k, r) for e, r, k, _ in legs]
         if any(q is None for q in q0):
             return None
@@ -511,8 +513,9 @@ class Engine:
         self.notes |= notes
         pc = (xc_val - v0) * lot - cc - ec
         ps = (xf_val - f0) * lot - cs - es
+        used = {k: n - u0.get(k, 0) for k, n in spread.used.items() if n - u0.get(k, 0)}
         return Trade(d, exit_day, kind, legs, near, lot, lot_src, cap, cap_basis, prem, pc, ps,
-                     cc + ec, cs + es, days, stale, settle_src)
+                     cc + ec, cs + es, days, stale, settle_src, fills=used)
 
     # -- a whole history -------------------------------------------------------------------------
 
@@ -715,9 +718,13 @@ class OptionsLab:
             passes = False
 
         spread.save()
+        used: dict[str, int] = {}
+        for t in rule:
+            for k, n in t.fills.items():
+                used[k] = used.get(k, 0) + n
         assumptions = sorted(eng.notes | {t.capital_basis for t in rule if t.capital_basis.startswith("assumed")})
-        if spread.used.get("assumed spread"):
-            assumptions.append(f"assumed spread on {spread.used['assumed spread']} fills "
+        if used.get("assumed spread"):
+            assumptions.append(f"assumed spread on {used['assumed spread']} of the rule's fills "
                                "(no stored snapshot or minute bars that day)")
         if not eng.src.get("verified"):
             assumptions.append(eng.src["source"])
@@ -734,7 +741,7 @@ class OptionsLab:
                      "last": str(eng.index[-1].date()) if len(eng.index) else None,
                      "sessions": len(eng.index), "missing_days": eng.src.get("missing_days", [])},
             "costs": {"name": eng.charge_name, "per": "currency per lot"},
-            "fills": {"basis": ["close", "close -/+ half-spread"], **spread.describe()},
+            "fills": {"basis": ["close", "close -/+ half-spread"], **spread.describe(), "used": used},
             "build": _stats(build, [t for t in rule if t.entry < cut], ppy),
             "test": _stats(test, rule_test, ppy),
             "test_sharpe": test_sharpe,

@@ -292,6 +292,17 @@ def test_trial_count_increments_per_distinct_spec(tmp_path):
     assert len(lab.runs()) == 3 and lab.get(a["id"])["id"] == a["id"]
 
 
+def test_spread_counts_are_the_rules_own_fills_not_the_timing_pool(tmp_path):
+    eng, _, _ = _engine(start="2024-07-01", end="2025-06-30")
+    lab = OptionsLab(tmp_path / "olab", TrialLedger(None))
+    lab.fixed[eng.inst.id] = eng
+    r = lab.run("NIFTY", spec=dict(STRADDLE), split="2025-01-01", n_perm=50)
+    n = r["build"]["trades"] + r["test"]["trades"]
+    assert r["build"]["exits"] == {"settle": r["build"]["trades"]} and r["timing"]["pool"] > r["test"]["trades"]
+    assert r["fills"]["used"] == {"assumed spread": 2 * n}
+    assert f"assumed spread on {2 * n} of the rule's fills" in " ".join(r["assumptions"])
+
+
 def test_grid_with_two_axes_counts_every_cell_and_gives_pbo(tmp_path):
     eng, _, _ = _engine(start="2024-01-01", end="2025-06-30")
     lab = OptionsLab(tmp_path / "olab", TrialLedger(None))
