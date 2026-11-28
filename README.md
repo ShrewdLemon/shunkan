@@ -22,8 +22,8 @@ shunkan serve               # prints the URL, http://127.0.0.1:8720
 
 Open the URL. In the command line at the top, type `LAB` and press Enter: the
 Lab opens with six example models. Pick one and RUN it on the default symbols,
-or type `LAB AAPL vs QQQ` to test on another market. Every result carries its
-gate verdict and the number of trials it was judged at.
+or type `LAB US:AAPL vs US:QQQ` to test on another market. Every result carries
+its gate verdict and the number of trials it was judged at.
 
 No broker is needed for any of that: it runs on public end-of-day data and says
 so. To wire a live broker (India, Zerodha Kite Connect):
@@ -107,8 +107,9 @@ Traders and quants working across equity, index and commodity derivatives,
 who don't need theta explained to them. Dense tables, tabular numerals,
 keyboard first, no chrome.
 
-The Lab tests models on NSE, BSE, US, crypto, FX and futures with each market's
-dated costs and calendars. The live broker path is India only for now (Zerodha);
+The Lab tests models on NSE, BSE, US, crypto, FX and futures. India and the US
+carry dated costs and calendars; other markets are charged a stated bps cost,
+named on every run. The live broker path is India only for now (Zerodha);
 elsewhere it runs on public end-of-day data, and the Pulse board carries US,
 European and Asian indices for cues.
 
@@ -269,7 +270,7 @@ optimisation over real backtests.
 **LAB, the model lab.** Write a model, test it on any market, and face a gate
 that counts every trial. Deflated Sharpe, timing test, parameter map in 2D or
 3D, walk-forward, probability of overfitting, dated India and US costs, and
-the tradable future or ETF beside every index. `LAB AAPL vs QQQ`.
+the tradable future or ETF beside every index. `LAB US:AAPL vs US:QQQ`.
 
 Plus a chart with drawings and indicators, a payoff builder, IV rank and cones,
 volume profile, a news feed with sentiment scoring, a screener, alerts, an ML

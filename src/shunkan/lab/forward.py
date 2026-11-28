@@ -161,7 +161,7 @@ class Ledger:
             out.append(r)
             prev = _sha(line)[:16]
         try:
-            head = json.loads(self.head.read_text()) if self.head.exists() else None
+            head = json.loads(self.head.read_text(encoding="utf-8")) if self.head.exists() else None
         except ValueError as exc:
             raise LedgerError("the ledger head is not JSON") from exc
         if head is None:
@@ -211,7 +211,7 @@ class Ledger:
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write("".join(x + "\n" for x in lines))
             tmp = self.head.with_suffix(".head.tmp")
-            tmp.write_text(json.dumps({"rows": len(have) + len(lines), "last": prev}))
+            tmp.write_text(json.dumps({"rows": len(have) + len(lines), "last": prev}), encoding="utf-8")
             tmp.replace(self.head)
         return len(lines)
 
@@ -407,7 +407,7 @@ class Forward:
             d.mkdir(parents=True, exist_ok=False, mode=0o700)
             (d / "model.shn").write_text(code, encoding="utf-8")
             tmp = d / "run.tmp"
-            tmp.write_text(_canon(meta))
+            tmp.write_text(_canon(meta), encoding="utf-8")
             tmp.replace(d / "run.json")
             self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
                                         "fingerprint_id": fp_id, "capital": cap}])
@@ -452,7 +452,7 @@ class Forward:
         return self.root / fid
 
     def _meta(self, fid: str) -> dict:
-        return json.loads((self._dir(fid) / "run.json").read_text())
+        return json.loads((self._dir(fid) / "run.json").read_text(encoding="utf-8"))
 
     def _metas(self) -> list[dict]:
         if not self.root.exists():
@@ -461,7 +461,7 @@ class Forward:
         for p in sorted(self.root.iterdir()):
             if FID.fullmatch(p.name) and (p / "run.json").exists():
                 try:
-                    out.append(json.loads((p / "run.json").read_text()))
+                    out.append(json.loads((p / "run.json").read_text(encoding="utf-8")))
                 except ValueError:
                     continue
         return out

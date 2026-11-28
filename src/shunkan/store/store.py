@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from shunkan._paths import legacy, safe_name
+from shunkan._paths import history_file, legacy
 from shunkan.config import APP_DIR
 from shunkan.markets import IST
 
@@ -536,7 +536,7 @@ class HistoryArchive:
         self.root = (root or STORE_DIR) / "history"
 
     def _path(self, symbol: str) -> Path:
-        return self.root / f"{safe_name(symbol)}.parquet"
+        return history_file(self.root, symbol)
 
     @staticmethod
     def _key(symbol: str, served: str | None = None) -> str:

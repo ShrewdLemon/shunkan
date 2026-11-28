@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 
 from shunkan._lock import exclusive
+from shunkan._paths import reserved
 from shunkan.backtest import robustness as rb
 from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.engine import BacktestConfig, run_backtest
@@ -229,6 +230,8 @@ class Lab:
     def _path(self, name: str) -> Path:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError(f"model name {name!r}: use 1-40 lowercase letters, digits or _")
+        if reserved(name):
+            raise ValueError(f"model name {name!r} is a Windows device name; pick another")
         p = (self.models_dir / f"{name}.shn").resolve()
         if p.parent != self.models_dir.resolve():
             raise ValueError(f"model name {name!r} points outside the models folder")
@@ -293,17 +296,19 @@ class Lab:
         hiccup (INFY.NS came back empty on 20-Sep-2026), so it never moves a
         ticker to another market. A yes is kept for the session, a no or an
         empty answer for UNLISTED_TTL seconds; a failed check is no answer
-        and is not kept. The rows a check fetched are kept for the history
-        read that follows it."""
-        hit, now = self._listing.get(iid), time.monotonic()
-        if hit and (hit[0] or now - hit[1] < UNLISTED_TTL):
-            return hit[0]
+        and is not kept. The master is read before that memory, so one that
+        lands mid-session (the server archives it soon after it starts) overrides
+        an earlier empty answer at once. The rows a check fetched are kept for
+        the history read that follows it."""
         market, code = iid.split(":", 1)
         master = listings.lists(market, code, root=self.archive.root.parent)
         if master is not None:
-            ok = master[0]
-            self._why[iid] = f"{'listed' if ok else 'not listed'} in its contract master of {master[1]}"
-        elif market == "NSE" and code in self._nse_names():
+            self._why[iid] = f"{'listed' if master[0] else 'not listed'} in its contract master of {master[1]}"
+            return master[0]
+        hit, now = self._listing.get(iid), time.monotonic()
+        if hit and (hit[0] or now - hit[1] < UNLISTED_TTL):
+            return hit[0]
+        if market == "NSE" and code in self._nse_names():
             ok = True
             self._why[iid] = "in NSE's index constituent lists"
         elif self._frame(self.archive.read(iid), resolve(iid)) is not None:

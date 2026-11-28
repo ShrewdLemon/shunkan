@@ -84,7 +84,7 @@ def test_examples_ship_as_package_data():
 
 
 @pytest.mark.parametrize("name", ["", "A", "../evil", "a/b", "a.shn", "x" * 41, "..", "a b",
-                                  "/tmp/x", "a\\b"])
+                                  "/tmp/x", "a\\b", "con", "nul", "com1", "lpt9"])
 def test_save_rejects_bad_names(tmp_path, name):
     lab = _lab(tmp_path)
     with pytest.raises(ValueError):
@@ -1098,6 +1098,15 @@ def test_nse_contract_master_decides_a_bare_ticker(tmp_path):
     assert "NSE:AAPL" not in feed.calls
     j = lab.instrument("INFY")
     assert j.id == "NSE:INFY" and "contract master" in j.note and "NSE:INFY" not in feed.calls
+
+
+def test_a_master_that_lands_after_an_empty_answer_decides_at_once(tmp_path):
+    feed = Many({"AAPL": _us_aapl()})
+    lab = _lab(tmp_path, provider=feed)
+    assert lab.instrument("AAPL").id == "NSE:AAPL"
+    _nse_master(lab, ["INFY", "RELIANCE"])
+    i = lab.instrument("AAPL")
+    assert i.id == "US:AAPL" and "contract master" in i.note
 
 
 def test_a_capture_on_another_markets_calendar_is_left_out(tmp_path):

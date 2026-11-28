@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from shunkan import __version__
-from shunkan._paths import safe_name
+from shunkan._paths import history_file
 from shunkan.alerts import AlertBook, desktop_notify, parse_alert
 from shunkan.config import APP_DIR, load_watchlist, save_watchlist
 from shunkan.data.contract_specs import (ORDER_IN_LOTS_VENUES,
@@ -3098,7 +3098,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         if alias:
             cands.append(alias)
         for c in cands:
-            f = STORE_DIR / "history" / f"{safe_name(c)}.parquet"
+            f = history_file(STORE_DIR / "history", c)
             if f.exists():
                 df = pd.read_parquet(f).sort_values("date")
                 df["date"] = pd.to_datetime(df["date"])
