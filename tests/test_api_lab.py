@@ -132,13 +132,15 @@ def test_models_api_carries_code_hash(client):
 
 def test_run_all_returns_board_and_skips(client):
     client.put("/api/lab/models/blind", json={"code": NO_HYP})
+    client.put("/api/lab/models/minute", json={"code": "# hypothesis: x\n# bars: 1m\nlong_when(close > 0)\n"})
     r = client.post("/api/lab/run_all")
     assert r.status_code == 200
     body = r.json()
     _gate(body)
     assert len(body["ran"]) == 6
-    assert body["skipped"] == [{"model": "blind", "error": body["skipped"][0]["error"]}]
+    assert [s["model"] for s in body["skipped"]] == ["blind", "minute"]
     assert "hypothesis" in body["skipped"][0]["error"]
+    assert "minute-bar model" in body["skipped"][1]["error"]
     rows = body["board"]["rows"]
     assert len(rows) == 12
     dsr = [round(x["dsr"], 2) for x in rows if x["dsr"] is not None]
@@ -147,6 +149,14 @@ def test_run_all_returns_board_and_skips(client):
         if a["dsr"] is not None and b["dsr"] is not None and round(a["dsr"], 2) == round(b["dsr"], 2):
             assert (a["test_sharpe"] or -9) >= (b["test_sharpe"] or -9)
     assert body["board"]["gauges"]["backtests"]["value"] == 12
+
+
+def test_daily_run_refuses_a_minute_bar_model(client):
+    client.put("/api/lab/models/minute", json={"code": "# hypothesis: x\n# bars: 5m\nlong_when(close > 0)\n"})
+    r = client.post("/api/lab/run", json={"model": "minute", "symbols": ["NIFTY"]})
+    assert r.status_code == 400 and "--bars 5m" in r.json()["detail"]
+    assert client.post("/api/lab/robustness", json={"model": "minute", "symbol": "NIFTY"}).status_code == 400
+    assert client.get("/api/lab/board").json()["board"]["rows"] == []
 
 
 def test_board_empty(client):

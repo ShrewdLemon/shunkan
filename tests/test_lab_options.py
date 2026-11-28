@@ -400,6 +400,9 @@ def test_routes_answer(tmp_path):
                                               "legs": [{"right": "CE", "strike": 26000, "qty": 1}]})
     assert r.status_code == 400 and "needs expiry" in r.json()["detail"]
     assert c.get("/api/options/surface/US:SPY").status_code == 400
+    assert c.get("/api/options/surface/US:SPY/history").json()["detail"].endswith("live chain, no stored history")
+    btc = c.get("/api/options/surface/BTC-USD/history")
+    assert btc.status_code == 400 and btc.json()["detail"].startswith("no option source for BTC-USD")
 
 
 def test_us_live_surface_from_a_chain_is_labelled_no_history():
