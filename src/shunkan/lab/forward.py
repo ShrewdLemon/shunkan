@@ -88,8 +88,9 @@ ASSUMED_INTRADAY = [
     "or target inside a bar fills at its level, stop first; a bar opening through one fills at "
     "that open; minute bars carry no bid or ask, so the spread is the cost table's (assumed)",
     "positions start flat at promotion and are flat at every session's last bar",
-    f"a session is traded only once it is complete ({GRACE_MIN} minutes past the rule's close); "
-    "its bars are never traded twice",
+    f"a session is traded only once it is complete: {GRACE_MIN} minutes past the rule's close and "
+    "its bars reach that close, or a later session's bars exist (a session whose bars end early "
+    "is then traded as it stood and its mark says so); its bars are never traded twice",
     f"the model's indicators see up to {WARMUP_SESSIONS} sessions before promotion; those bars "
     "are never traded",
     "position size: whole units at the run's capital, no lots or margin",
@@ -598,16 +599,19 @@ class Forward:
         st, gov = _state(meta, rows), _governor(meta, rows)
         tripped, cap = gov.tripped, meta["capital"]
         now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        step = pd.Timedelta(minutes=int(meta.get("bar_minutes") or intraday.BARS[meta["bars"]]))
         new, pending = [], None
-        for day in days:
+        for j, day in enumerate(days):
             m = sess == day
+            sub, at = px[m], utc[m]
+            if st["last_mark"] is not None and at[0] <= st["last_mark"]:
+                continue
             end = intraday.session_end(inst.market, day)
-            if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN):
+            full = end is not None and at[-1] + step >= end
+            if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN) or not (
+                    full or j + 1 < len(days)):
                 pending = str(pd.Timestamp(day).date())
                 break
-            if st["last_mark"] is not None and utc[m][-1] <= st["last_mark"]:
-                continue
-            sub, at = px[m], utc[m]
             sim = intraday.simulate(sub, sig[m], sp, buy[m], sell[m], ok[m])
             loc = {t: i for i, t in enumerate(sub.index)}
             for tr in sim.trades:
@@ -641,7 +645,10 @@ class Forward:
             src = int(sub["_src"].iloc[-1])
             new.append({"type": "mark", "bar": _bar_key(at[-1], "1m"), "close": c, "qty": st["qty"],
                         "cash": st["cash"], "equity": eq, "pnl": eq - cap,
-                        "source": names[src] if src < len(names) else None})
+                        "source": names[src] if src < len(names) else None}
+                       | ({} if full else {"bars_end_early": f"the last bar starts {at[-1].isoformat()}, "
+                           f"before the rule's close {end.isoformat()}; traded as it stood because a "
+                           "later session's bars exist"}))
             st["last_mark"] = at[-1]
             gov.observe_equity(eq - cap)
             if gov.tripped and not tripped:

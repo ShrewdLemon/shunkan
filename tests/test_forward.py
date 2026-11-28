@@ -474,3 +474,42 @@ def test_intraday_overnight_refused_plainly(tmp_path):
     lab, f, run, *_ = _intraday(tmp_path, code=code, n_fwd=2)
     with pytest.raises(fw.NotPromotable, match="overnight"):
         f.promote(run["id"])
+
+
+def test_intraday_session_with_bars_ending_early_waits_and_never_wedges(tmp_path):
+    lab, f, run, clock, days, full = _intraday(tmp_path, n_fwd=4)
+    fid = f.promote(run["id"])["id"]
+    t = pd.to_datetime(full["time"])
+    cut = (t.dt.normalize() == pd.Timestamp(days[1].date())) & (t > pd.Timestamp(f"{days[1].date()} 12:00"))
+    upto = t < pd.Timestamp(days[2].date())
+    _store(tmp_path, full[upto & ~cut])
+    clock["now"] = _ist(days[1], "16:30")
+    res = f.run_due()["runs"][0]
+    assert f"session {days[1].date()} not complete" in res["note"]
+    assert f.show(fid)["stats"]["sessions"] == 1
+    _store(tmp_path, full)
+    clock["now"] = _ist(days[3], "17:00")
+    for _ in range(2):
+        assert "error" not in f.run_due()["runs"][0]
+    s = f.show(fid)
+    assert s["stats"]["sessions"] == 4 and s["status"] == "active"
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert marks[1]["bar"] == _ist(days[1], "15:29").isoformat()
+    assert not any("bars_end_early" in m for m in marks)
+
+
+def test_intraday_session_ending_early_is_traded_once_a_later_one_exists(tmp_path):
+    lab, f, run, clock, days, full = _intraday(tmp_path, n_fwd=3)
+    fid = f.promote(run["id"])["id"]
+    t = pd.to_datetime(full["time"])
+    cut = (t.dt.normalize() == pd.Timestamp(days[1].date())) & (t > pd.Timestamp(f"{days[1].date()} 12:00"))
+    _store(tmp_path, full[~cut])
+    clock["now"] = _ist(days[2], "17:00")
+    f.run_due()
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [_ist(days[0], "15:29").isoformat(),
+                                        _ist(days[1], "12:00").isoformat(),
+                                        _ist(days[2], "15:29").isoformat()]
+    assert "bars_end_early" in marks[1] and "bars_end_early" not in marks[2]
+    _store(tmp_path, full)
+    assert f.run_due()["runs"][0]["added"] == 0
