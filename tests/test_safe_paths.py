@@ -30,12 +30,13 @@ def test_history_store_keeps_its_old_file_names(tmp_path):
 
 
 def test_legacy_reads_a_raw_name_only_when_the_safe_one_is_absent(tmp_path):
-    assert legacy(tmp_path, "US:AAPL") == tmp_path / "US_AAPL"
-    (tmp_path / "US:AAPL").mkdir()
-    assert legacy(tmp_path, "US:AAPL") == tmp_path / "US:AAPL"
-    (tmp_path / "US_AAPL").mkdir()
-    assert legacy(tmp_path, "US:AAPL") == tmp_path / "US_AAPL"
+    assert legacy(tmp_path, "^NSEI") == tmp_path / "_NSEI"
+    (tmp_path / "^NSEI").mkdir()
+    assert legacy(tmp_path, "^NSEI") == tmp_path / "^NSEI"
+    (tmp_path / "_NSEI").mkdir()
+    assert legacy(tmp_path, "^NSEI") == tmp_path / "_NSEI"
     assert legacy(tmp_path, "BRK/B") == tmp_path / "BRK_B"
+    assert legacy(tmp_path, "US:AAPL") == tmp_path / "US_AAPL"
 
 
 def test_bar_store_round_trips_a_qualified_symbol_without_a_colon_on_disk(tmp_path):
