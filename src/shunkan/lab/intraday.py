@@ -56,7 +56,7 @@ MIN_BUILD_SESSIONS = 20
 MIN_SEARCH_SESSIONS = 60
 THIN = 0.5
 N_PERM = 1000
-TOD_MINUTES = 30
+TOD_MINUTES = 15
 WF_IS, WF_OOS = (60, 120), (20,)
 FLAT_SIDE = 0.001
 INDEX_1M = ("ext", "upstox", "index_1m")
@@ -505,6 +505,8 @@ class Sim:
     positions: np.ndarray
     trades: list
     reasons: dict
+    points: np.ndarray | None = None
+    gross_points: np.ndarray | None = None
 
 
 def _expiry_days(inst: Instrument, sessions) -> np.ndarray | None:
@@ -572,7 +574,9 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
     then the target, inside a bar (stop first when both are inside); the
     signal leaving (next open); the time stop or flat_after (that bar's
     open); the session's last bar (its close) unless overnight. After a stop,
-    target or time exit the same signal run does not re-enter."""
+    target or time exit the same signal run does not re-enter. `points` is
+    the same P&L for one unit held, in price units after the same per-side
+    rates, so a lot's money P&L needs no conversion back from returns."""
     n = len(px)
     o, h, lo_, c = (px[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
     sid = np.unique(pd.DatetimeIndex(px["_session"]).asi8, return_inverse=True)[1]
@@ -586,9 +590,10 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
     if not sp.short:
         want = np.clip(want, 0.0, 1.0)
     ret, gross, pos = np.zeros(n), np.zeros(n), np.zeros(n)
+    pts, gpts = np.zeros(n), np.zeros(n)
     trades, reasons = [], {}
     if n < 2:
-        return Sim(ret, gross, pos, trades, reasons)
+        return Sim(ret, gross, pos, trades, reasons, pts, gpts)
     brk = np.r_[True, want[1:] != want[:-1]]
     if not sp.overnight:
         brk |= np.r_[True, sid[1:] != sid[:-1]]
@@ -668,23 +673,22 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
             why = "end of data" if sp.overnight else "session close"
         if at_open:
             held = c[k:x]
-            r = np.empty(len(held) + 1)
-            r[0] = held[0] / E - 1
-            r[1:len(held)] = held[1:] / held[:-1] - 1
-            r[-1] = X / held[-1] - 1
+            lv = np.r_[E, held, X]
             pos[k:x] = d
         else:
             held = c[k:x + 1].copy()
             held[-1] = X
-            r = np.empty(len(held))
-            r[0] = held[0] / E - 1
-            r[1:] = held[1:] / held[:-1] - 1
+            lv = np.r_[E, held]
             pos[k:x + 1] = d
+        r = lv[1:] / lv[:-1] - 1
         gross[k:x + 1] += d * r
         ret[k:x + 1] += d * r
+        gpts[k:x + 1] += d * np.diff(lv)
         cin, cout = (buy[k], sell[x]) if d > 0 else (sell[k], buy[x])
         ret[k] -= cin
         ret[x] -= cout
+        pts[k] -= cin * E
+        pts[x] -= cout * X
         trades.append(Trade(px.index[k].to_pydatetime(), px.index[x].to_pydatetime(), int(d),
                             float(E), float(X), float(d * (X / E - 1) - cin - cout),
                             int(x - k + (0 if at_open else 1)), why))
@@ -693,7 +697,7 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
             k_min, blocked = x, -1
         else:
             k_min, blocked = x + 1, int(ep[k - 1])
-    return Sim(ret, gross, pos, trades, reasons)
+    return Sim(ret, gross, pos, trades, reasons, pts + gpts, gpts)
 
 
 def market_returns(px: pd.DataFrame, overnight: bool = False) -> np.ndarray:
@@ -750,35 +754,91 @@ def _session_pnl(ret: np.ndarray, px: pd.DataFrame) -> pd.Series:
     return pd.Series(ret, index=px.index).groupby(px["_session"].to_numpy()).sum()
 
 
-def time_of_day(ret: np.ndarray, pos: np.ndarray, px: pd.DataFrame, minutes: int = TOD_MINUTES) -> list:
-    """P&L by time of day in `minutes` buckets of exchange time: total and per
-    session return, and the share of bars in the market."""
+def time_of_day(ret: np.ndarray, pos: np.ndarray, px: pd.DataFrame, minutes: int = TOD_MINUTES,
+                pnl: np.ndarray | None = None) -> list:
+    """P&L by time of day in `minutes` buckets of exchange time (clock-aligned,
+    so 15-minute buckets start at :00/:15/:30/:45): total and per-session
+    return as a fraction of capital, money P&L (`pnl`, basis in
+    pnl_basis()) when given, and the share of bars in the market."""
     mod = px["_mod"].to_numpy()
     b = (mod // minutes) * minutes
-    df = pd.DataFrame({"b": b, "r": ret, "in": pos != 0, "s": px["_session"].to_numpy()})
+    df = pd.DataFrame({"b": b, "r": ret, "in": pos != 0, "s": px["_session"].to_numpy(),
+                       "p": np.nan if pnl is None else pnl})
     n_sess = df["s"].nunique() or 1
     out = []
     for k, g in df.groupby("b"):
+        p = None if pnl is None else float(g["p"].sum())
         out.append({"from": _fmt(int(k)), "to": _fmt(int(k) + minutes), "bars": int(len(g)),
                     "total_return": float(g["r"].sum()), "per_session": float(g["r"].sum() / n_sess),
+                    "pnl": p, "pnl_per_session": None if p is None else p / n_sess,
                     "in_market": float(g["in"].mean()), "positive_sessions": float(
                         (g.groupby("s")["r"].sum() > 0).mean())})
     return out
 
 
-def per_session(ret: np.ndarray, px: pd.DataFrame) -> dict:
-    s = _session_pnl(ret, px)
+def _dist(s: pd.Series, key: str) -> dict:
     traded = s[s != 0]
-    if not len(s):
-        return {"sessions": 0}
     q = np.percentile(s.to_numpy(), [5, 25, 50, 75, 95])
     return {"sessions": int(len(s)), "traded_sessions": int(len(traded)),
             "mean": float(s.mean()), "std": float(s.std(ddof=1)) if len(s) > 1 else None,
             "p5": q[0], "p25": q[1], "p50": q[2], "p75": q[3], "p95": q[4],
             "share_positive": float((traded > 0).mean()) if len(traded) else None,
-            "best": {"date": str(pd.Timestamp(s.idxmax()).date()), "return": float(s.max())},
-            "worst": {"date": str(pd.Timestamp(s.idxmin()).date()), "return": float(s.min())},
+            "best": {"date": str(pd.Timestamp(s.idxmax()).date()), key: float(s.max())},
+            "worst": {"date": str(pd.Timestamp(s.idxmin()).date()), key: float(s.min())},
             "histogram": _hist(s.to_numpy())}
+
+
+def per_session(ret: np.ndarray, px: pd.DataFrame, pnl: np.ndarray | None = None) -> dict:
+    """Per-session net return (fraction of capital); `pnl` adds the same table
+    in money on pnl_basis()'s basis."""
+    s = _session_pnl(ret, px)
+    if not len(s):
+        return {"sessions": 0}
+    out = _dist(s, "return")
+    if pnl is not None:
+        out["pnl"] = _dist(_session_pnl(pnl, px), "pnl")
+    return out
+
+
+def session_lots(inst: Instrument, sessions) -> tuple[np.ndarray | None, dict]:
+    """The lot in force on each session by the dated rules (`lot:<code>`).
+    None unless every session has one: a sum over two bases is no number."""
+    key = f"lot:{inst.code.upper()}"
+    rows = [rules.current(inst.market, key, d) for d in sessions]
+    have = [r for r in rows if r and r.get("lot")]
+    if not have:
+        return None, {"why": f"the rules registry names no lot for {inst.code} on {inst.market}"}
+    if len(have) < len(rows):
+        return None, {"why": f"the rules registry names a lot for {inst.code} on {len(have)} of "
+                             f"{len(rows)} test sessions"}
+    return np.array([int(r["lot"]) for r in rows], dtype=float), {
+        "lots": sorted({int(r["lot"]) for r in have}), "lot_rules": sorted({r["id"] for r in have})}
+
+
+def pnl_basis(inst: Instrument, sub: pd.DataFrame, sim: Sim, minutes: int) -> tuple[dict, dict]:
+    """Money P&L per bar for one lot (lot in force each session) or, when the
+    rules name no lot for every test session, one unit; with the labels a
+    screen needs to say which. Returns (arrays, basis)."""
+    sess = pd.DatetimeIndex(sub["_session"])
+    uniq = pd.DatetimeIndex(sorted(set(sess)))
+    lots, info = session_lots(inst, uniq)
+    size = np.ones(len(sub)) if lots is None else lots[uniq.get_indexer(sess)]
+    ccy = inst.currency
+    unit = "unit" if lots is None else "lot"
+    what = (f"{ccy or 'price units (currency not known)'} per 1 {unit}"
+            + (" (the lot in force each session, from the dated rules)" if lots is not None else ""))
+    notes = [f"price move x {unit} size; costs at the run's per-side rates on the fill's notional"]
+    if inst.kind == "index" and lots is not None:
+        notes.append("index points traded as the future: basis and roll not modelled")
+    tz = session(inst.market, uniq[-1])["tz"] if len(uniq) else None
+    basis = {"minutes": minutes, "clock": f"exchange time ({tz})" if tz else "exchange time",
+             "total_return": "fraction of capital: bar returns after costs summed over the test "
+                             "sessions (not compounded)",
+             "per_session": "total_return / test sessions",
+             "pnl": f"money: {what}, summed over the test sessions",
+             "pnl_per_session": "pnl / test sessions",
+             "currency": ccy, "pnl_unit": unit, **info, "notes": notes}
+    return {"pnl": sim.points * size, "gross": sim.gross_points * size}, basis
 
 
 def _hist(x: np.ndarray, bins: int = 20) -> dict:
@@ -786,6 +846,18 @@ def _hist(x: np.ndarray, bins: int = 20) -> dict:
         return {"edges": [], "counts": []}
     cnt, edges = np.histogram(x, bins=bins)
     return {"edges": [float(e) for e in edges], "counts": [int(c) for c in cnt]}
+
+
+def _money(money: dict, trades: int, basis: dict) -> dict:
+    """Test-period money totals on the time-of-day basis (one lot or one unit)."""
+    net, gross = float(money["pnl"].sum()), float(money["gross"].sum())
+    cum = np.cumsum(money["pnl"])
+    dd = float((cum - np.maximum.accumulate(np.r_[0.0, cum])[1:]).min()) if len(cum) else 0.0
+    return {"net": net, "gross": gross, "costs": gross - net,
+            "cost_per_trade": (gross - net) / trades if trades else None,
+            "max_drawdown": min(dd, 0.0), "currency": basis["currency"], "unit": basis["pnl_unit"],
+            "basis": basis["pnl"].removesuffix(", summed over the test sessions")
+            + "; max_drawdown: deepest fall of cumulative bar P&L from its running peak (from 0)"}
 
 
 def _metrics(ret: np.ndarray, pos: np.ndarray, trades: list, idx, ppy: int) -> dict:
@@ -947,6 +1019,7 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
         sub["_session"].to_numpy()).last()
     sess_dates = pd.DatetimeIndex(sorted(set(sub["_session"])))
     closes = sub.groupby("_session")["close"].last().reindex(sess_dates).to_numpy()
+    money, tod_basis = pnl_basis(inst, sub, s, TOD_MINUTES)
     record = {
         "id": rid, "ts": ts.isoformat(timespec="seconds"), "kind": KIND, "family": FAMILY,
         "model": name, "symbol": label(sym), "instrument": sym, "market": inst.market,
@@ -969,8 +1042,10 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
         "last_close": float(px["close"].iloc[-1]),
         "costs": model.table(sess_dates, closes),
         "gross_test_return": float(np.prod(1 + s.gross) - 1),
-        "time_of_day": time_of_day(s.returns, s.positions, sub),
-        "per_session": per_session(s.returns, sub),
+        "time_of_day": time_of_day(s.returns, s.positions, sub, pnl=money["pnl"]),
+        "time_of_day_basis": tod_basis,
+        "test_pnl": _money(money, len(s.trades), tod_basis),
+        "per_session": per_session(s.returns, sub, money["pnl"]),
         "trials": tinfo,
         "dsr": defl.deflated, "expected_max_sharpe": defl.expected_max_sharpe,
         "p_timing": perm.p_value, "timing_significant": perm.significant,

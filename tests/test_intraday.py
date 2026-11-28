@@ -52,7 +52,7 @@ def test_planted_time_of_day_effect_is_found(tmp_path):
     assert r["p_timing"] < 0.05 and r["dsr"] > 0.95
     assert r["exits"] == {"flat_after": r["trades_n"]}
     tod = {b["from"]: b for b in r["time_of_day"]}
-    assert tod["10:00"]["per_session"] > 0 and tod["09:00"]["in_market"] == 0
+    assert tod["10:00"]["per_session"] > 0 and tod["09:15"]["in_market"] == 0
     assert r["per_session"]["sessions"] == r["data"]["test_sessions"]
     assert r["periods_per_year"] == 252 * 375
 
@@ -203,3 +203,54 @@ def test_robustness_counts_every_cell(tmp_path):
         "written hypothesis", "test Sharpe beats holding the session", "deflated Sharpe > 0.95",
         "timing p < 0.05"]
     assert intraday.runs(lab)[0]["trials"]["n"] == lab.ledger.count("NSE:NIFTY")
+
+
+def test_points_are_money_per_unit_after_costs():
+    px = _px([("09:15", 100, 100, 100, 100), ("09:16", 101, 101, 101, 102), ("09:17", 103, 103, 103, 104)])
+    s = intraday.simulate(px, np.array([1, 1, 1]), intraday.Spec(), np.full(3, 0.001), np.full(3, 0.002))
+    assert s.gross_points.tolist() == [0, 1, 2]
+    assert s.points.sum() == pytest.approx(104 - 101 - 0.001 * 101 - 0.002 * 104)
+
+
+def test_time_of_day_15_minute_buckets_in_money_per_lot(tmp_path):
+    _write_index(tmp_path / "store", "NIFTY", DAYS)
+    lab = _lab(tmp_path)
+    lab.save("intraday_hour", HOUR)
+    r, trades = intraday._run(lab, "intraday_hour", "NIFTY", "2025-01-01", "flat", None, None)
+    tod, basis, money = r["time_of_day"], r["time_of_day_basis"], r["test_pnl"]
+    assert intraday.TOD_MINUTES == 15 and basis["minutes"] == 15
+    assert [b["from"] for b in tod[:3]] == ["09:15", "09:30", "09:45"] and tod[0]["to"] == "09:30"
+    assert basis["pnl_unit"] == "lot" and basis["currency"] == "INR" and money["unit"] == "lot"
+    assert "basis and roll not modelled" in " ".join(basis["notes"])
+    lot = [rules.current("NSE", "lot:NIFTY", t.entry_time.date())["lot"] for t in trades]
+    assert basis["lots"] == sorted(set(lot))
+    c = intraday.FLAT_SIDE
+    want = sum(n * (t.direction * (t.exit_price - t.entry_price) - c * (t.entry_price + t.exit_price))
+               for n, t in zip(lot, trades))
+    assert sum(b["pnl"] for b in tod) == pytest.approx(want) and money["net"] == pytest.approx(want)
+    assert money["costs"] == pytest.approx(sum(n * c * (t.entry_price + t.exit_price)
+                                               for n, t in zip(lot, trades)))
+    assert money["cost_per_trade"] == pytest.approx(money["costs"] / len(trades))
+    assert money["max_drawdown"] <= 0
+    f = intraday._frame(lab, r["id"])
+    assert sum(b["total_return"] for b in tod) == pytest.approx(f["ret"].sum())
+    n = r["data"]["test_sessions"]
+    assert r["per_session"]["pnl"]["sessions"] == n
+    assert tod[3]["pnl_per_session"] == pytest.approx(tod[3]["pnl"] / n)
+
+
+def test_money_falls_back_to_one_unit_without_a_lot_rule():
+    inst = resolve("NIFTY")
+    days = pd.DatetimeIndex([pd.Timestamp("2025-01-02")])
+    lots, info = intraday.session_lots(inst, days)
+    assert lots is not None and info["lots"]
+    import dataclasses
+
+    other = dataclasses.replace(inst, code="NOSUCHINDEX")
+    lots, info = intraday.session_lots(other, days)
+    assert lots is None and "names no lot" in info["why"]
+    px = _px([("09:15", 100, 100, 100, 100), ("09:16", 101, 101, 101, 102), ("09:17", 103, 103, 103, 104)])
+    s = intraday.simulate(px, np.array([1, 1, 1]), intraday.Spec())
+    money, basis = intraday.pnl_basis(other, px, s, 15)
+    assert basis["pnl_unit"] == "unit" and money["pnl"].sum() == pytest.approx(3.0)
+    assert "per 1 unit" in basis["pnl"]
