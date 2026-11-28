@@ -254,3 +254,14 @@ def test_money_falls_back_to_one_unit_without_a_lot_rule():
     money, basis = intraday.pnl_basis(other, px, s, 15)
     assert basis["pnl_unit"] == "unit" and money["pnl"].sum() == pytest.approx(3.0)
     assert "per 1 unit" in basis["pnl"]
+
+
+def test_session_histogram_traded_only_tails_folded():
+    x = np.r_[np.zeros(30), np.linspace(-1.0, 1.0, 398), -50.0, 80.0]
+    h = intraday._hist(x)
+    assert h["of"] == "traded sessions"
+    assert len(h["counts"]) == intraday.HIST_BINS and len(h["edges"]) == intraday.HIST_BINS + 1
+    assert sum(h["counts"]) == 400
+    assert h["clipped"]["below"] >= 1 and h["clipped"]["above"] >= 1
+    assert h["edges"][0] > -50.0 and h["edges"][-1] < 80.0
+    assert intraday._hist(np.zeros(5)) == {"edges": [], "counts": [], "of": "traded sessions"}

@@ -841,11 +841,23 @@ def pnl_basis(inst: Instrument, sub: pd.DataFrame, sim: Sim, minutes: int) -> tu
     return {"pnl": sim.points * size, "gross": sim.gross_points * size}, basis
 
 
-def _hist(x: np.ndarray, bins: int = 20) -> dict:
+HIST_BINS, HIST_CLIP = 48, 0.005
+
+
+def _hist(x: np.ndarray, bins: int = HIST_BINS, clip: float = HIST_CLIP) -> dict:
+    """Traded sessions only (a no-trade session is not a result), with the tails beyond `clip`
+    on each side folded into the end bins so one outlier does not flatten the rest; counts
+    still add up to every traded session and `clipped` says how many were folded."""
+    x = np.asarray(x, dtype=float)
+    x = x[x != 0]
     if not len(x) or np.allclose(x, x[0]):
-        return {"edges": [], "counts": []}
-    cnt, edges = np.histogram(x, bins=bins)
-    return {"edges": [float(e) for e in edges], "counts": [int(c) for c in cnt]}
+        return {"edges": [], "counts": [], "of": "traded sessions"}
+    lo, hi = (float(q) for q in np.quantile(x, [clip, 1.0 - clip]))
+    if hi <= lo:
+        lo, hi = float(x.min()), float(x.max())
+    cnt, edges = np.histogram(np.clip(x, lo, hi), bins=bins, range=(lo, hi))
+    return {"edges": [float(e) for e in edges], "counts": [int(c) for c in cnt], "of": "traded sessions",
+            "clipped": {"below": int((x < lo).sum()), "above": int((x > hi).sum()), "tail": clip}}
 
 
 def _money(money: dict, trades: int, basis: dict) -> dict:

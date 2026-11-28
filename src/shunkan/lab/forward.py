@@ -713,7 +713,9 @@ class Forward:
             out.append({k: v.get(k) for k in ("id", "model", "symbol", "instrument", "bars",
                                                "promoted_at", "status", "capital", "currency",
                                                "verdict", "alarm")}
-                       | {k: v["stats"].get(k) for k in ("sessions", "pnl", "pnl_pct", "trades")})
+                       | {k: v["stats"].get(k) for k in ("sessions", "pnl", "pnl_pct", "trades")}
+                       | {"looks": [x["look"] for x in v["looks"]],
+                          "next_look": next((x["look"] for x in v["looks"] if x["status"] != "written"), None)})
         return lab_mod.clean(out)
 
 

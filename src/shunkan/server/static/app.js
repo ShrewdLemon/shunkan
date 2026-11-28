@@ -8118,7 +8118,8 @@ function labNewDraft(base = "model") {
   if (ta) { ta.focus(); ta.setSelectionRange(14, 14); }
 }
 
-function labNewModel() {
+function labNewModel(tpl) {
+  const code0 = typeof tpl === "string" ? tpl : LAB_NEW;
   const box = $("#lab-new");
   if (!box || box.querySelector("input")) return;
   box.innerHTML = `<input class="lab-newin" placeholder="name: a-z 0-9 _" maxlength="40" spellcheck="false">`;
@@ -8130,11 +8131,12 @@ function labNewModel() {
     e.stopPropagation();
     if (e.key === "Escape") return done();
     if (e.key !== "Enter") return;
+    e.preventDefault();
     const name = inp.value.trim();
     if (!/^[a-z0-9_]{1,40}$/.test(name)) { labMsg("model name: 1 to 40 lowercase letters, digits or _", "bad"); return; }
     if (!LAB.models.some((m) => m.name === name)) {
-      LAB.models.push({ name, code: LAB_NEW, hypothesis: null, params: null, lint: [], draft: true });
-      LAB.drafts[name] = LAB_NEW;
+      LAB.models.push({ name, code: code0, hypothesis: null, params: null, lint: [], draft: true });
+      LAB.drafts[name] = code0;
     }
     done();
     labSelect(name, LAB.sel.sym);
@@ -8528,8 +8530,9 @@ function s5window(dates, vals, days = 365) {
   return { vals: w, now, date: dates[last], first, n: w.length, pct: (100 * w.filter((x) => x <= now).length) / w.length };
 }
 
-/* SABR rows per fitted expiry from the API's grid, each row cut to the strikes that expiry
-   quotes, so the mesh never shows the model where the market has no price. */
+/* SABR rows per fitted expiry from the API's grid, each row cut to the k range that expiry
+   quotes (the API's k_min/k_max), so the mesh never shows the model where the market has no
+   price. Older responses without the range fall back to the quoted points. */
 function s5Surface(S, maxDte = 100) {
   const be = ((S && S.grid) || {}).by_expiry || { k: [], dte: [], iv: [] };
   const fitted = ((S && S.expiries) || []).filter((e) => e.fit).sort((a, b) => a.t - b.t);
@@ -8537,11 +8540,15 @@ function s5Surface(S, maxDte = 100) {
   const rng = {};
   pts.forEach((p) => { const r = rng[p.expiry] || (rng[p.expiry] = [Infinity, -Infinity]); r[0] = Math.min(r[0], p.k); r[1] = Math.max(r[1], p.k); });
   const xs = be.k || [];
-  const rows = fitted.map((e, j) => {
-    const r = rng[e.expiry] || [Infinity, -Infinity];
-    const iv = ((be.iv || [])[j] || []).map((v, i) => (s5ok(v) && xs[i] >= r[0] - 1e-9 && xs[i] <= r[1] + 1e-9 ? v * 100 : null));
-    return { e, iv, lo: r[0], hi: r[1] };
-  }).filter((r) => r.iv.filter(s5ok).length >= 2);
+  const named = Array.isArray(be.expiry) && be.expiry.length === (be.iv || []).length;
+  const rows = (named ? be.expiry : fitted.map((e) => e.expiry)).map((ex, j) => {
+    const e = fitted.find((x) => x.expiry === ex);
+    if (!e) return null;
+    const lo = s5ok((be.k_min || [])[j]) ? be.k_min[j] : s5ok(e.k_min) ? e.k_min : (rng[ex] || [Infinity])[0];
+    const hi = s5ok((be.k_max || [])[j]) ? be.k_max[j] : s5ok(e.k_max) ? e.k_max : (rng[ex] || [0, -Infinity])[1];
+    const iv = ((be.iv || [])[j] || []).map((v, i) => (s5ok(v) && xs[i] >= lo - 1e-9 && xs[i] <= hi + 1e-9 ? v * 100 : null));
+    return { e, iv, lo, hi };
+  }).filter((r) => r && r.iv.filter(s5ok).length >= 2).sort((a, b) => a.e.t - b.e.t);
   let front = rows.filter((r) => r.e.dte <= maxDte);
   if (front.length < 2) front = rows.slice(0, 2);
   const raw = front.map((r) => {
@@ -8562,8 +8569,9 @@ function s5Figs(H) {
   }));
 }
 
-function s5FigsHtml(figs, why = "") {
+function s5FigsHtml(figs, why = "", wait = false) {
   return figs.map((x) => {
+    if (wait) return `<div><span class="k">${x.label}</span><span class="v nd">···</span><span class="s s5-wait in">reading a year of history</span></div>`;
     if (!x.w) return `<div data-tip="${esc(x.def || why)}"><span class="k">${x.label}</span><span class="v nd">NO DATA</span><span class="s">${esc(why || x.def)}</span></div>`;
     return `<div data-tip="${esc(`${x.def} · percentile over ${x.w.n} sessions from ${x.w.first} to ${x.w.date}`)}"><span class="k">${x.label}</span>`
       + `<span class="v">${s5f(x.w.now, 2, x.key !== "atm_iv_30d")}${x.u}</span><span class="s">${s5ord(x.w.pct)} PCT · 1Y</span>${s5spark(x.w.vals, x.w.now)}</div>`;
@@ -8642,27 +8650,33 @@ function s5StratParts(r, ccy) {
   const yrs = (r.per_year || []).map((y) => y.return).filter(s5ok);
   const roc = yrs.length ? yrs.reduce((p, q) => p + q, 0) / yrs.length : null;
   const basis = ((r.trades || [])[0] || {}).capital_basis || "";
-  const bLbl = /^assumed/i.test(basis) ? "ON NOTIONAL · ASSUMED BASIS" : /premium/i.test(basis) ? "ON PREMIUM AT RISK"
-    : /max loss/i.test(basis) ? "ON STATED MAX LOSS" : "BASIS NOT STATED";
+  const share = /(\d+(?:\.\d+)?)%\s+of the underlying notional/i.exec(basis);
+  const bLbl = (/notional/i.test(basis) ? (share ? `ON ${share[1]}% OF NOTIONAL` : "ON NOTIONAL") : /premium/i.test(basis) ? "ON PREMIUM AT RISK"
+    : /max loss/i.test(basis) ? "ON STATED MAX LOSS" : "BASIS NOT STATED") + (/^assumed/i.test(basis) ? " · ASSUMED BASIS" : "");
   const pass = r.gate === "PASS";
   const n = (r.trials || {}).n;
-  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "");
+  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
   let said = "";
   if (s5ok(net)) {
-    said = net >= 0 ? `It made money on closing prices${s5ok(sp) ? (sp >= 0 ? " and still does after the spread" : " but not after the spread") : ""}`
-      : `It lost money on closing prices${s5ok(sp) && sp < net ? ", and more after the spread" : ""}`;
+    const spW = nAll && nAss === nAll ? "an assumed spread" : "the spread";
+    said = net >= 0 ? `It made money on closing prices${s5ok(sp) ? (sp >= 0 ? ` and still does after ${spW}` : ` but not after ${spW}`) : ""}`
+      : `It lost money on closing prices${s5ok(sp) && sp < net ? `, and more after ${spW}` : ""}`;
   }
+  const ent = (r.spec || {}).entry || {}, entK = Object.keys(ent).filter((k) => ent[k] !== null && ent[k] !== undefined);
+  const cal = entK.length > 0 && entK.every((k) => /^(dte|dte_tol|weekday)$/.test(k));
+  const calWhat = [s5ok(ent.dte) ? `${ent.dte}${s5ok(ent.dte_tol) ? `±${ent.dte_tol}` : ""} days to expiry` : "", ent.weekday ? `on ${ent.weekday}` : ""].filter(Boolean).join(", ");
   const verdict = `<b class="${pass ? "ok" : "no"}">${pass ? "Passes the gate." : "Not tradable yet."}</b> `
-    + (said ? `${said}${pass ? "." : `, but ${esc(why)}.`}` : esc(why));
+    + (said ? `${said}${pass ? "." : `, but ${s5Why(why, r, cal)}.`}` : esc(why));
   const row = (k, v, extra = "") => `<div class="r"><span>${k}</span><span>${v}${extra}</span></div>`;
   const money = (v) => `<span class="${s5cls(v)}">${s5money(v, ccy, true)}</span>`;
   const usedTip = Object.entries(used).map(([k, v]) => `${k}: ${v} fills`).join("\n");
-  const kl = row("TRADES · BUILD + TEST", s5ok(trades) ? fmt.i(trades) : "—")
+  const kl = row(`TRADES · BUILD + TEST${r.data ? ` · ${esc(String(r.data.first).slice(0, 4))}→${esc(String(r.data.last).slice(0, 4))}` : ""}`, s5ok(trades) ? fmt.i(trades) : "—")
     + row("NET P&amp;L · 1 LOT · AT CLOSE", money(net))
     + row(`${nAss ? '<span class="lbl-assumed">ASSUMED</span>' : ""}WITH SPREAD`, money(sp))
     + row("SHARPE · TEST", s5f(r.test_sharpe, 2))
     + row(`DEFLATED SHARPE · ${esc(n ?? "—")} TRIAL${n === 1 ? "" : "S"}`, `<span class="${s5ok(r.dsr) ? (r.dsr > 0.95 ? "pos" : "neg") : ""}">${s5f(r.dsr, 2)}</span>`)
-    + row("TIMING p · RANDOM ENTRY", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`)
+    + row("TIMING p · RANDOM ENTRY", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`,
+      cal && !r.timing_significant ? `<small data-tip="${esc(`The rule enters on the calendar only (${calWhat}), so a random entry date with the same structure and exits is the same bet: like buy-and-hold in the daily Lab, it fails this test by design. ${(r.timing || {}).method || ""}`)}">CALENDAR RULE · FAILS BY DESIGN ⓘ</small>` : `<small data-tip="${esc((r.timing || {}).method || "")}">ⓘ</small>`)
     + row("MAX DRAWDOWN · TEST · 1 LOT", `<span class="neg">${s5money(((t.close || {}).max_drawdown), ccy)}</span>`)
     + row("RETURN ON CAPITAL", s5ok(roc) ? `${s5f(roc * 100, 1, true)}%/yr` : "—", `<small data-tip="${esc(basis || "the run names no capital basis")}">${bLbl} ⓘ</small>`)
     + `<div class="r"><span>SPREAD SOURCE</span><span class="txt" data-tip="${esc(usedTip)}">${!nAll ? "—" : nAss === nAll ? "assumed · no bid/ask stored" : nAss ? `partly measured · ${Math.round((100 * nAss) / nAll)}% assumed` : "measured"} ⓘ</span></div>`;
@@ -8675,7 +8689,22 @@ function s5StratParts(r, ccy) {
   const eq = (r.trades || []).filter((x) => x.exit).sort((a, c) => (a.exit < c.exit ? -1 : a.exit > c.exit ? 1 : 0));
   let a = 0, c = 0;
   const curve = eq.map((x) => { a += s5ok(x.pnl_close) ? x.pnl_close : 0; c += s5ok(x.pnl_spread) ? x.pnl_spread : 0; return [x.exit, a, c]; });
-  return { verdict, kl, spec, curve, assumedSpread: nAss > 0 };
+  const spreadWord = !nAll ? "WITH SPREAD" : nAss === nAll ? "ASSUMED SPREAD" : nAss ? `SPREAD ${Math.round((100 * nAss) / nAll)}% ASSUMED` : "MEASURED SPREAD";
+  return { verdict, kl, spec, curve, assumedSpread: nAss > 0, spreadWord, trades };
+}
+
+/* The API's rejection reasons, deflation first in the approved wording; a calendar rule's
+   timing failure is named as by design rather than read as a finding. */
+function s5Why(why, r, cal) {
+  const parts = String(why || "").split(/;\s*(?:and\s+)?/).map((x) => x.trim()).filter(Boolean);
+  const n = (r.trials || {}).n, lbl = r.label || r.symbol || "";
+  const out = [], tail = [];
+  parts.forEach((x) => {
+    if (/sharpe does not survive/i.test(x)) out.unshift(`the Sharpe is nowhere near what the best of ${esc(n ?? "—")} ${esc(lbl)} trial${n === 1 ? "" : "s"} scores by luck (DSR ${s5f(r.dsr, 2)})`);
+    else if (/timing/i.test(x) && cal) tail.push("a calendar rule fails the random-entry timing test by design");
+    else out.push(esc(x));
+  });
+  return [...out, ...tail].join("; ") || esc(why);
 }
 
 function s5GateRows(r) {
@@ -8752,12 +8781,14 @@ function s5FwdBand(row) {
 }
 
 function s5FwdListHtml(runs, sel) {
-  return `<table class="fl"><thead><tr><th>MODEL</th><th>INSTRUMENT</th><th>BARS</th><th>SESSIONS</th><th>VS BACKTEST BAND</th><th>P&amp;L</th><th>PROMOTED</th><th>STATUS</th></tr></thead><tbody>`
+  return `<table class="fl"><thead><tr><th>MODEL</th><th>INSTRUMENT</th><th>BARS</th><th>SESSIONS / NEXT LOOK</th><th>VS BACKTEST BAND</th><th>P&amp;L · PAPER</th><th>PROMOTED</th></tr></thead><tbody>`
     + runs.map((r) => {
-      const [c, l] = s5FwdBand(r);
-      return `<tr data-id="${esc(r.id)}" class="${r.id === sel ? "on" : ""}"><td class="nm">${esc(s5name(r.model))}<small>${esc(r.id)}</small></td><td>${esc(r.symbol || r.instrument)}</td><td>${esc(r.bars)}</td>`
-        + `<td class="n">${s5ok(r.sessions) ? fmt.i(r.sessions) : "—"}</td><td><span class="stt ${c}" data-tip="${esc(r.verdict || "")}">${l}</span></td>`
-        + `<td class="${s5cls(r.pnl)}">${s5money(r.pnl, r.currency, true)} <span class="faint">${s5pct(r.pnl_pct, 2, true)}</span></td><td class="faint">${s5dmy(r.promoted_at)}</td><td class="faint">${esc(String(r.status || "").split(":")[0])}</td></tr>`;
+      const [c, l] = s5FwdBand(r), st = String(r.status || "");
+      const odd = st && st !== "active" ? `<span class="stt below" data-tip="${esc(st)}">${esc(st.split(":")[0].toUpperCase())}</span> ` : "";
+      const nx = "next_look" in r ? (s5ok(r.next_look) ? r.next_look : "all looks done") : "";
+      return `<tr data-id="${esc(r.id)}" class="${r.id === sel ? "on" : ""}"><td class="nm">${esc(s5name(r.model))}<small>${odd}${esc(r.id)}</small></td><td>${esc(r.instrument || r.symbol)}</td><td>${esc(r.bars)}</td>`
+        + `<td class="n">${s5ok(r.sessions) ? fmt.i(r.sessions) : "—"}${nx !== "" ? ` <span class="faint">/ ${esc(nx)}</span>` : ""}</td><td><span class="stt ${c}" data-tip="${esc(r.verdict || "")}">${l}</span></td>`
+        + `<td class="${s5cls(r.pnl)}">${s5money(r.pnl, r.currency, true)} <span class="faint">${s5pct(r.pnl_pct, 2, true)}</span></td><td class="faint">${s5dmy(r.promoted_at)}</td></tr>`;
     }).join("") + `</tbody></table>`;
 }
 
@@ -8796,16 +8827,29 @@ function s5Chrome(name, hint, sb) {
 }
 
 const s5Set = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; return e; };
-const s5Sb = (text) => { const e = $("#s5-sb"); if (e) e.textContent = text; };
+const s5Sb = (text, tip) => { const e = $("#s5-sb"); if (e) { e.textContent = text; e.title = tip || text; } };
 
 function s5Panes(root, ns, onLayout) {
   const P = LAB.panes, key = (k) => `${ns}.${k}`;
   Object.entries(P.sizes).forEach(([k, v]) => { if (k.startsWith(ns + ".") && labNum(v)) root.style.setProperty(`--${k.slice(ns.length + 1)}`, v + "px"); });
   const lay = () => requestAnimationFrame(() => onLayout && onLayout());
-  const mark = () => root.querySelectorAll("[data-p]").forEach((p) => {
-    const b = p.querySelector(":scope > .panel-head > .pc button[data-act=col]");
-    if (b) b.textContent = p.classList.contains("collapsed") ? "▸" : "▾";
-  });
+  /* A collapsed panel hands its room to a neighbour: the last open panel of its column, or the
+     other row when a whole row is folded, so collapsing never leaves a blank band. */
+  const mark = () => {
+    root.querySelectorAll("[data-p]").forEach((p) => {
+      const b = p.querySelector(":scope > .panel-head > .pc button[data-act=col]");
+      if (b) b.textContent = p.classList.contains("collapsed") ? "▸" : "▾";
+    });
+    root.querySelectorAll(".s5-col").forEach((c) => {
+      const ps = [...c.querySelectorAll(":scope > .panel")], open = ps.filter((p) => !p.classList.contains("collapsed"));
+      ps.forEach((p) => p.classList.remove("take"));
+      if (open.length && !open.some((p) => p.classList.contains("grow"))) open[open.length - 1].classList.add("take");
+    });
+    root.querySelectorAll(":scope > .s5-row").forEach((r) => {
+      const ps = [...r.querySelectorAll(".panel")];
+      r.classList.toggle("folded", ps.length > 0 && ps.every((p) => p.classList.contains("collapsed")));
+    });
+  };
   root.querySelectorAll("[data-p]").forEach((p) => {
     const head = p.querySelector(":scope > .panel-head");
     if (head && !head.querySelector(":scope > .pc")) head.appendChild(elv("span", "pc", `<button data-act="col" title="Collapse to the title bar">▾</button><button data-act="max" title="Maximise (Esc returns)">⤢</button>`));
@@ -8886,6 +8930,15 @@ function s5Panes(root, ns, onLayout) {
   const ro = new ResizeObserver(() => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => onLayout && onLayout()); });
   ro.observe(root);
   onTeardown(() => { ro.disconnect(); if (LAB.panesTimer) labPanesSaveNow(); });
+  /* A size or fold changed in the last moments before the tab closes would be lost with the
+     debounce; the beacon survives the unload. */
+  onView(window, "pagehide", () => {
+    const L = LAB.layout;
+    if (!LAB.panesTimer || !L || L.failed) return;
+    clearTimeout(LAB.panesTimer); LAB.panesTimer = 0;
+    const lab = { sizes: { ...LAB.panes.sizes }, collapsed: { ...LAB.panes.collapsed }, pins: LAB.panes.pins };
+    try { navigator.sendBeacon(`/api/layout/lab?name=${encodeURIComponent(L.name)}`, new Blob([JSON.stringify(lab)], { type: "application/json" })); } catch {}
+  });
 }
 
 function s5Box(host) { const r = host.getBoundingClientRect(); return { W: Math.max(60, r.width), H: Math.max(40, r.height) }; }
@@ -8899,14 +8952,15 @@ async function renderOptLab(view, params = {}) {
   view.classList.add("lab-view");
   const sym = String(params.symbol || state.symbol || "").toUpperCase();
   const my = ++OPTL.seq;
-  Object.assign(OPTL, { sym, inst: null, S: null, Serr: null, H: null, Herr: null, run: null, runErr: null, scen: null, scenErr: null, pos: null, day: 0 });
+  Object.assign(OPTL, { sym, inst: null, S: null, Serr: null, H: null, Herr: null, Merr: null, run: null, runErr: null, scen: null, scenErr: null, pos: null, day: 0,
+                        wait: { S: true, H: true, M: true, run: true } });
   view.innerHTML = `<div class="lab s5" id="ol-root">
   <div class="s5-row top" id="ol-top">
     <section class="s5-col grow">
       <div class="panel grow" data-p="surf">
         <div class="panel-head"><span class="panel-title" id="ol-surf-t">VOL SURFACE · <b>${esc(sym)}</b></span>
           <span class="ph-r"><span class="panel-meta" id="ol-surf-m">—</span><span class="seg" id="ol-dim"><button data-d="3d">3D</button><button data-d="2d">2D SMILES</button></span></span></div>
-        <div class="vd1" id="ol-surf-v">${loading(`reading the ${esc(sym)} option surface`)}</div>
+        <div class="vd1" id="ol-surf-v"><span class="s5-wait in">reading the ${esc(sym)} option surface</span></div>
         <div class="pb" style="overflow:hidden"><div class="viz3d" id="ol-v3"></div><div class="ch" id="ol-v2" hidden></div>
           <div class="v3key" id="ol-v3key"></div><div class="v3hint" id="ol-v3hint">DRAG TO ROTATE · SCROLL TO ZOOM</div></div>
         <div class="kf" id="ol-figs" style="--n:4"></div>
@@ -8915,8 +8969,8 @@ async function renderOptLab(view, params = {}) {
     <div class="vs" data-k="cr" data-s="-1" data-min="340" data-max="760" data-t="#ol-cr"></div>
     <section class="s5-col r" id="ol-cr">
       <div class="panel grow" data-p="strat">
-        <div class="panel-head"><span class="panel-title" id="ol-st-t">STRATEGY</span>
-          <span class="ph-r"><span class="panel-meta" id="ol-st-m"></span><select class="s5-sel" id="ol-model" title="Built-in option models: each is a written-down rule set"></select><button class="tb pri" id="ol-run" title="Test this model over the stored option closes: a counted trial (⌘↵)">RUN ⌘↵</button></span></div>
+        <div class="panel-head"><span class="panel-title">STRATEGY ·</span><select class="s5-sel ttl" id="ol-model" title="Built-in option models: each is a written-down rule set"></select>
+          <span class="ph-r"><button class="tb pri" id="ol-run" title="Test this model over the stored option closes: a counted trial (⌘↵)">RUN ⌘↵</button></span></div>
         <div class="vd1" id="ol-st-v">—</div>
         <div class="kl" id="ol-st-k"></div>
         <div class="pb" style="min-height:90px"><div class="ch" id="ol-eq"></div></div>
@@ -8929,7 +8983,7 @@ async function renderOptLab(view, params = {}) {
     <section class="s5-col grow">
       <div class="panel grow" data-p="scen">
         <div class="panel-head"><span class="panel-title" id="ol-sc-t">SCENARIO</span><span class="panel-meta" id="ol-sc-m">—</span></div>
-        <div class="pb" style="overflow:hidden"><div class="hmw"><div class="ctl" id="ol-sc-c"></div><div class="hm5" id="ol-hm"></div></div></div>
+        <div class="pb" style="overflow:hidden"><div class="hmw"><div class="ctl" id="ol-sc-c"><span class="s5-wait in">waiting for the surface</span></div><div class="hm5" id="ol-hm"></div></div></div>
       </div>
     </section>
   </div>
@@ -8950,27 +9004,38 @@ async function renderOptLab(view, params = {}) {
   if (my !== OPTL.seq || !$("#ol-root")) return;
   s5Panes($("#ol-root"), "opt", olLayout);
   if (!sym) { s5Set("ol-surf-v", `<b class="no">No symbol.</b> Type OPT LAB and a symbol, e.g. OPT LAB NIFTY.`); return; }
-  const enc = encodeURIComponent(sym);
-  const [inst, S, H, M, R] = await Promise.all([
-    labInstGet(sym).catch((e) => ({ error: e.message })),
-    getJSON(`/api/options/surface/${enc}`).catch((e) => ({ error: e.message })),
-    getJSON(`/api/options/surface/${enc}/history`, { timeoutMs: 120000 }).catch((e) => ({ error: e.message })),
-    getJSON("/api/options/models").catch((e) => ({ error: e.message, models: [] })),
-    getJSON("/api/options/runs").catch(() => ({ runs: [] })),
-  ]);
-  if (my !== OPTL.seq || !$("#ol-root")) return;
+  const enc = encodeURIComponent(sym), live = () => my === OPTL.seq && !!$("#ol-root");
+  const P = (u, o) => getJSON(u, o).catch((e) => ({ error: e.message }));
+  /* Each panel paints when its own call lands: the year of surface history can take seconds
+     on a cold store and must not hold the surface, the strategy or the scenario. */
+  OPTL.wait = { S: true, H: true, M: true, run: true };
+  const pS = P(`/api/options/surface/${enc}`), pH = P(`/api/options/surface/${enc}/history`, { timeoutMs: 120000 });
+  const pM = P("/api/options/models"), pR = getJSON("/api/options/runs").catch(() => ({ runs: [] }));
+  const pI = labInstGet(sym).catch((e) => ({ error: e.message }));
+  olHead(); olStrategy();
+  pH.then((H) => { if (!live()) return; OPTL.H = H.error ? null : H; OPTL.Herr = H.error || null; OPTL.wait.H = false; olHead(); });
+  pS.then((S) => {
+    if (!live()) return;
+    OPTL.S = S.error ? null : S; OPTL.Serr = S.error || null; OPTL.wait.S = false;
+    olHead(); olSurface(); if (!OPTL.wait.M) olScenario();
+  });
+  const [inst, M, R] = await Promise.all([pI, pM, pR]);
+  if (!live()) return;
   OPTL.inst = inst.error ? null : inst;
-  OPTL.S = S.error ? null : S; OPTL.Serr = S.error || null;
-  OPTL.H = H.error ? null : H; OPTL.Herr = H.error || null;
   OPTL.models = M.models || [];
+  OPTL.Merr = M.error || null;
   OPTL.runs = R.runs || [];
+  OPTL.wait.M = false;
   if (!OPTL.models.some((m) => m.name === OPTL.model)) OPTL.model = (OPTL.models[0] || {}).name || null;
   if (OPTL.inst && SYM_RE.test(OPTL.inst.label)) state.symbol = OPTL.inst.label;
   $("#ol-model").innerHTML = OPTL.models.map((m) => `<option value="${esc(m.name)}"${m.name === OPTL.model ? " selected" : ""}>${esc(s5name(m.name).toUpperCase())}</option>`).join("");
   $("#ol-model").title = ((OPTL.models.find((m) => m.name === OPTL.model) || {}).describe) || "";
+  olHead(); olStrategy();
+  if (!OPTL.wait.S) olScenario();
   await olPickRun();
-  if (my !== OPTL.seq || !$("#ol-root")) return;
-  olHead(); olSurface(); olStrategy(); olScenario();
+  if (!live()) return;
+  OPTL.wait.run = false;
+  olStrategy();
 }
 
 const olCcy = () => (OPTL.run && OPTL.run.currency) || (OPTL.inst && OPTL.inst.currency) || "";
@@ -8984,12 +9049,16 @@ async function olPickRun() {
   try { OPTL.run = await getJSON(`/api/options/runs/${encodeURIComponent(hit.id)}`); } catch (e) { OPTL.runErr = e.message; }
 }
 
+const s5cap = (t) => String(t || "").replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, ".");
+
 function olHead() {
-  const S = OPTL.S, I = OPTL.inst, figs = s5Figs(OPTL.H);
+  const S = OPTL.S, I = OPTL.inst, W = OPTL.wait || {}, figs = s5Figs(OPTL.H);
   const kind = I ? LAB_KIND[I.kind] || String(I.kind || "").toUpperCase() : "";
-  const when = S ? (S.history === "stored" ? `EOD ${s5dmy(S.date).toUpperCase()}` : `${esc(String(S.history || "").toUpperCase())} · ${s5dmy(S.date).toUpperCase()}`) : "NO SURFACE";
-  s5Set("s5-chip", I ? `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} OPTIONS · ${esc(I.currency)} · ${when}` : `${esc(OPTL.sym)} · REFUSED`);
-  s5Sb(S ? `STORE · ${S.source || ""}` : `NO SURFACE · ${OPTL.Serr || ""}`);
+  const noHist = /no stored history/i.test(OPTL.Herr || "") || /no stored history/i.test((S && S.history) || "");
+  const when = S ? (S.history === "stored" ? `EOD ${s5dmy(S.date).toUpperCase()}` : `${esc(String(S.history || "").toUpperCase())} · ${s5dmy(S.date).toUpperCase()}`)
+    : W.S ? "READING" : [noHist ? "LIVE CHAIN ONLY" : "", /offline/i.test(OPTL.Serr || "") ? "OFFLINE" : "NO SURFACE"].filter(Boolean).join(" · ");
+  s5Set("s5-chip", I ? `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} OPTIONS · ${esc(I.currency)} · ${when}` : W.M ? `${esc(OPTL.sym)} · …` : `${esc(OPTL.sym)} · REFUSED`);
+  s5Sb(S ? `STORE · ${String(S.source || "").split(/[,(]/)[0].trim()}` : W.S ? "OPT LAB" : "NO SURFACE");
   const sv = s5Surface(S || {});
   const beta = ((sv.fitted[0] || {}).fit || {}).beta;
   s5Set("ol-surf-t", `VOL SURFACE · <b>${esc(olLabel())}</b>${S ? ` · ${s5dmy(S.date).toUpperCase()}` : ""}${s5ok(beta) ? ` · SABR β ${beta}` : ""}`);
@@ -8999,13 +9068,15 @@ function olHead() {
       + (sv.beyond ? `\n${sv.beyond} fitted expiries beyond 100 days are left off the mesh` : "")
       + "\neach mesh row stops where its expiry's quotes stop: no extrapolated surface";
     s5Set("ol-surf-m", `<span data-tip="${esc(tip)}">${sv.fitted.length} EXPIRIES · ${sv.refused.length} REFUSED</span>`);
-  } else s5Set("ol-surf-m", "—");
-  const why = OPTL.Herr || "";
-  s5Set("ol-figs", s5FigsHtml(figs, why));
-  const v = s5SurfVerdict(figs);
+  } else s5Set("ol-surf-m", W.S ? "" : "NO SURFACE");
+  s5Set("ol-figs", s5FigsHtml(figs, String(OPTL.Herr || "").replace(/^[^\s:]+(:[^\s:]+)?:\s+/, ""), W.H));
+  const v = W.H ? "" : s5SurfVerdict(figs);
   const sub = S && S.verified === false ? `<span class="sub">${esc(S.source || "")}</span>` : "";
-  s5Set("ol-surf-v", !S ? `<b class="no">No surface for ${esc(olLabel())}.</b> ${esc(OPTL.Serr || "")}`
-    : v ? v + sub : `<b class="am">${esc(String(S.history || "").replace(/^./, (c) => c.toUpperCase()))}.</b> No stored history to say whether this surface is high or low for the year.${sub}`);
+  const res = I && I.resolved ? `<span class="sub">${esc(I.resolved)}</span>` : "";
+  s5Set("ol-surf-v", W.S ? `<span class="s5-wait in">reading the ${esc(olLabel())} option surface</span>`
+    : !S ? `<b class="no">No surface for ${esc(olLabel())}.</b> ${esc(s5cap(OPTL.Serr))}${!W.H && OPTL.Herr && OPTL.Herr !== OPTL.Serr ? `<span class="sub">History: ${esc(OPTL.Herr)}</span>` : ""}${res}`
+    : W.H ? `<span class="s5-wait in">reading a year of surface history to rank today's figures</span>${sub}`
+    : v ? v + sub : `<b class="am">${esc(s5cap(noHist ? (S.history !== "stored" ? S.history : OPTL.Herr) : OPTL.Herr || "no history"))}</b> Nothing stored to say whether this surface is high or low for the year.${sub}`);
 }
 
 function olSurface() {
@@ -9013,7 +9084,7 @@ function olSurface() {
   const S = OPTL.S, d3 = OPTL.dim === "3d";
   $("#ol-v3").hidden = !d3; $("#ol-v3key").hidden = $("#ol-v3hint").hidden = !d3 || !S; $("#ol-v2").hidden = d3;
   if (OPTL.v3) { OPTL.v3.dispose(); OPTL.v3 = null; }
-  if (!S) { $("#ol-v3").innerHTML = ""; $("#ol-v2").innerHTML = ""; return; }
+  if (!S) { $("#ol-v3").innerHTML = OPTL.wait.S ? "" : `<div class="nd-note">No surface to draw for ${esc(olLabel())}.</div>`; $("#ol-v2").innerHTML = ""; return; }
   if (d3) olDraw3d(); else olDraw2d();
 }
 
@@ -9058,13 +9129,17 @@ function olDraw2d() {
 
 function olStrategy() {
   const r = OPTL.run, ccy = olCcy(), m = OPTL.models.find((x) => x.name === OPTL.model) || {};
-  s5Set("ol-st-t", `STRATEGY · <b>${esc(s5name(OPTL.model).toUpperCase() || "—")}</b>`);
-  s5Set("ol-st-m", r && r.data ? `${esc(String(r.data.first).slice(0, 4))}→${esc(String(r.data.last).slice(0, 4))}` : "");
   const runBtn = $("#ol-run");
   if (runBtn) runBtn.disabled = OPTL.busy || !OPTL.model;
-  if (OPTL.busy) { s5Set("ol-st-v", loading(`testing ${esc(s5name(OPTL.model))} on ${esc(olLabel())}`)); return; }
+  if (OPTL.busy) { s5Set("ol-st-v", `<span class="s5-wait in">testing ${esc(s5name(OPTL.model))} on ${esc(olLabel())}: a counted trial</span>`); return; }
+  if (OPTL.wait && (OPTL.wait.M || OPTL.wait.run)) {
+    s5Set("ol-st-v", `<span class="s5-wait in">${OPTL.wait.M ? "reading the option models" : `reading the last ${esc(s5name(OPTL.model))} run on ${esc(olLabel())}`}</span>`);
+    ["ol-st-k", "ol-st-s", "ol-eq"].forEach((id) => s5Set(id, ""));
+    return;
+  }
+  if (!OPTL.models.length) { s5Set("ol-st-v", `<b class="no">No option models.</b> ${esc(s5cap(OPTL.Merr || "the API listed none"))}`); return; }
   if (!r) {
-    s5Set("ol-st-v", OPTL.runErr ? `<b class="no">Refused.</b> ${esc(OPTL.runErr)}`
+    s5Set("ol-st-v", OPTL.runErr ? `<b class="no">Refused.</b> ${esc(s5cap(OPTL.runErr))}`
       : `<b class="am">Not run on ${esc(olLabel())}.</b> ${esc(m.describe || "")}. RUN tests it on the stored option closes; every run is a counted trial.`);
     s5Set("ol-st-k", ""); s5Set("ol-st-s", m.spec ? `<div class="hyp"><b>HYPOTHESIS</b>${esc(m.spec.hypothesis || "")}</div>` : "");
     s5Set("ol-eq", `<div class="nd-note">No run, no equity curve.</div>`);
@@ -9095,7 +9170,7 @@ function olEq() {
   const path = (v) => v.map((q, i) => `${i ? "L" : "M"}${X(ts[i]).toFixed(1)},${Y(q).toFixed(1)}`).join("");
   g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
   g += `<path d="${path(b)}" fill="none" stroke="#9b968c" stroke-width="1" stroke-dasharray="3 2"/><path d="${path(a)}" fill="none" stroke="#ffa62b" stroke-width="1.4"/>`;
-  host.innerHTML = `<div class="lg"><span class="a"><i></i>AT CLOSE</span><span class="d"><i class="dash"></i>${p.assumedSpread ? "ASSUMED " : ""}SPREAD</span><span>${esc(ccy)} · 1 LOT · CUMULATIVE · ${e.length} TRADES LISTED</span></div><svg>${g}</svg>`;
+  host.innerHTML = `<div class="lg"><span class="a"><i></i>AT CLOSE</span><span class="d"><i class="dash"></i>${p.spreadWord}</span><span>${esc(s5glyph(ccy).trim() || ccy)} · 1 LOT · ${s5ok(p.trades) && p.trades > e.length ? `LAST ${fmt.i(e.length)} OF ${fmt.i(p.trades)}` : "CUMULATIVE"}</span></div><svg>${g}</svg>`;
 }
 
 async function olRun() {
@@ -9130,9 +9205,10 @@ async function olScenario() {
   const body = S.history === "stored"
     ? { ...grid, symbol: OPTL.sym, date: S.date, legs: pos.legs.map((l) => ({ expiry: l.expiry, strike: l.strike, right: l.right, qty: l.qty })) }
     : { ...grid, forward: pos.forward, legs: pos.legs.map((l) => ({ days: l.dte, strike: l.strike, right: l.right, qty: l.qty, iv: l.iv, forward: l.forward })) };
-  s5Set("ol-hm", loading("repricing the position"));
+  const tok = OPTL.scSeq = (OPTL.scSeq || 0) + 1;
+  s5Set("ol-sc-c", `<span class="s5-wait in">repricing ${esc(pos.desc.toLowerCase())}</span>`); s5Set("ol-hm", "");
   try { OPTL.scen = await postJSON("/api/options/scenario", body); } catch (e) { OPTL.scenErr = e.message; }
-  if (my !== OPTL.seq || !$("#ol-root")) return;
+  if (my !== OPTL.seq || tok !== OPTL.scSeq || !$("#ol-root")) return;
   OPTL.pos = { ...pos, lot };
   if (!OPTL.scen) { say(`<b class="neg">Refused.</b> ${esc(OPTL.scenErr)}`); return; }
   OPTL.day = Math.min(OPTL.day, OPTL.scen.matrices.length - 1);
@@ -9199,12 +9275,13 @@ async function renderLabBars(view, params = {}) {
   view.classList.add("lab-view");
   const my = ++LI.seq, b = liBars();
   LI.sym = String(params.symbol || state.symbol || LAB.defaults[0] || "").toUpperCase();
-  LI.run = null; LI.inst = null; LI.close = null;
+  LI.run = null; LI.inst = null; LI.close = null; LI.open = null;
   if (params.model) LI.sel = String(params.model);
   view.innerHTML = `<div class="lab s5" id="li-root"><div class="s5-row fill">
     <section class="s5-col l" id="li-cl">
       <div class="panel grow" data-p="models">
         <div class="panel-head"><span class="panel-title">MODELS · ${esc(b.toUpperCase())}</span><span class="panel-meta" id="li-mcount">—</span></div>
+        <div class="newm" id="li-new" title="Models are written in the Lab editor: this opens it with a new model whose header says # bars: ${esc(b)}">+ NEW MODEL</div>
         <div class="mlist" id="li-mlist">${loading("reading the lab")}</div>
       </div>
       <div class="hs" data-k="lg" data-s="-1" data-min="120" data-t="#li-ledger-p"></div>
@@ -9236,12 +9313,13 @@ async function renderLabBars(view, params = {}) {
     <div class="vs" data-k="cr" data-s="-1" data-min="300" data-max="560" data-t="#li-cr"></div>
     <section class="s5-col r" id="li-cr" style="flex-basis:var(--cr, 400px)">
       <div class="panel" data-p="gate"><div class="panel-head"><span class="panel-title">GATE</span><span class="ph-r"><span class="panel-meta" id="li-gate-m">—</span><button class="tb" id="li-promote" disabled title="Freeze this run as a paper forward run; only a PASS can be promoted">PROMOTE</button></span></div><div class="gate" id="li-gate"></div></div>
-      <div class="panel" data-p="kv"><div class="panel-head"><span class="panel-title">RESULT · TEST PERIOD</span><span class="panel-meta" id="li-kv-m">—</span></div><div class="kl" id="li-kv"></div></div>
+      <div class="panel" data-p="kv"><div class="panel-head"><span class="panel-title" id="li-kv-t">RESULT · TEST PERIOD</span><span class="panel-meta" id="li-kv-m">—</span></div><div class="kl" id="li-kv"></div></div>
       <div class="panel grow" data-p="costs"><div class="panel-head"><span class="panel-title">COSTS · NAMED</span></div><div class="pb"><div class="spec" id="li-costs" style="border:0"></div></div></div>
     </section>
   </div><div class="lab-tip"></div><div class="lab-sz"></div></div>`;
   s5Chrome(`LAB · ${esc(b.toUpperCase())}`, `LAB <b>SYM</b> model --bars ${esc(b)} · ⌘↵ <b>RUN</b> · CHIPS ARE COUNTED`, "LAB");
   $("#li-run").onclick = () => liRun();
+  $("#li-new").onclick = () => liNewModel();
   $("#li-promote").onclick = () => liPromote();
   $("#li-mlist").onclick = (e) => { const r = e.target.closest(".mrow[data-m]"); if (r) { LI.sel = r.dataset.m; liLoadRun(); } };
   $("#li-chips").onclick = (e) => { const c = e.target.closest("button[data-k]"); if (c && !c.classList.contains("on")) liChip(c.dataset.k, c.dataset.v || null); };
@@ -9263,7 +9341,7 @@ async function renderLabBars(view, params = {}) {
   if (mm.error) liMsg(`the lab did not load: ${mm.error}`, "bad");
   if (LI.inst) {
     const day = new Date().toISOString().slice(0, 10);
-    getJSON(`/api/intraday/session/${encodeURIComponent(LI.inst.market)}?date=${day}`).then((s) => { LI.close = s.close || null; if (my === LI.seq) liPaint(); }).catch(() => {});
+    getJSON(`/api/intraday/session/${encodeURIComponent(LI.inst.market)}?date=${day}`).then((s) => { LI.close = s.close || null; LI.open = s.open || null; if (my === LI.seq) liPaint(); }).catch(() => {});
   }
   await liLoadRun();
 }
@@ -9311,7 +9389,13 @@ function liPaint() {
   s5Set("li-chips", m ? s5ChipsHtml(s5Chips(m.code, m.settings, LI.close)) : "");
   document.querySelectorAll("#li-chips button[data-k]").forEach((x) => { x.disabled = LI.busy; });
   const rb = $("#li-run"); if (rb) rb.disabled = LI.busy || !m || !I;
-  const pb = $("#li-promote"); if (pb) { pb.disabled = LI.busy || !(r && r.passes); pb.title = r && r.passes ? "Freeze this run as a paper forward run" : "Only a run whose gate reads PASS can be promoted"; }
+  const night = !!(r && r.spec && r.spec.overnight);
+  const pb = $("#li-promote");
+  if (pb) {
+    pb.disabled = LI.busy || !(r && r.passes) || night;
+    pb.title = night ? "This model holds positions overnight: paper forward runs refuse overnight intraday models"
+      : r && r.passes ? "Freeze this run as a paper forward run (FWD)" : "Only a run whose gate reads PASS can be promoted";
+  }
   const ccy = (r && r.currency) || (I && I.currency) || "";
   const t = (r && r.trials) || {};
   s5Set("li-lg-m", esc((I && I.id) || LI.sym || "—"));
@@ -9321,80 +9405,137 @@ function liPaint() {
     const kind = LAB_KIND[I.kind] || String(I.kind || "").toUpperCase();
     s5Set("s5-chip", `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} · ${esc(I.currency)}${r ? ` · ${s5dmy(r.data.first).toUpperCase()} → ${s5dmy(r.data.last).toUpperCase()}` : ""}`);
   }
-  s5Sb(r ? `STORE · ${r.data.note || ""}` : "LAB · MINUTE BARS");
+  s5Sb(r ? `STORE · ${String(r.data.note || "").replace(/^store:\s*/i, "").split(/[;(]/)[0].trim()}` : "LAB · MINUTE BARS", r ? r.data.note || "" : "");
   if (!r) {
     s5Set("li-vd", LI.busy ? loading("running on minute bars") : m ? `<b class="am">Not run yet.</b> RUN builds it before the split and tests it after, on ${esc(b)} bars; the run is a counted trial.` : "—");
     ["li-tod", "li-dist", "li-gate", "li-kv", "li-costs"].forEach((id) => s5Set(id, ""));
     s5Set("li-gate-m", "—"); s5Set("li-kv-m", "—"); s5Set("li-tod-m", "—"); s5Set("li-dist-m", "—");
     return;
   }
-  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "");
-  const net = (r.test || {}).total_return;
-  s5Set("li-vd", LI.busy ? loading("running on minute bars") : `<b class="${r.passes ? "ok" : "no"}">${r.passes ? "Passes the gate." : "Not tradable yet."}</b> `
-    + `${fmt.i(r.trades_n)} trades over ${fmt.i((r.data || {}).test_sessions)} test sessions ${s5ok(net) ? (net >= 0 ? "made" : "lost") + " " + s5pct(Math.abs(net), 1) + " of capital after costs" : ""}${r.passes ? "." : `; ${esc(why)}.`}`);
+  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
+  const net = (r.test || {}).total_return, M = liMoney(r);
+  const lost = M ? (s5ok(M.net) ? `${M.net >= 0 ? "made" : "lost"} ${s5money(Math.abs(M.net), M.ccy)} a ${M.unit} after costs` : "")
+    : s5ok(net) ? `${net >= 0 ? "made" : "lost"} ${s5pct(Math.abs(net), 1)} of capital after costs` : "";
+  s5Set("li-vd", LI.busy ? `<span class="s5-wait in">running on ${esc(b)} bars: a counted trial</span>` : `<b class="${r.passes ? "ok" : "no"}">${r.passes ? "Passes the gate." : "Not tradable yet."}</b> `
+    + `${fmt.i(r.trades_n)} trades over ${fmt.i((r.data || {}).test_sessions)} test sessions ${lost}${r.passes ? "." : `; ${esc(why)}.`}`);
   const rows = s5GateRows(r);
   s5Set("li-gate", s5GateHtml(rows));
   s5Set("li-gate-m", `${rows.filter((g) => g.pass).length} OF ${rows.length} · ${r.passes ? "PASS" : "FAIL"}`);
-  const row = (k, v) => `<div class="r"><span>${k}</span><span>${v}</span></div>`;
-  const T = r.test || {};
-  s5Set("li-kv-m", `${fmt.i((r.data || {}).test_sessions)} SESSIONS · ${esc(r.split)}→`);
+  const row = (k, v, tip = "") => `<div class="r"${tip ? ` data-tip="${esc(tip)}"` : ""}><span>${k}</span><span>${v}</span></div>`;
+  const T = r.test || {}, sp = String(r.split || "").slice(0, 4);
+  s5Set("li-kv-t", M ? `RESULT · 1 ${esc(M.unit.toUpperCase())} · ${esc(M.ccy || "")}` : "RESULT · TEST PERIOD");
+  s5Set("li-kv-m", `${fmt.i((r.data || {}).test_sessions)} SESSIONS · ${esc(sp)}→`);
+  const mon = (v) => `<span class="${s5cls(v)}">${s5money(v, M.ccy, true)}</span>`;
   s5Set("li-kv", row("TRADES", s5ok(r.trades_n) ? fmt.i(r.trades_n) : "—")
-    + row("NET RETURN AFTER COSTS", `<span class="${s5cls(T.total_return)}">${s5pct(T.total_return, 2, true)}</span>`)
-    + row("GROSS RETURN BEFORE COSTS", `<span class="${s5cls(r.gross_test_return)}">${s5pct(r.gross_test_return, 2, true)}</span>`)
-    + row(`SHARPE · ${esc(String(r.periods_note || "ANNUALISED").toUpperCase())}`, s5f(r.test_sharpe, 2))
-    + row("HOLD SHARPE · SESSION OPEN TO CLOSE", s5f(r.hold_sharpe, 2))
-    + row(`DEFLATED SHARPE · ${esc(t.n ?? "—")} TRIALS`, `<span class="${s5ok(r.dsr) && r.dsr > 0.95 ? "pos" : "neg"}">${s5f(r.dsr, 2)}</span>`)
-    + row("TIMING p · SESSION BLOCKS", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`)
-    + row("MAX DRAWDOWN", `<span class="neg">${s5pct(T.max_drawdown, 1)}</span>`));
+    + (M ? row("NET P&amp;L AFTER COSTS", mon(M.net), M.basis)
+      : row("NET RETURN AFTER COSTS", `<span class="${s5cls(T.total_return)}">${s5pct(T.total_return, 2, true)}</span>`)
+        + row("GROSS RETURN BEFORE COSTS", `<span class="${s5cls(r.gross_test_return)}">${s5pct(r.gross_test_return, 2, true)}</span>`))
+    + row("SHARPE · BUILD, ANNUALISED", `<span class="${s5cls(r.build_sharpe)}">${s5f(r.build_sharpe, 2)}</span>`, `${r.periods_note || ""}; built before ${r.split}. Session open-to-close hold, test: ${s5f(r.hold_sharpe, 2)}`)
+    + row(`DEFLATED SHARPE · ${esc(t.n ?? "—")} TRIAL${t.n === 1 ? "" : "S"}`, `<span class="${s5ok(r.dsr) && r.dsr > 0.95 ? "pos" : "neg"}">${s5f(r.dsr, 2)}</span>`, t.source || "")
+    + row("TIMING p · SESSION BLOCKS", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`, `null: ${r.timing_method || ""}; ${r.n_permutations ?? "—"} random placements`)
+    + row(`TEST SHARPE · ${esc(sp)}→`, `<span class="${s5cls(r.test_sharpe)}">${s5f(r.test_sharpe, 2)}</span>`)
+    + (M ? row("MAX DRAWDOWN", `<span class="neg">${s5money(M.dd, M.ccy)}</span>`)
+        + `<div class="r"><span>COST A TRADE</span><span data-tip="${esc(`total costs ${s5money(M.costs, M.ccy)}; gross before costs ${s5money(M.gross, M.ccy, true)}; ${M.basis}`)}">${s5money(M.cpt, M.ccy)} ⓘ</span></div>`
+      : row("MAX DRAWDOWN", `<span class="neg">${s5pct(T.max_drawdown, 1)}</span>`)));
   const c = r.costs || {}, se = c.settings || {}, per = (c.periods || [])[c.periods ? c.periods.length - 1 : 0];
+  const TB = r.time_of_day_basis || {};
   s5Set("li-costs", `<div class="hyp">${esc(c.name || "")}</div>` + (c.notes || []).map((x) => `<li>${esc(x)}</li>`).join("")
     + (s5ok(se.slippage_bps) ? `<li><span class="lbl-assumed">ASSUMED</span>slippage ${s5f(se.slippage_bps, 1)} bps a side${s5ok(se.brokerage) ? `, brokerage ${s5money(se.brokerage, ccy)} an order` : ""}${s5ok(se.capital) ? ` at ${s5money(se.capital, ccy)} capital` : ""} (the cost model's settings)</li>` : "")
     + (per ? `<li>${esc(per.from)} → ${esc(per.to)}: buy ${s5f(per.buy_bps, 2)} bps, sell ${s5f(per.sell_bps, 2)} bps a side, rows ${esc((per.rows || []).join(", "))}</li>` : "")
+    + (TB.pnl_unit === "lot" && (TB.lots || []).length ? `<li data-tip="${esc((TB.lot_rules || []).join(", "))}">lot size by date from the rules registry (${esc(TB.lots.join(", "))} units) ⓘ</li>` : TB.why ? `<li>money per unit: ${esc(TB.why)}</li>` : "")
+    + (TB.notes || []).map((x) => `<li>${esc(x)}</li>`).join("")
     + `<li class="faint">${esc(r.fills || "")}</li>`);
   liTod(); liDist();
+}
+
+/* The run's money basis (one lot in force each session, else one unit) when the record has
+   it; older runs carry only fractions of capital and get null. */
+function liMoney(r) {
+  const P = r && r.test_pnl;
+  if (!P || !s5ok(P.net)) return null;
+  return { net: P.net, gross: P.gross, costs: P.costs, cpt: P.cost_per_trade, dd: P.max_drawdown, ccy: P.currency || r.currency || "",
+           unit: P.unit || "unit", basis: P.basis || "" };
+}
+
+/* First minute the model may enter, from its own header and the market's session: the
+   generic form of the prototype's "range set" marker. */
+function liEntryFrom(m) {
+  if (!m) return null;
+  const w = s5Directive(m.code, "window"), f = s5Directive(m.code, "skip_first"), op = s5min(LI.open);
+  if (w && s5min(w) !== null) return { min: s5min(w), l: `ENTRY WINDOW ${w.replace("-", "–")}` };
+  if (f && s5ok(f) && op !== null && +f > 0) return { min: op + +f, l: `ENTRIES FROM ${s5hm(op + +f)}` };
+  return null;
 }
 
 function liTod() {
   const host = $("#li-tod"), r = LI.run;
   if (!host || !r) return;
-  const b = (r.time_of_day || []).filter((x) => s5ok(x.total_return));
+  const B = r.time_of_day_basis || {}, all = r.time_of_day || [];
+  const money = all.some((x) => s5ok(x.pnl));
+  const b = all.filter((x) => s5ok(money ? x.pnl : x.total_return));
   if (!b.length) { host.innerHTML = `<div class="nd-note">No time-of-day table in the run.</div>`; return; }
-  const mins = s5min(b[0].to) - s5min(b[0].from);
+  const mins = B.minutes || s5min(b[0].to) - s5min(b[0].from), ccy = B.currency || r.currency || "";
   s5Set("li-tod-t", `P&amp;L BY TIME OF DAY · ${mins}-MINUTE BUCKETS`);
-  s5Set("li-tod-m", `TEST ${s5dmy(r.split).toUpperCase()} → ${s5dmy((r.data || {}).last).toUpperCase()}`);
-  const v = b.map((x) => x.total_return * 100), { W, H } = s5Box(host), m = { l: 50, r: 12, t: 22, b: 20 };
+  s5Set("li-tod-m", `<span data-tip="${esc([money ? B.pnl : B.total_return, B.clock, ...(B.notes || [])].filter(Boolean).join("\n"))}">TEST ${s5dmy(r.split).toUpperCase()} → ${s5dmy((r.data || {}).last).toUpperCase()} ⓘ</span>`);
+  const v = b.map((x) => (money ? x.pnl : x.total_return * 100)), { W, H } = s5Box(host), m = { l: 54, r: 12, t: 22, b: 20 };
   const lo = Math.min(0, ...v), hi = Math.max(0, ...v), n = v.length, bw = (W - m.l - m.r) / n, Y = s5scale(lo, hi, H - m.b, m.t);
+  const yl = (t) => (!t ? "0" : money ? s5k(t, ccy) : s5f(t, Math.abs(t) < 1 ? 1 : 0, true) + "%");
   let g = "";
-  s5ticks(lo, hi, 4).forEach((t) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${m.l - 6}" y="${Y(t) + 3}" text-anchor="end">${t ? s5f(t, Math.abs(t) < 1 ? 1 : 0, true) + "%" : "0"}</text>`; });
-  const every = Math.max(1, Math.ceil(n / 8));
+  s5ticks(lo, hi, 4).forEach((t) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${m.l - 6}" y="${Y(t) + 3}" text-anchor="end">${yl(t)}</text>`; });
+  let every = Math.max(1, Math.round(60 / mins));
+  while (n / every > 9) every *= 2;
   v.forEach((x, i) => {
     const y0 = Y(0), y1 = Y(x), X = m.l + i * bw, q = b[i];
-    g += `<rect data-tip="${esc(`${q.from}–${q.to} · ${s5f(x, 2, true)}% of capital summed over the test · in the market ${s5pct(q.in_market, 0)} of bars · ${s5pct(q.positive_sessions, 0)} of sessions positive`)}" x="${X + 1}" y="${Math.min(y0, y1)}" width="${Math.max(1, bw - 2)}" height="${Math.max(1, Math.abs(y1 - y0))}" fill="${x >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".78"/>`;
+    const what = money ? `${s5money(x, ccy, true)} summed · ${s5money(q.pnl_per_session, ccy, true)} a session` : `${s5f(x, 2, true)}% of capital summed`;
+    g += `<rect data-tip="${esc(`${q.from}–${q.to} · ${what} · in the market ${s5pct(q.in_market, 0)} of bars · ${s5pct(q.positive_sessions, 0)} of sessions positive`)}" x="${X + 1}" y="${Math.min(y0, y1)}" width="${Math.max(1, bw - 2)}" height="${Math.max(1, Math.abs(y1 - y0))}" fill="${x >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".78"/>`;
     if (i % every === 0) g += `<text x="${X + 1}" y="${H - 6}">${esc(q.from)}</text>`;
   });
   g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
-  host.innerHTML = `<div class="lg"><span>% OF CAPITAL · SUMMED OVER ALL TEST SESSIONS · AFTER COSTS</span></div><svg>${g}</svg>`;
+  const ef = liEntryFrom(liModel()), f0 = s5min(b[0].from);
+  if (ef && f0 !== null && ef.min > f0) {
+    const ex = m.l + ((ef.min - f0) / mins) * bw;
+    if (ex < W - m.r) g += `<line x1="${ex}" x2="${ex}" y1="${m.t}" y2="${H - m.b}" stroke="#5fa8dc" stroke-dasharray="2 3" opacity=".6"/><text x="${ex + 4}" y="${m.t + 8}" style="fill:#5fa8dc">${esc(ef.l)}</text>`;
+  }
+  const unit = B.pnl_unit === "lot" ? "1 LOT" : "1 UNIT";
+  host.innerHTML = `<div class="lg"><span>${money ? `${esc(ccy)} · ${unit}${B.pnl_unit === "lot" ? " IN FORCE EACH SESSION" : ""}` : "% OF CAPITAL"} · SUMMED OVER ${fmt.i((r.data || {}).test_sessions)} TEST SESSIONS · AFTER COSTS · ${esc(String(B.clock || "exchange time").toUpperCase())}</span></div><svg>${g}</svg>`;
 }
 
 function liDist() {
   const host = $("#li-dist"), r = LI.run;
   if (!host || !r) return;
-  const ps = r.per_session || {}, h = ps.histogram || {}, e = (h.edges || []).map((x) => x * 100), c = h.counts || [];
-  s5Set("li-dist-m", `${fmt.i(ps.traded_sessions)} TRADED OF ${fmt.i(ps.sessions)} · WIN ${s5pct(ps.share_positive, 0)}`);
+  const ps = r.per_session || {}, PM = ps.pnl && (ps.pnl.histogram || {}).counts ? ps.pnl : null, src = PM || ps;
+  const h = src.histogram || {}, e = (h.edges || []).map((x) => (PM ? x : x * 100)), c = h.counts || [];
+  const ccy = (r.time_of_day_basis || {}).currency || r.currency || "", unit = (r.test_pnl || {}).unit || "unit";
+  s5Set("li-dist-m", `<span data-tip="${esc(PM ? `per session in ${ccy}, 1 ${unit}: p5 ${s5money(PM.p5, ccy, true)} · median ${s5money(PM.p50, ccy, true)} · p95 ${s5money(PM.p95, ccy, true)}; best ${(PM.best || {}).date} ${s5money((PM.best || {}).pnl, ccy, true)}; worst ${(PM.worst || {}).date} ${s5money((PM.worst || {}).pnl, ccy, true)}` : "")}">${fmt.i(ps.traded_sessions)} TRADED OF ${fmt.i(ps.sessions)} · WIN ${s5pct(ps.share_positive, 0)}${PM ? " ⓘ" : ""}</span>`);
   if (c.length < 1 || e.length !== c.length + 1) { host.innerHTML = `<div class="nd-note">No per-session distribution in the run.</div>`; return; }
-  const { W, H } = s5Box(host), m = { l: 50, r: 12, t: 22, b: 20 };
+  const { W, H } = s5Box(host), m = { l: 54, r: 12, t: 22, b: 20 };
   const X = s5scale(e[0], e[e.length - 1], m.l, W - m.r), Y = s5scale(0, Math.max(...c, 1), H - m.b, m.t);
+  const xl = (t) => (!t ? "0" : PM ? s5k(t, ccy) : s5f(t, 1, true) + "%");
   let g = "";
   c.forEach((n, i) => {
     const mid = (e[i] + e[i + 1]) / 2;
-    g += `<rect data-tip="${esc(`${s5f(e[i], 2, true)}% to ${s5f(e[i + 1], 2, true)}% · ${n} sessions`)}" x="${X(e[i]) + 0.5}" y="${Y(n)}" width="${Math.max(1, X(e[i + 1]) - X(e[i]) - 1)}" height="${H - m.b - Y(n)}" fill="${mid >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".7"/>`;
+    const rng = PM ? `${s5money(e[i], ccy, true)} to ${s5money(e[i + 1], ccy, true)}` : `${s5f(e[i], 2, true)}% to ${s5f(e[i + 1], 2, true)}%`;
+    const fold = h.clipped && i === 0 && h.clipped.below ? ` (incl. ${h.clipped.below} further out)` : h.clipped && i === c.length - 1 && h.clipped.above ? ` (incl. ${h.clipped.above} further out)` : "";
+    g += `<rect data-tip="${esc(`${rng} · ${n} sessions${fold}`)}" x="${X(e[i]) + 0.5}" y="${Y(n)}" width="${Math.max(1, X(e[i + 1]) - X(e[i]) - 1)}" height="${H - m.b - Y(n)}" fill="${mid >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".7"/>`;
   });
-  s5ticks(e[0], e[e.length - 1], 6).forEach((t) => { g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${t ? s5f(t, 1, true) + "%" : "0"}</text>`; });
+  s5ticks(e[0], e[e.length - 1], 6).forEach((t) => { g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${xl(t)}</text>`; });
   if (e[0] <= 0 && e[e.length - 1] >= 0) g += `<line x1="${X(0)}" x2="${X(0)}" y1="${m.t}" y2="${H - m.b}" stroke="#e6e1d6" opacity=".5"/>`;
-  host.innerHTML = `<div class="lg"><span>TEST SESSIONS · NET % OF CAPITAL A SESSION · ${c.length} BINS</span></div><svg>${g}</svg>`;
+  const traded = h.of === "traded sessions", cl = h.clipped || {};
+  const tails = traded && (cl.below || cl.above) ? ` · TAILS BEYOND ${s5f((cl.tail || 0) * 100, 1)}% CLIPPED TO THE END BINS` : "";
+  host.innerHTML = `<div class="lg"><span>${traded ? "TRADED SESSIONS" : "TEST SESSIONS"} · NET ${PM ? `${esc(ccy)} A SESSION · 1 ${esc(unit.toUpperCase())}` : "% OF CAPITAL A SESSION"}${traded ? tails : ` · ${c.length} BINS · SESSIONS WITHOUT A TRADE SIT IN THE 0 BIN`}</span></div><svg>${g}</svg>`;
 }
 
 function liLayout() { if ($("#li-root")) { liTod(); liDist(); } }
+
+/* Minute-bar models are written in the daily Lab's editor; a new one starts from a header
+   that already names this bar frequency. */
+function liNewModel() {
+  const tpl = `# hypothesis: \n# bars: ${liBars()}\nlong_when(change(close, 20) > 0)\n`, t0 = Date.now();
+  LAB.bars = "1d";
+  show("lab", { symbol: LI.sym || undefined });
+  const tick = () => { if ($("#lab-new") && LAB.models.length) labNewModel(tpl); else if (Date.now() - t0 < 8000) setTimeout(tick, 150); };
+  setTimeout(tick, 150);
+}
 
 async function liSaveIfNeeded(m) {
   if (liSaved(m.name)) return;
@@ -9469,7 +9610,7 @@ async function renderForward(view) {
     <section class="s5-col grow">
       <div class="panel grow" data-p="list">
         <div class="panel-head"><span class="panel-title">FORWARD RUNS · PAPER</span>
-          <span class="ph-r"><span class="panel-meta" id="fw-list-m">—</span><select class="s5-sel" id="fw-pick" title="Lab runs: only one whose gate reads PASS can be promoted"></select><button class="tb" id="fw-promote" disabled>PROMOTE</button><button class="tb" id="fw-due" title="Advance every forward run to the last bar its source has (what your own cron or launchd would call)">RUN DUE</button></span></div>
+          <span class="ph-r"><span class="panel-meta" id="fw-list-m">—</span><select class="s5-sel" id="fw-pick" style="max-width:280px" title="Lab runs: only one whose gate reads PASS can be promoted"></select><button class="tb" id="fw-promote" disabled>PROMOTE</button><button class="tb" id="fw-due" title="Advance every forward run to the last bar its source has (what your own cron or launchd would call)">RUN DUE</button></span></div>
         <div class="s5msg" id="fw-msg" hidden></div>
         <div class="pb" id="fw-list">${loading("reading forward runs")}</div>
       </div>
@@ -9563,7 +9704,10 @@ async function fwDetail() {
   const odd = d.status !== "active" || d.model_edited_since;
   const st = $("#fw-status");
   st.hidden = !odd;
-  st.innerHTML = odd ? `<b>${esc(String(d.status || "").toUpperCase().split(":")[0])}</b><br>${esc(d.status)}${d.model_edited_note ? `<br>${esc(d.model_edited_note)}` : ""}` : "";
+  const halted = /^halted/i.test(d.status || "");
+  st.innerHTML = odd ? `<b>${esc(String(d.status || "").toUpperCase().split(":")[0])}</b><br>${esc(d.status)}`
+    + (halted ? "<br>A tripped risk governor stays tripped: only promoting the model again (a new forward run) re-arms it." : "")
+    + (d.model_edited_note ? `<br>${esc(d.model_edited_note)}` : "") : "";
   s5Set("fw-kv-t", `SINCE PROMOTION · PAPER · ${esc(ccy || "")}`);
   const row = (k, v) => `<div class="r"><span>${k}</span><span>${v}</span></div>`;
   const rk = d.risk || {};
@@ -9580,34 +9724,51 @@ async function fwDetail() {
   fwChart();
 }
 
+/* Forward closed-trade return (compounded, the looks' basis) against the backtest's trade
+   Monte Carlo band drawn per session; verdict dots only where a look has been written. */
 function fwChart() {
   const host = $("#fw-chart"), d = FW.d;
   if (!host || !d) return;
-  const cap = d.capital, by = new Map();
-  (d.ledger || []).forEach((r) => { if (r.type === "mark" && s5ok(r.equity) && s5ok(cap)) by.set(String(r.bar).slice(0, 10), (r.equity / cap - 1) * 100); });
-  const eq = [...by.values()], looks = d.looks || [];
-  const n = Math.max(eq.length, ...looks.map((l) => l.look), 1);
-  const bands = looks.filter((l) => l.band && s5ok(l.band.p5)).map((l) => ({ L: l.look, p5: l.band.p5 * 100, p50: l.band.p50 * 100, p95: l.band.p95 * 100, f: l.band.forward * 100, side: l.band.side, v: l.verdict }));
-  const all = [0, ...eq, ...bands.flatMap((b) => [b.p5, b.p95, b.f])].filter(Number.isFinite);
+  const BS = d.band_series || {}, pts = ((d.forward_series || {}).points || []).filter((p) => s5ok(p.closed_return));
+  const looks = d.looks || [], hasBand = (BS.sessions || []).length > 1 && !BS.reason;
+  const pc = (v) => (s5ok(v) ? v * 100 : null);
+  const f = pts.map((p) => ({ n: p.n, v: pc(p.closed_return), s: p.session, mtm: pc(p.pnl_pct), k: p.closed_trades }));
+  const band = hasBand ? BS.sessions.map((n, i) => ({ n, p5: pc(BS.p5[i]), p50: pc(BS.p50[i]), p95: pc(BS.p95[i]), k: BS.expected_trades[i] })) : [];
+  const written = looks.filter((l) => l.status === "written" && l.band && s5ok(l.band.forward));
+  const n = Math.max(f.length ? f[f.length - 1].n : 0, band.length ? band[band.length - 1].n : 0, ...looks.map((l) => l.look), 1);
+  const all = [0, ...f.map((x) => x.v), ...band.flatMap((x) => [x.p5, x.p95]), ...written.map((l) => pc(l.band.forward))].filter(Number.isFinite);
   const lo = Math.min(...all), hi = Math.max(...all, lo + 1e-6);
   const { W, H } = s5Box(host), m = { l: 56, r: 16, t: 40, b: 30 };
   const X = s5scale(0, n, m.l, W - m.r), Y = s5scale(lo, hi, H - m.b, m.t);
   let g = "";
   s5ticks(lo, hi, 5).forEach((t) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${m.l - 6}" y="${Y(t) + 3}" text-anchor="end">${t ? s5f(t, Math.abs(t) < 1 ? 2 : 1, true) + "%" : "0"}</text>`; });
+  if (band.length) {
+    const P = (k) => band.map((x) => `${X(x.n).toFixed(1)},${Y(x[k]).toFixed(1)}`);
+    g += `<path d="M${P("p95").join(" L")} L${P("p5").reverse().join(" L")}Z" fill="rgba(95,168,220,.13)" stroke="rgba(95,168,220,.35)" stroke-width="1"/>`;
+    g += `<path d="M${P("p50").join(" L")}" fill="none" stroke="#5fa8dc" stroke-dasharray="3 3" opacity=".7"/>`;
+  }
   g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
-  bands.forEach((b) => {
-    const x = X(b.L);
-    g += `<rect x="${x - 7}" y="${Y(b.p95)}" width="14" height="${Math.max(1, Y(b.p5) - Y(b.p95))}" fill="rgba(95,168,220,.13)" stroke="rgba(95,168,220,.35)"/><line x1="${x - 7}" x2="${x + 7}" y1="${Y(b.p50)}" y2="${Y(b.p50)}" stroke="#5fa8dc" stroke-dasharray="3 3"/>`;
-    g += `<circle data-tip="${esc(b.v || "")}" cx="${x}" cy="${Y(b.f)}" r="4" fill="${b.side === "inside" ? "#23d18b" : b.side === "below" ? "#ff5c5c" : "#ffa62b"}" stroke="#000"/>`;
-  });
-  if (eq.length) g += `<path d="M${X(0)},${Y(0)} ${eq.map((v, i) => `L${X(i + 1).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}" fill="none" stroke="#ffa62b" stroke-width="1.6"/>`;
+  if (f.length) g += `<path d="M${X(0)},${Y(0)} ${f.map((x) => `L${X(x.n).toFixed(1)},${Y(x.v).toFixed(1)}`).join(" ")}" fill="none" stroke="#ffa62b" stroke-width="1.6"/>`;
   looks.forEach((l) => {
     const x = X(l.look), done = l.status === "written";
-    g += `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H - m.b}" stroke="${done ? "#e6e1d6" : "#63605a"}" stroke-dasharray="2 3" opacity="${done ? 0.55 : 0.4}"/><text x="${x}" y="${m.t - 6}" text-anchor="middle" style="fill:${done ? "#e6e1d6" : "#63605a"};letter-spacing:.1em">LOOK ${l.look}</text>`;
+    const an = x > W - m.r - 30 ? "end" : "middle";
+    g += `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H - m.b}" stroke="${done ? "#e6e1d6" : "#63605a"}" stroke-dasharray="2 3" opacity="${done ? 0.55 : 0.4}"/><text x="${an === "end" ? x + 4 : x}" y="${m.t - 6}" text-anchor="${an}" style="fill:${done ? "#e6e1d6" : "#63605a"};letter-spacing:.1em">LOOK ${l.look}</text>`;
   });
-  [...by.keys()].forEach((dt, i) => { if (i === 0 || i === by.size - 1) g += `<text x="${X(i + 1)}" y="${H - 8}" text-anchor="${i ? "end" : "start"}">S${i + 1} · ${s5dmy(dt)}</text>`; });
-  host.innerHTML = `<div class="lg"><span class="a"><i></i>FORWARD · % OF PAPER CAPITAL</span><span class="b"><i class="band"></i>BACKTEST 5–95% AT EACH LOOK</span><span class="b"><i class="dash"></i>MEDIAN</span><span>X = SESSIONS SINCE PROMOTION</span></div>`
-    + (eq.length ? "" : `<div class="nd-note" style="position:absolute;top:22px;left:0">No session marked yet: RUN DUE appends the bars that arrived after ${esc(d.forward_after || "promotion")}.</div>`) + `<svg>${g}</svg>`;
+  written.forEach((l) => {
+    const b = l.band, tip = `look ${l.look}: forward ${s5pct(b.forward, 2, true)} · band ${s5pct(b.p5, 2, true)} to ${s5pct(b.p95, 2, true)} · ${b.side || ""}\n${l.verdict || ""}`;
+    g += `<circle data-tip="${esc(tip)}" cx="${X(l.look)}" cy="${Y(pc(b.forward))}" r="4" fill="${b.side === "inside" ? "#23d18b" : b.side === "below" ? "#ff5c5c" : "#ffa62b"}" stroke="#000"/>`;
+  });
+  const promo = String(d.promoted_at || "").slice(0, 10);
+  g += `<text x="${X(0)}" y="${H - 8}" text-anchor="start">${s5dmy(promo)}</text>`;
+  written.forEach((l) => { const p = f.find((x) => x.n === l.look); if (p) g += `<text x="${X(l.look)}" y="${H - 8}" text-anchor="middle">S${l.look} · ${s5dmy(p.s)}</text>`; });
+  if (f.length && !written.some((l) => Math.abs(X(l.look) - X(f[f.length - 1].n)) < 130)) g += `<text x="${X(f[f.length - 1].n)}" y="${H - 8}" text-anchor="${f[f.length - 1].n > n * 0.85 ? "end" : "middle"}">S${f[f.length - 1].n} · ${s5dmy(f[f.length - 1].s)}</text>`;
+  const bTip = BS.basis ? `${BS.basis}; ${fmt.i(BS.paths)} paths, seed ${BS.seed}; ${s5f(BS.trades_per_session, 2)} trades a session in the backtest. Drawn, never judged: verdicts come only at the looks.` : "";
+  const lg = `<div class="lg"><span class="a"><i></i>FORWARD · CLOSED TRADES COMPOUNDED</span>`
+    + (band.length ? `<span class="b"><i class="band"></i>BACKTEST 5–95% · ${fmt.i(BS.paths)} PATHS</span><span class="b"><i class="dash"></i>MEDIAN</span>` : `<span>NO BAND: ${esc(String(BS.reason || "none in the response").toUpperCase())}</span>`)
+    + `<span>% · X = SESSIONS SINCE PROMOTION</span></div>`;
+  host.innerHTML = lg + (f.length ? "" : `<div class="nd-note" style="position:absolute;top:22px;left:0">No session marked yet: RUN DUE appends the bars that arrived after ${esc(d.forward_after || "promotion")}.</div>`) + `<svg>${g}</svg>`;
+  const vd = $("#fw-vd");
+  if (vd) vd.dataset.tip = bTip;
 }
 
 async function fwPromote(id) {
