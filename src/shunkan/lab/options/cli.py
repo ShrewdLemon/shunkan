@@ -7,6 +7,11 @@ import json
 from pathlib import Path
 
 
+def load_spec(path) -> dict:
+    """A spec file is UTF-8 whatever the locale: its name and hypothesis are free text."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
 def register(sub) -> None:
     lab = sub.choices.get("lab") or sub.add_parser("lab", help="The model Lab (options lab: `lab options`)")
     lsub = next((a for a in lab._actions if isinstance(a, argparse._SubParsersAction)), None) \
@@ -163,7 +168,7 @@ def run(args) -> int:
     if cmd == "runs":
         _print(lab.runs())
         return 0
-    spec = json.loads(Path(args.spec).read_text()) if args.spec else None
+    spec = load_spec(args.spec) if args.spec else None
     grid = {}
     for g in args.grid:
         path, _, vals = g.partition("=")
