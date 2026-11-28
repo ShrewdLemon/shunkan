@@ -392,6 +392,13 @@ def test_routes_answer(tmp_path):
     r = c.post("/api/options/scenario", json=body).json()
     assert r["matrices"][0]["pnl"][r["iv_pts"].index(0)][r["spot_pct"].index(0)] == 0
     assert c.post("/api/options/run", json={"symbol": "NIFTY", "model": "nope"}).status_code == 400
+    for drop in ("iv", "strike"):
+        leg = {k: v for k, v in body["legs"][0].items() if k != drop}
+        r = c.post("/api/options/scenario", json={**body, "legs": [leg]})
+        assert r.status_code == 400 and f"needs {drop}" in r.json()["detail"]
+    r = c.post("/api/options/scenario", json={"symbol": "NIFTY", "date": "2026-11-25",
+                                              "legs": [{"right": "CE", "strike": 26000, "qty": 1}]})
+    assert r.status_code == 400 and "needs expiry" in r.json()["detail"]
     assert c.get("/api/options/surface/US:SPY").status_code == 400
 
 

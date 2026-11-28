@@ -29,7 +29,8 @@ def register(sub) -> None:
 
     c = o.add_parser("scenario", help="P&L grid over spot x IV x days forward")
     c.add_argument("--leg", action="append", required=True,
-                   help="RIGHT:STRIKE:QTY:EXPIRY[:IV] e.g. CE:25000:-1:2026-12-22 (IV a fraction)")
+                   help="RIGHT:STRIKE:QTY:EXPIRY[:IV] e.g. CE:25000:-1:2026-12-22:0.12 (IV a fraction; "
+                        "required with --forward, read from the store with --symbol and --date)")
     c.add_argument("--symbol", default=None)
     c.add_argument("--date", default=None, help="read forward and IVs from this stored session")
     c.add_argument("--forward", type=float, default=None)

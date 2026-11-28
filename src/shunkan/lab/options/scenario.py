@@ -32,6 +32,11 @@ def _legs(legs: list[dict], forward: float, today: date, rate: float = 0.0) -> l
         qty = int(leg.get("qty", 0))
         if qty == 0:
             raise ValueError(f"leg {i}: qty must be a non-zero integer")
+        if leg.get("strike") is None:
+            raise ValueError(f"leg {i}: needs strike")
+        if leg.get("iv") is None:
+            raise ValueError(f"leg {i}: needs iv (a fraction) with a forward; give symbol and date "
+                             "to read it from the stored chain")
         k = float(leg["strike"])
         iv = float(leg["iv"])
         if not (k > 0 and 0 < iv < 5):
@@ -107,6 +112,10 @@ def from_store(symbol: str, day, legs: list[dict], root=None, **kw) -> dict:
     """Fill each leg's forward and IV from that day's stored IV panel, then grid() it."""
     from shunkan.lab.options import data
 
+    for i, leg in enumerate(legs):
+        for f in ("right", "strike", "expiry"):
+            if leg.get(f) is None:
+                raise ValueError(f"leg {i}: needs {f} to find it in the stored chain")
     d = pd.Timestamp(day).date()
     rows, src = data.iv_rows(symbol, d, d, root, greeks=False)
     filled = []
