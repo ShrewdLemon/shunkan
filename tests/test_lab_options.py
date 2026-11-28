@@ -256,6 +256,27 @@ def test_scenario_centre_is_todays_mark():
     assert far > 0
 
 
+def test_scenario_from_store_reprices_stored_closes_at_their_own_discount(monkeypatch):
+    from shunkan.lab.options import data
+
+    day, f, k = date(2026, 11, 25), 26000.0, 26000.0
+    rows = []
+    for n in (34, 398):
+        t, iv = n / 365, 0.13
+        df = float(np.exp(-0.055 * t))
+        for right in ("CE", "PE"):
+            px = float(black76.price(f, k, t, df, iv, right == "CE"))
+            rows.append({"date": pd.Timestamp(day), "expiry": pd.Timestamp(day) + pd.Timedelta(days=n),
+                         "strike": k, "right": right, "close": px, "forward": f, "t": t, "df": df, "iv": iv})
+    monkeypatch.setattr(data, "iv_rows", lambda *a, **kw: (pd.DataFrame(rows), {"source": "test"}))
+    for r in rows[::2]:
+        legs = [{"right": x, "strike": k, "qty": 1, "expiry": str(r["expiry"].date())} for x in ("CE", "PE")]
+        g = scenario.from_store("NIFTY", day, legs, multiplier=65)
+        assert g["pnl_vs_entry"] == pytest.approx(0.0, abs=1e-6)
+        assert g["mark"] == pytest.approx(g["entry_value"], rel=1e-12)
+        assert g["leg_rates"][0] == pytest.approx(0.055)
+
+
 def test_trial_count_increments_per_distinct_spec(tmp_path):
     eng, _, _ = _engine(start="2024-07-01", end="2025-06-30")
     lab = OptionsLab(tmp_path / "olab", TrialLedger(None))

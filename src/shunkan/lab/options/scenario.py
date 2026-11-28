@@ -3,8 +3,10 @@
 Each leg is priced on its own forward and its own IV; a spot shift moves every forward by the
 same fraction, an IV shift adds the same vol points to every leg (a parallel move, the honest
 default when nothing says how the smile would move), and days forward shorten each leg's time.
-A leg that expires inside the horizon is worth its intrinsic. The centre cell is today's mark,
-so P&L there is zero by construction.
+A leg that expires inside the horizon is worth its intrinsic. Each leg is discounted at its own
+rate: read from the store, the repo its IV was solved with (else the centre would not reprice to
+the close); otherwise the request's rate. The centre cell is today's mark, so P&L there is zero
+by construction.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ IV_PTS = (-5, -2, 0, 2, 5, 10)
 DAYS = (0, 1, 3, 7)
 
 
-def _legs(legs: list[dict], forward: float, today: date) -> list[dict]:
+def _legs(legs: list[dict], forward: float, today: date, rate: float = 0.0) -> list[dict]:
     out = []
     for i, leg in enumerate(legs):
         right = str(leg.get("right", "")).upper()
@@ -41,14 +43,16 @@ def _legs(legs: list[dict], forward: float, today: date) -> list[dict]:
         else:
             raise ValueError(f"leg {i}: needs expiry or days")
         fwd = float(leg.get("forward", forward))
+        r = float(leg["rate"]) if leg.get("rate") is not None else rate
         out.append({"right": right, "qty": qty, "strike": k, "iv": iv, "days": days, "forward": fwd,
+                    "rate": r,
                     "premium": float(leg["premium"]) if leg.get("premium") is not None else None})
     if not out:
         raise ValueError("a scenario needs at least one leg")
     return out
 
 
-def _value(legs, spot_mult: float, iv_add: float, ahead: float, rate: float) -> float:
+def _value(legs, spot_mult: float, iv_add: float, ahead: float) -> float:
     total = 0.0
     for L in legs:
         d = L["days"] - ahead
@@ -58,7 +62,7 @@ def _value(legs, spot_mult: float, iv_add: float, ahead: float, rate: float) -> 
         else:
             t = d / 365.0
             sig = max(L["iv"] + iv_add, black76.VOL_LO)
-            v = float(black76.price(f, L["strike"], t, np.exp(-rate * t), sig, L["right"] == "CE"))
+            v = float(black76.price(f, L["strike"], t, np.exp(-L["rate"] * t), sig, L["right"] == "CE"))
         total += L["qty"] * v
     return total
 
@@ -69,26 +73,27 @@ def grid(legs: list[dict], forward: float, multiplier: float = 1.0, rate: float 
     if not forward > 0:
         raise ValueError("forward must be positive")
     today = today or date.today()
-    L = _legs(legs, forward, today)
-    base = _value(L, 1.0, 0.0, 0.0, rate)
+    L = _legs(legs, forward, today, rate)
+    base = _value(L, 1.0, 0.0, 0.0)
     mats = []
     for ahead in days:
         mats.append({"days_forward": ahead, "pnl": [
-            [round((_value(L, 1 + s / 100.0, v / 100.0, ahead, rate) - base) * multiplier, 6)
+            [round((_value(L, 1 + s / 100.0, v / 100.0, ahead) - base) * multiplier, 6)
              for s in spot_pct] for v in iv_pts]})
     g = {"delta": 0.0, "gamma": 0.0, "vega": 0.0, "theta": 0.0}
     for leg in L:
         if leg["days"] <= 0:
             continue
         t = leg["days"] / 365.0
-        gr = black76.greeks(leg["forward"], leg["strike"], t, np.exp(-rate * t), leg["iv"],
+        gr = black76.greeks(leg["forward"], leg["strike"], t, np.exp(-leg["rate"] * t), leg["iv"],
                             leg["right"] == "CE")
         for k in g:
             g[k] += leg["qty"] * float(gr[k]) * multiplier
     entry = None
     if all(leg["premium"] is not None for leg in L):
         entry = sum(leg["qty"] * leg["premium"] for leg in L)
-    return {"forward": forward, "rate": rate, "multiplier": multiplier,
+    return {"forward": forward, "rate": rate, "leg_rates": [leg["rate"] for leg in L],
+            "multiplier": multiplier,
             "mark": base * multiplier, "entry_value": None if entry is None else entry * multiplier,
             "pnl_vs_entry": None if entry is None else (base - entry) * multiplier,
             "spot_pct": list(spot_pct), "iv_pts": list(iv_pts), "matrices": mats,
@@ -116,7 +121,12 @@ def from_store(symbol: str, day, legs: list[dict], root=None, **kw) -> dict:
                              f"{e.date()} with an IV on {d}")
         r = hit.iloc[0]
         fwd0 = fwd0 or float(r["forward"])
-        filled.append({**leg, "iv": float(leg.get("iv") or r["iv"]), "forward": float(r["forward"]),
+        t, df = float(r["t"]), float(r["df"])
+        extra = {}
+        if t > 0 and np.isfinite(df) and df > 0:
+            extra = {"days": t * 365.0, "rate": -np.log(df) / t}
+        filled.append({**leg, **extra, "iv": float(leg.get("iv") or r["iv"]), "forward": float(r["forward"]),
                        "premium": leg.get("premium", float(r["close"]))})
     out = grid(filled, fwd0, today=d, **kw)
-    return {**out, "symbol": symbol.upper(), "date": str(d), "source": src["source"]}
+    return {**out, "symbol": symbol.upper(), "date": str(d), "source": src["source"],
+            "method": out["method"] + "; each leg discounted at the repo its stored IV was solved with"}
