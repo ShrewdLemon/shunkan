@@ -71,3 +71,24 @@ def test_a_restarted_ledger_shows_in_the_backtest_until_acknowledged(monkeypatch
     buf = io.StringIO()
     monkeypatch.setattr(cli, "console", Console(file=buf, width=300))
     assert cli.main(["ack-ledger"]) == 0 and "nothing to acknowledge" in buf.getvalue()
+
+
+def test_offline_lab_run_keeps_nothing_in_the_app_folder(monkeypatch, tmp_path):
+    import json
+
+    from shunkan import config
+
+    monkeypatch.setenv("SHUNKAN_OFFLINE", "1")
+    monkeypatch.setattr(config, "APP_DIR", tmp_path / "app")
+    buf = io.StringIO()
+    monkeypatch.setattr(cli, "console", Console(file=buf, width=300))
+    real = cli._lab_app
+    lab = real()
+    assert tmp_path / "app" not in lab.root.parents and lab.ledger._path is None
+    monkeypatch.setattr(cli, "_lab_app", lambda: lab)
+    assert cli.main(["lab", "run", "02_donchian", "US:ZZZQ", "--json"]) == 0
+    assert json.loads(lab.runs_path.read_text().splitlines()[-1])["data"]["synthetic"]
+    assert not (tmp_path / "app").exists()
+    monkeypatch.delenv("SHUNKAN_OFFLINE")
+    online = real()
+    assert online.root == tmp_path / "app" / "lab" and online.ledger._path == tmp_path / "app" / "trials.json"

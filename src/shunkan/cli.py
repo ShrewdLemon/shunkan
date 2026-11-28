@@ -559,14 +559,26 @@ def cmd_backtest(args) -> int:
 
 
 def _lab_app():
+    """Online: APP_DIR/lab with the real ledger and store. Offline: a
+    throwaway folder and empty daily store, as the server's, so synthetic
+    runs never sit beside real ones (minute bars still come from the real
+    store, see intraday._store_root)."""
     from shunkan.backtest.trials import TrialLedger
     from shunkan.config import APP_DIR
     from shunkan.data.provider import is_offline
     from shunkan.lab import Lab
     from shunkan.store import HistoryArchive
 
-    trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
-    return Lab(APP_DIR / "lab", _provider(), trials, HistoryArchive())
+    if is_offline():
+        import atexit
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        tmp = Path(tempfile.mkdtemp(prefix="shunkan-lab-"))
+        atexit.register(shutil.rmtree, tmp, True)
+        return Lab(tmp / "lab", _provider(), TrialLedger(None), HistoryArchive(tmp))
+    return Lab(APP_DIR / "lab", _provider(), TrialLedger(APP_DIR / "trials.json"), HistoryArchive())
 
 
 def _lab_print(r: dict) -> None:
