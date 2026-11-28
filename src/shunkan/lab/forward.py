@@ -67,6 +67,7 @@ EARLY_OPEN_H = 3
 LOSS_LIMIT, DRAWDOWN_LIMIT, MAX_LOSSES, HEADROOM = 0.20, 0.25, 8, 2.0
 LIMIT_KEYS = ("max_daily_loss", "max_drawdown", "max_consecutive_losses", "max_position",
               "max_order_qty", "max_gross_exposure", "kill_file")
+GRACE_MIN = 30
 ASSUMED = [
     "fills at the next bar's open, charged the dated cost table; bars carry no bid or ask, so the "
     "spread is the cost table's slippage (assumed)",
@@ -74,13 +75,14 @@ ASSUMED = [
     "forward open",
     "position size: whole units of the instrument at the run's capital, no lots or margin",
     "the risk governor sees one P&L number: its loss limit is on total forward P&L, not per day",
+    f"a bar is traded and marked only once it is complete: a later bar exists, or it is {GRACE_MIN} "
+    "minutes past the rule's close; a bar marked is never marked again",
     "a past bar restated by a clean ratio (a split or bonus) scales the units held, a fraction "
     "paid as cash at that close; restated lower by up to 20% otherwise is read as a dividend and "
     "credited as cash at the last marked close (inferred); any other restatement stops the run",
 ]
 SAME_TOL, SPLIT_TOL, DIV_FLOOR = 1e-4, 1e-3, 0.8
 WARMUP_SESSIONS = 20
-GRACE_MIN = 30
 ASSUMED_INTRADAY = [
     "fills follow the intraday Lab: a signal at a bar's close fills at the next bar's open; a stop "
     "or target inside a bar fills at its level, stop first; a bar opening through one fills at "
@@ -500,11 +502,18 @@ class Forward:
         gov = _governor(meta, rows + new)
         tripped = gov.tripped
         cap = meta["capital"]
+        now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        pending = None
         for i in range(1, len(px)):
             t = idx[i]
             if t <= after or (st["last_mark"] is not None and t <= st["last_mark"]):
                 continue
             key = _bar_key(t, bars)
+            if i == len(px) - 1:
+                end = intraday.session_end(inst.market, t)
+                if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN):
+                    pending = key
+                    break
             o, c = float(px["open"].iloc[i]), float(px["close"].iloc[i])
             target = float(sig.iloc[i - 1])
             if target != st["target"]:
@@ -554,8 +563,10 @@ class Forward:
                             "detail": s.trip_detail})
                 tripped = True
         added = ledger.append(new)
-        looks = self._looks(meta, ledger)
-        return {"added": added, "looks_written": looks}
+        out = {"added": added, "looks_written": self._looks(meta, ledger)}
+        if pending:
+            out["note"] = f"bar {pending} not complete yet; it is traded and marked once it is"
+        return out
 
     def _advance_intraday(self, meta, code, ledger, rows, raw) -> dict:
         """The frozen intraday model on forward minute bars, one complete

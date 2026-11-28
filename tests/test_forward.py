@@ -58,8 +58,13 @@ def _setup(tmp_path, monkeypatch, code=ALWAYS, passes=True):
 
     monkeypatch.setattr(LabCls, "_judge", judge)
     box = {"px": past}
-    f = fw.Forward(lab, tmp_path / "forward", bars=lambda meta: box["px"], clock=lambda: NOW)
+    f = fw.Forward(lab, tmp_path / "forward", bars=lambda meta: box["px"], clock=lambda: _after(box))
     return lab, f, run, box
+
+
+def _after(box):
+    """NOW, or just past the last bar's NSE close once the bars run beyond it."""
+    return max(NOW, box["px"].index[-1].tz_localize("UTC") + pd.Timedelta(hours=11))
 
 
 def _extend(box, n, seed=7):
@@ -118,6 +123,27 @@ def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     c = float(nxt["close"].iloc[-1])
     assert marks[-1]["equity"] == pytest.approx(cap - fill["qty"] * o * (1 + buy) + fill["qty"] * c)
     assert f.run_due()["runs"][0]["added"] == 0
+
+
+def test_daily_bar_marked_only_once_its_session_is_over(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    nxt = _extend(box, 2)
+    d1 = nxt.index[-1]
+    final = box["px"].copy()
+    partial = final.copy()
+    partial.loc[d1, "close"] = float(partial.loc[d1, "open"]) * 0.97
+    box["px"] = partial
+    f._clock = lambda: pd.Timestamp(f"{d1.date()} 11:00", tz=IST).tz_convert("UTC")
+    res = f.run_due()["runs"][0]
+    assert "not complete" in res["note"]
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [str(nxt.index[0].date())]
+    box["px"] = final
+    f._clock = lambda: pd.Timestamp(f"{d1.date()} 16:05", tz=IST).tz_convert("UTC")
+    assert "note" not in f.run_due()["runs"][0]
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    assert m["bar"] == str(d1.date()) and m["close"] == pytest.approx(float(final.loc[d1, "close"]))
 
 
 def _restate(box, n, f, seed=8):
