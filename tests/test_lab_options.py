@@ -233,6 +233,25 @@ def test_surface_lot_is_one_only_when_every_shown_expiry_carries_it(monkeypatch)
     assert lot == 75 and "IN-153" in src and "trade date" in src
 
 
+def test_option_charges_come_from_the_dated_registry_rows():
+    from shunkan.lab.options import charges
+
+    notes: set = set()
+    leg = [("SELL", 100.0, 40)]
+    nifty, fin = charges.india("NIFTY"), charges.india("FINNIFTY")
+    turn = 100.0 * 40
+    for day, txn in ((pd.Timestamp("2022-06-15"), 0.00053), (pd.Timestamp("2024-06-12"), 0.000495)):
+        r = charges.rates(day, "NIFTY", notes)
+        assert r["txn"] == txn
+        fees = 20.0 + (txn + r["ipft"] + r["sebi"]) * turn
+        assert nifty(day, leg, [], notes) == pytest.approx(fees * 1.18 + r["stt"] * turn, rel=1e-12)
+    d = pd.Timestamp("2022-06-15")
+    assert nifty(d, leg, [], notes) - fin(d, leg, [], notes) == pytest.approx(0.00053 * turn * 1.18, rel=1e-9)
+    assert nifty(pd.Timestamp("2019-06-27"), [], [(50.0, 75, 11800.0)], notes) == pytest.approx(0.00125 * 11800 * 75)
+    assert nifty(pd.Timestamp("2019-09-26"), [], [(50.0, 75, 11800.0)], notes) == pytest.approx(0.00125 * 50 * 75)
+    assert any("stamp:index_options: days before its first registry row" in n for n in notes)
+
+
 def test_stop_exits_on_the_first_full_mark_past_the_loss():
     eng, _, _ = _engine()
     spec = models.normalise({**STRADDLE, "exits": {"stop_pct": 1}})

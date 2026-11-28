@@ -7,8 +7,8 @@ settled at intrinsic on the underlying's close at expiry; a leg that outlives th
 calendar's far leg) closes at its first print from then on, else settles at its own expiry, and
 is never closed at a carried-forward close. Two P&Ls: fills at the close, and
 fills at the close minus a half-spread when selling and plus one when buying (fills.py). Charges
-are the dated NSE F&O schedule on every fill's own day (backtest/costs.py), exercise STT on
-in-the-money longs at settlement.
+come from the dated rules registry on every fill's own day (charges.py), exercise STT on
+in-the-money longs at settlement on the base the row in force names.
 
 Capital: no historical margin model exists in the repo, so a debit structure is charged its
 premium at risk, a defined-risk credit structure its stated max loss (widest wing less the
@@ -37,13 +37,12 @@ import numpy as np
 import pandas as pd
 
 from shunkan._lock import exclusive
-from shunkan.backtest import costs
 from shunkan.backtest import robustness as rb
 from shunkan.backtest.options import nearest_traded, strike_by_delta
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation,
                                        deflated_sharpe, sharpe)
-from shunkan.lab.options import data, fills, models
+from shunkan.lab.options import charges, data, fills, models
 from shunkan.markets import Instrument, instrument_ids, legacy_name, resolve
 
 DEFAULT_SPLIT = "2023-01-01"
@@ -154,19 +153,7 @@ class Trade:
                 "stale_marks": self.stale_marks, "settle_source": self.settle_source}
 
 
-def _india_charge(day: pd.Timestamp, legs: list[tuple[str, float, int]], exercised, notes: set) -> float:
-    on = day.date()
-    if on < costs.SOURCED_FROM:
-        notes.add(f"days before {costs.SOURCED_FROM} charged at the earliest sourced schedule (assumed)")
-        on = costs.SOURCED_FROM
-    total = costs.cost_of([costs.Fill(s, p, u) for s, p, u in legs], on=on, strict=True).total if legs else 0.0
-    if exercised:
-        stt = costs.schedule_on(on, strict=True).stt_exercise_intrinsic
-        total += sum(stt * v * u for v, u in exercised)
-    return total
-
-
-CHARGES = {"india": (_india_charge, "NSE F&O dated charges on each fill's day (backtest/costs.py)")}
+CHARGES = {"india": (charges.india, charges.NAME)}
 
 
 class Engine:
@@ -181,8 +168,9 @@ class Engine:
             raise data.NoOptionData(
                 f"no stored option history for {inst.label()} ({inst.market}): a strategy test needs "
                 "end-of-day option closes, which this app stores for NSE F&O only")
-        self.charge, self.charge_name = CHARGES[self.market]
+        make, self.charge_name = CHARGES[self.market]
         self.sym = data.fo_symbol(inst)
+        self.charge = make(self.sym, stock=inst.kind != "index")
         self.root = root
         self.supplied = rows is not None
         if rows is None:
@@ -382,7 +370,7 @@ class Engine:
             v = max(s2 - k, 0.0) if r == "CE" else max(k - s2, 0.0)
             val += qty * v
             if qty > 0 and v > 0:
-                exercised.append((v, units[j]))
+                exercised.append((v, units[j], s2))
         tot = ex + (self.charge(fx, [], exercised, notes) if exercised else 0.0)
         self.notes.add("a far leg untraded on the near expiry is closed at the first later session it "
                        "traded, else held to its own expiry")
@@ -484,7 +472,7 @@ class Engine:
                     v = max(s - k, 0.0) if r == "CE" else max(k - s, 0.0)
                     near_val += qty * v
                     if qty > 0 and v > 0:
-                        exercised.append((v, u))
+                        exercised.append((v, u, s))
                 else:
                     rest.append(j)
             ex = self.charge(near, [], exercised, notes) if exercised else 0.0
