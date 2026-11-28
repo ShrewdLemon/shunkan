@@ -334,6 +334,33 @@ def test_dividend_restatement_credited_as_cash(tmp_path, monkeypatch):
     assert nxt["cash"] == pytest.approx(m["cash"] + adj[0]["cash"])
 
 
+def test_overlapping_run_dues_book_one_restatement_once(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    px = box["px"].copy()
+    px[["open", "high", "low", "close"]] *= 0.98
+    box["px"] = px
+
+    def slow(meta):
+        time.sleep(0.3)
+        return box["px"]
+
+    f._bars_fn = slow
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(f.run_due())) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(o["runs"][0]["added"] for o in out) == [0, 1]
+    adj = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["cash"] == pytest.approx(m["qty"] * m["close"] * 0.02)
+
+
 def test_unexplained_restatement_stops_the_run(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"])["id"]

@@ -405,12 +405,13 @@ class Forward:
                     "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
             d = self.root / fid
             d.mkdir(parents=True, exist_ok=False, mode=0o700)
-            (d / "model.shn").write_text(code, encoding="utf-8")
-            tmp = d / "run.tmp"
-            tmp.write_text(_canon(meta), encoding="utf-8")
-            tmp.replace(d / "run.json")
-            self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
-                                        "fingerprint_id": fp_id, "capital": cap}])
+            with exclusive(d / "run.lock"):
+                (d / "model.shn").write_text(code, encoding="utf-8")
+                tmp = d / "run.tmp"
+                tmp.write_text(_canon(meta), encoding="utf-8")
+                tmp.replace(d / "run.json")
+                self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
+                                            "fingerprint_id": fp_id, "capital": cap}])
         return self.show(fid)
 
     def _expectation(self, r: dict, code: str, inst, model, bars: str) -> tuple[dict, float]:
@@ -513,11 +514,13 @@ class Forward:
 
     def run_due(self) -> dict:
         """Advance every forward run to the last bar its source has. Safe to
-        call as often as a scheduler likes: a bar already marked is skipped."""
+        call as often as a scheduler likes: a bar already marked is skipped,
+        and one run is advanced by one caller at a time (its run.lock)."""
         out = []
         for meta in self._metas():
             try:
-                out.append({"id": meta["id"], **self._advance(meta)})
+                with exclusive(self.root / meta["id"] / "run.lock"):
+                    out.append({"id": meta["id"], **self._advance(meta)})
             except (LedgerError, ValueError, OSError) as exc:
                 out.append({"id": meta["id"], "error": str(exc)})
         return lab_mod.clean({"runs": out, "at": pd.Timestamp(self._clock()).isoformat()})
