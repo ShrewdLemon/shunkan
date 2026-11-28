@@ -59,6 +59,26 @@ def test_sabr_fit_error_small_on_a_sabr_smile():
     assert all(v is None for v in g["iv"][g["dte"].index(365)])
 
 
+def test_surface_grid_29_points_and_quoted_k_range_per_expiry():
+    f, rows = 22000.0, []
+    for dte, lo, hi in ((7, -0.05, 0.04), (30, -0.12, 0.10)):
+        t = dte / 365
+        k = f * np.exp(np.linspace(lo, hi, 21))
+        iv = sabr_iv(f, k, t, alpha=0.15 * f ** 0.5, beta=0.5, rho=-0.4, nu=0.8)
+        rows.append(pd.DataFrame({"expiry": pd.Timestamp("2025-04-01") + pd.Timedelta(days=dte), "t": t,
+                                  "forward": f, "df": 1.0, "strike": k,
+                                  "right": np.where(k >= f, "CE", "PE"), "iv": iv, "oi": 100}))
+    pts = surface.otm_points(pd.concat(rows, ignore_index=True))
+    out = surface.build(pts)
+    g, be = out["grid"], out["grid"]["by_expiry"]
+    assert len(surface.GRID_K) == 29 and g["k"][0] == -0.15 and g["k"][-1] == 0.15 and 0.0 in g["k"]
+    assert np.allclose(np.diff(g["k"]), 0.3 / 28, atol=1e-4) and len(be["iv"][0]) == 29
+    for e, (_, q) in zip(out["expiries"], pts.groupby("expiry", sort=True)):
+        assert (e["k_min"], e["k_max"]) == (q["k"].min(), q["k"].max())
+    assert be["k_min"] == [e["k_min"] for e in out["expiries"]] and be["expiry"] == [e["expiry"] for e in out["expiries"]]
+    assert be["k_min"][0] == pytest.approx(-0.05) and be["k_max"][1] == pytest.approx(0.10)
+
+
 def _history(start="2025-01-01", end="2025-06-30", iv=0.15, seed=3):
     """Weekly Thursday expiries, a random-walk spot, Black-76 closes at a flat IV."""
     days = pd.bdate_range(start, end)

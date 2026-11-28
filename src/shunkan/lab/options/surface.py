@@ -24,7 +24,7 @@ from shunkan.derivatives import black76
 from shunkan.derivatives.sabr import calibrate_sabr, sabr_iv
 from shunkan.lab.options import data
 
-GRID_K = np.round(np.linspace(-0.15, 0.15, 13), 4)
+GRID_K = np.round(np.linspace(-0.15, 0.15, 29), 4)
 GRID_DTE = (7, 14, 30, 60, 90, 180, 365)
 HIST_DTE = (30, 60)
 # Below 2 delta a close is a few ticks and one tick moves its IV by points; on NIFTY weeklies
@@ -60,7 +60,8 @@ def otm_points(rows: pd.DataFrame) -> pd.DataFrame:
 def _fit(g: pd.DataFrame, beta: float) -> dict:
     fwd, t = float(g["forward"].iloc[0]), float(g["t"].iloc[0])
     out = {"expiry": str(pd.Timestamp(g["expiry"].iloc[0]).date()), "dte": int(round(t * 365)),
-           "t": t, "forward": fwd, "points": int(len(g))}
+           "t": t, "forward": fwd, "points": int(len(g)),
+           "k_min": float(g["k"].min()), "k_max": float(g["k"].max())}
     wing = g["delta"].abs() < FIT_MIN_DELTA
     if (~wing).sum() >= 6:
         g = g[~wing]
@@ -103,9 +104,13 @@ def grid(expiries: list[dict], ks=GRID_K, dtes=GRID_DTE) -> dict:
             iv = np.sqrt(np.maximum(w, 0.0) / t)
         rows.append([_f(v) for v in iv])
     by_expiry = {"k": [float(k) for k in ks], "dte": [e["dte"] for e in fitted],
+                 "expiry": [e["expiry"] for e in fitted],
+                 "k_min": [e.get("k_min") for e in fitted], "k_max": [e.get("k_max") for e in fitted],
                  "iv": [[_f(v) for v in _model_iv(e, ks)] for e in fitted]}
     return {"k": [float(k) for k in ks], "dte": list(dtes), "iv": rows, "by_expiry": by_expiry,
-            "axis": "k = ln(strike / forward); iv as a fraction; None outside the fitted expiries"}
+            "axis": "k = ln(strike / forward); iv as a fraction; None outside the fitted expiries; "
+                    "by_expiry rows are the SABR fit on the whole k grid, k_min/k_max the "
+                    "expiry's quoted OTM range (all its points, wings included)"}
 
 
 def build(points: pd.DataFrame, beta: float = 0.5) -> dict:
