@@ -39,7 +39,7 @@ from shunkan.backtest.validate import (PermutationResult, Validation, deflated_s
 from shunkan.data.provider import SyntheticProvider
 from shunkan.lab import costing
 from shunkan.lab.lab import (DSR_BAR, NAME, ShortBuild, _cost_key, _sha, clean)
-from shunkan.markets import Instrument, label, legacy_name
+from shunkan.markets import Instrument, front_future_name, label, legacy_name
 from shunkan.markets import rules
 from shunkan.script import run_script
 from shunkan.script.engine import Memo
@@ -81,7 +81,9 @@ EXAMPLES = {
         "# skip_last: 30\n"
         "# stop: stop_pct\n"
         "# time_stop: 30\n"
-        "long_when(change(close, look) > 0.003)\n"),
+        "pushed = highest(change(close, look), 30) > 0.003\n"
+        "long_when(pushed)\n"
+        "exit_when(not pushed)\n"),
 }
 
 
@@ -139,10 +141,11 @@ def session(market: str, day) -> dict:
 
 
 def bars_per_session(market: str, day, minutes: int = 1) -> int:
+    """Bars resample() builds in one full session: a partial last bar counts."""
     s = session(market, day)
     if s["open"] is None:
         raise ValueError(s["note"])
-    return (_hm(s["close"]) - _hm(s["open"])) // minutes
+    return -(-(_hm(s["close"]) - _hm(s["open"])) // minutes)
 
 
 def periods_per_year(inst: Instrument, minutes: int = 1, day=None) -> int:
@@ -170,6 +173,14 @@ def _index_file(root: Path, inst: Instrument) -> Path | None:
         return None
     p = root.joinpath(*INDEX_1M, f"{inst.code}.parquet")
     return p if p.exists() else None
+
+
+def _tick_name(inst: Instrument) -> str | None:
+    """The tick store folder holding this instrument's own prints: a future
+    reads its front future's tape, never its underlying's."""
+    if inst.market not in ("NSE", "BSE", "NFO", "BFO"):
+        return None
+    return front_future_name(inst.code) if inst.kind == "future" else inst.code
 
 
 def _read_index(p: Path, tz: str) -> pd.DataFrame:
@@ -224,12 +235,15 @@ def load_minutes(lab, inst: Instrument) -> tuple[pd.DataFrame, dict]:
     p = _index_file(root, inst)
     if p is not None:
         parts.append((f"store: Upstox index 1-minute ({p.name})", _read_index(p, tz)))
-    if inst.market in ("NSE", "BSE", "NFO", "BFO"):
-        d = root / "bars1m" / inst.code
+    tick = _tick_name(inst)
+    if tick is not None:
+        d = root / "bars1m" / tick
         if d.is_dir():
             t = _read_ticks(d, tz)
             if t is not None and len(t):
-                parts.append(("store: tick-built 1-minute bars (bars1m)", t))
+                parts.append((f"store: tick-built 1-minute bars (bars1m/{tick})"
+                              + ("; the front future as streamed, rolls not adjusted"
+                                 if inst.kind == "future" else ""), t))
     if not parts and not isinstance(lab.provider, SyntheticProvider) and inst.yahoo:
         try:
             y = lab.provider.history(inst.id, period="7d", interval="1m")
@@ -244,7 +258,9 @@ def load_minutes(lab, inst: Instrument) -> tuple[pd.DataFrame, dict]:
     if not parts:
         why = "offline, so the provider was not asked" if isinstance(lab.provider, SyntheticProvider) \
             else "the provider gave none"
-        raise NoMinuteBars(f"{inst.id}: no minute bars in the store ({why})")
+        own = f"; looked in bars1m/{tick}, its underlying's bars are not used" \
+            if inst.kind == "future" and tick else ""
+        raise NoMinuteBars(f"{inst.id}: no minute bars in the store ({why}{own})")
     taken: set = set()
     frames, sources = [], []
     for name, raw in parts:
@@ -582,7 +598,7 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
     sid = np.unique(pd.DatetimeIndex(px["_session"]).asi8, return_inverse=True)[1]
     sess_end = np.flatnonzero(np.r_[sid[1:] != sid[:-1], True])
     mod = px["_mod"].to_numpy()
-    ts = px.index.asi8 // 60_000_000_000
+    ts = px.index.as_unit("s").asi8 // 60
     buy = np.zeros(n) if buy is None else buy
     sell = np.zeros(n) if sell is None else sell
     ok = np.ones(n, dtype=bool) if entry_ok is None else entry_ok
@@ -700,6 +716,40 @@ def simulate(px: pd.DataFrame, signal, sp: Spec, buy=None, sell=None,
     return Sim(ret, gross, pos, trades, reasons, pts + gpts, gpts)
 
 
+def session_hold(px: pd.DataFrame, buy=None, sell=None, overnight: bool = False) -> Sim:
+    """The benchmark its label names: long from each session's first bar open
+    to its last bar close (first open to last close when overnight), paying
+    the run's per-side costs at both ends. Built directly, because simulate()
+    never fills on a session's first bar and would skip the opening bar."""
+    n = len(px)
+    if n == 0:
+        z = np.zeros(0)
+        return Sim(z, z, z, [], {}, z, z)
+    o, c = px["open"].to_numpy(float), px["close"].to_numpy(float)
+    buy = np.zeros(n) if buy is None else np.asarray(buy, dtype=float)
+    sell = np.zeros(n) if sell is None else np.asarray(sell, dtype=float)
+    if overnight:
+        starts, ends = np.array([0]), np.array([n - 1])
+    else:
+        sid = pd.DatetimeIndex(px["_session"]).asi8
+        starts = np.flatnonzero(np.r_[True, sid[1:] != sid[:-1]])
+        ends = np.r_[starts[1:] - 1, n - 1]
+    gross = market_returns(px, overnight)
+    prev = np.r_[o[0], c[:-1]]
+    prev[starts] = o[starts]
+    gpts = c - prev
+    ret, pts = gross.copy(), gpts.copy()
+    ret[starts] -= buy[starts]
+    ret[ends] -= sell[ends]
+    pts[starts] -= buy[starts] * o[starts]
+    pts[ends] -= sell[ends] * c[ends]
+    why = "end of data" if overnight else "session close"
+    trades = [Trade(px.index[a].to_pydatetime(), px.index[b].to_pydatetime(), 1, float(o[a]),
+                    float(c[b]), float(c[b] / o[a] - 1 - buy[a] - sell[b]), int(b - a + 1), why)
+              for a, b in zip(starts, ends)]
+    return Sim(ret, gross, np.ones(n), trades, {why: len(trades)}, pts, gpts)
+
+
 def market_returns(px: pd.DataFrame, overnight: bool = False) -> np.ndarray:
     """Each bar's own return: close to close inside a session; a session's
     first bar from its open, or from the last close when positions carry."""
@@ -754,21 +804,34 @@ def _session_pnl(ret: np.ndarray, px: pd.DataFrame) -> pd.Series:
     return pd.Series(ret, index=px.index).groupby(px["_session"].to_numpy()).sum()
 
 
+def tod_minutes(bar_minutes: int, minutes: int = TOD_MINUTES) -> int:
+    return max(int(minutes), int(bar_minutes))
+
+
 def time_of_day(ret: np.ndarray, pos: np.ndarray, px: pd.DataFrame, minutes: int = TOD_MINUTES,
-                pnl: np.ndarray | None = None) -> list:
-    """P&L by time of day in `minutes` buckets of exchange time (clock-aligned,
-    so 15-minute buckets start at :00/:15/:30/:45): total and per-session
-    return as a fraction of capital, money P&L (`pnl`, basis in
-    pnl_basis()) when given, and the share of bars in the market."""
+                pnl: np.ndarray | None = None, bar_minutes: int = 1) -> list:
+    """P&L by time of day in exchange time: total and per-session return as a
+    fraction of capital, money P&L (`pnl`, basis in pnl_basis()) when given,
+    and the share of bars in the market. Bars shorter than `minutes` fall in
+    clock-aligned buckets (15-minute buckets start at :00/:15/:30/:45); bars
+    as long or longer are their own buckets, anchored at the session open as
+    resample() builds them, so no bucket claims less time than its bars span.
+    A bucket's `to` stops at the session close."""
     mod = px["_mod"].to_numpy()
-    b = (mod // minutes) * minutes
+    size = tod_minutes(bar_minutes, minutes)
+    if bar_minutes >= minutes:
+        op = px["_open"].to_numpy()
+        b = op + ((mod - op) // size) * size
+    else:
+        b = (mod // size) * size
     df = pd.DataFrame({"b": b, "r": ret, "in": pos != 0, "s": px["_session"].to_numpy(),
-                       "p": np.nan if pnl is None else pnl})
+                       "p": np.nan if pnl is None else pnl, "c": px["_close"].to_numpy()})
     n_sess = df["s"].nunique() or 1
     out = []
     for k, g in df.groupby("b"):
         p = None if pnl is None else float(g["p"].sum())
-        out.append({"from": _fmt(int(k)), "to": _fmt(int(k) + minutes), "bars": int(len(g)),
+        to = min(int(k) + size, int(g["c"].max()))
+        out.append({"from": _fmt(int(k)), "to": _fmt(to), "bars": int(len(g)),
                     "total_return": float(g["r"].sum()), "per_session": float(g["r"].sum() / n_sess),
                     "pnl": p, "pnl_per_session": None if p is None else p / n_sess,
                     "in_market": float(g["in"].mean()), "positive_sessions": float(
@@ -934,6 +997,12 @@ def prepare(lab, symbol: str, bars: str = DEFAULT_BARS):
     if bars not in BARS:
         raise ValueError(f"bars {bars!r}: one of {', '.join(BARS)}")
     raw, info = load_minutes(lab, inst)
+    if not len(raw):
+        d = info["dropped"]
+        raise NoMinuteBars(f"{inst.id}: no stored minute bar falls inside a session; "
+                           f"{sum(d.values()):,} dropped ({d['outside_session']:,} outside session "
+                           f"hours, {d['closed_day']:,} on shut days, {d['no_session_rule']:,} with "
+                           "no session rule)")
     px = resample(raw, BARS[bars])
     info = {**info, "bars_used": int(len(px)), "bar_minutes": BARS[bars]}
     return inst, px, info
@@ -1006,7 +1075,7 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
     for part, mask in (("build", ~test_m), ("test", test_m)):
         sub = px[mask]
         s = simulate(sub, sig[mask], sp, buy[mask], sell[mask], ok[mask])
-        hold = simulate(sub, np.ones(len(sub)), Spec(overnight=sp.overnight), buy[mask], sell[mask])
+        hold = session_hold(sub, buy[mask], sell[mask], sp.overnight)
         out[part] = (sub, s, hold)
     sub, s, hold = out["test"]
     m = _metrics(s.returns, s.positions, s.trades, sub.index, ppy)
@@ -1031,7 +1100,7 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
         sub["_session"].to_numpy()).last()
     sess_dates = pd.DatetimeIndex(sorted(set(sub["_session"])))
     closes = sub.groupby("_session")["close"].last().reindex(sess_dates).to_numpy()
-    money, tod_basis = pnl_basis(inst, sub, s, TOD_MINUTES)
+    money, tod_basis = pnl_basis(inst, sub, s, tod_minutes(minutes))
     record = {
         "id": rid, "ts": ts.isoformat(timespec="seconds"), "kind": KIND, "family": FAMILY,
         "model": name, "symbol": label(sym), "instrument": sym, "market": inst.market,
@@ -1054,7 +1123,8 @@ def _run(lab, name, symbol, split, costs, cost_settings, bars) -> tuple[dict, li
         "last_close": float(px["close"].iloc[-1]),
         "costs": model.table(sess_dates, closes),
         "gross_test_return": float(np.prod(1 + s.gross) - 1),
-        "time_of_day": time_of_day(s.returns, s.positions, sub, pnl=money["pnl"]),
+        "time_of_day": time_of_day(s.returns, s.positions, sub, pnl=money["pnl"],
+                                   bar_minutes=minutes),
         "time_of_day_basis": tod_basis,
         "test_pnl": _money(money, len(s.trades), tod_basis),
         "per_session": per_session(s.returns, sub, money["pnl"]),

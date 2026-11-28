@@ -174,10 +174,11 @@ def main(argv: list[str] | None = None) -> int:
     p_lrun.add_argument("--split", default=None, help="YYYY-MM-DD; default 2020-01-01 daily, "
                                                        "2025-01-01 intraday")
     p_lrun.add_argument("--costs", default="market", choices=["market", "flat"])
-    p_lrob = lab_sub.add_parser("robust", help="Robustness search of an intraday model (--bars 1m)")
+    p_lrob = lab_sub.add_parser("robust", help="Robustness search of an intraday model")
     p_lrob.add_argument("model")
     p_lrob.add_argument("symbol")
-    p_lrob.add_argument("--bars", default="1m")
+    p_lrob.add_argument("--bars", default=None, help="1m, 5m, 15m, 30m; default the model's "
+                                                     "'# bars:' line, else 1m")
     p_lrob.add_argument("--split", default=None)
     p_lrob.add_argument("--x", default=None)
     p_lrob.add_argument("--y", default=None)
