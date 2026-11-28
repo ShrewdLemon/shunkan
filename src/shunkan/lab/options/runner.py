@@ -3,7 +3,9 @@
 One position at a time. Each trade opens at entry-day closes, is marked at every later close
 (a leg that did not trade keeps its last close, and the mark is counted stale; exits are only
 taken on a full mark), leaves on the first of stop, take-profit or the DTE time exit, else is
-settled at intrinsic on the underlying's close at expiry. Two P&Ls: fills at the close, and
+settled at intrinsic on the underlying's close at expiry; a leg that outlives that expiry (a
+calendar's far leg) closes at its first print from then on, else settles at its own expiry, and
+is never closed at a carried-forward close. Two P&Ls: fills at the close, and
 fills at the close minus a half-spread when selling and plus one when buying (fills.py). Charges
 are the dated NSE F&O schedule on every fill's own day (backtest/costs.py), exercise STT on
 in-the-money longs at settlement.
@@ -330,6 +332,62 @@ class Engine:
         self.settle.update(got)
         return got.get(day)
 
+    def _close_rest(self, legs, units, rest, last, near, near_val, ex, prev, lot, days, spread, notes):
+        """Legs that outlive the near expiry (a calendar's far leg) close at the first session
+        from the near expiry on where every one of them traded, else they are held to their own
+        expiry and settled there. A carried-forward close is never a fill."""
+        side = lambda qty: "SELL" if qty > 0 else "BUY"  # noqa: E731
+        fx = min(legs[j][0] for j in rest)
+        i = self.index.searchsorted(near)
+        if near not in self.index:
+            i = max(i - 1, 0)
+        cur, pre, late = list(last), 0.0, 0
+        while i < len(self.index) and self.index[i] < fx:
+            t = self.index[i]
+            q = [self.book.traded(t, legs[j][0], legs[j][2], legs[j][1]) for j in rest]
+            if all(c is not None for c in q):
+                px = [c[0] for c in q]
+                h = [spread.half(c, t)[0] for c in px]
+                fp = [c - hh if legs[j][3] > 0 else c + hh for j, c, hh in zip(rest, px, h)]
+                cc = self.charge(t, [(side(legs[j][3]), c, units[j]) for j, c in zip(rest, px)], [], notes)
+                cs = self.charge(t, [(side(legs[j][3]), p, units[j]) for j, p in zip(rest, fp)], [], notes)
+                xc = near_val + sum(legs[j][3] * c for j, c in zip(rest, px))
+                xf = near_val + sum(legs[j][3] * p for j, p in zip(rest, fp))
+                src = None
+                if late:
+                    src = f"far leg untraded on the near expiry, closed {t.date()} (first session it traded)"
+                    self.notes.add("a far leg untraded on the near expiry is closed at the first later "
+                                   "session it traded, else held to its own expiry")
+                return t, xc, xf, ex + cc, ex + cs, prev, pre, late, src
+            for j, c in zip(rest, q):
+                if c is not None:
+                    cur[j] = c[0]
+            v = near_val + sum(legs[j][3] * cur[j] for j in rest)
+            a, b = days.get(t, (0.0, 0.0))
+            take = ex - pre
+            days[t] = (a + (v - prev) * lot - take, b + (v - prev) * lot - take)
+            pre, prev, late = ex, v, late + 1
+            i += 1
+        if fx > self.index[-1]:
+            self.open_at_end += 1
+            return None
+        s2, src2 = self._settle(fx)
+        if s2 is None:
+            self.notes.add(f"no settlement price for expiry {fx.date()}; trades into it dropped")
+            return None
+        val, exercised = near_val, []
+        for j in rest:
+            e, r, k, qty = legs[j]
+            v = max(s2 - k, 0.0) if r == "CE" else max(k - s2, 0.0)
+            val += qty * v
+            if qty > 0 and v > 0:
+                exercised.append((v, units[j]))
+        tot = ex + (self.charge(fx, [], exercised, notes) if exercised else 0.0)
+        self.notes.add("a far leg untraded on the near expiry is closed at the first later session it "
+                       "traded, else held to its own expiry")
+        return (fx, val, val, tot, tot, prev, pre, late,
+                f"far leg never traded after the near expiry, held and settled {fx.date()} ({src2})")
+
     def _capital(self, spec, legs, fill_value: float, f: float, lot: int) -> tuple[float, str]:
         st, side = spec["structure"], spec["side"]
         if st in ("iron_condor", "vertical") and side == "short":
@@ -378,7 +436,7 @@ class Engine:
         x = spec["exits"]
         tp, sl, xd = x["take_profit_pct"], x["stop_pct"], x["exit_dte"]
         last, prev, stale = list(c0), v0, 0
-        kind, exit_day, settle_src = "settle", near, None
+        kind, exit_day, settle_src, pre = "settle", near, None, 0.0
         i = self.index.searchsorted(d, side="right")
         exit_px = None
         while i < len(self.index) and self.index[i] < near:
@@ -418,27 +476,27 @@ class Engine:
             if s is None:
                 self.notes.add(f"no settlement price for expiry {near.date()}; trades into it dropped")
                 return None
-            xc_val = xf_val = 0.0
-            closing_c, closing_f, exercised = [], [], []
-            for (e, r, k, qty), u, lc in zip(legs, units, last):
+            near_val, exercised, rest = 0.0, [], []
+            for j, ((e, r, k, qty), u) in enumerate(zip(legs, units)):
                 if e == near:
                     v = max(s - k, 0.0) if r == "CE" else max(k - s, 0.0)
-                    xc_val += qty * v
-                    xf_val += qty * v
+                    near_val += qty * v
                     if qty > 0 and v > 0:
                         exercised.append((v, u))
                 else:
-                    q = self.book.traded(near, e, k, r)
-                    c = q[0] if q is not None else lc
-                    stale += 0 if q is not None else 1
-                    hh = spread.half(c, near)[0]
-                    p = c - hh if qty > 0 else c + hh
-                    xc_val += qty * c
-                    xf_val += qty * p
-                    closing_c.append((side(qty, False), c, u))
-                    closing_f.append((side(qty, False), p, u))
-            ec = self.charge(near, closing_c, exercised, notes)
-            es = self.charge(near, closing_f, exercised, notes)
+                    rest.append(j)
+            ex = self.charge(near, [], exercised, notes) if exercised else 0.0
+            xc_val = xf_val = near_val
+            ec = es = ex
+            if rest:
+                got = self._close_rest(legs, units, rest, last, near, near_val, ex, prev, lot, days,
+                                       spread, notes)
+                if got is None:
+                    return None
+                exit_day, xc_val, xf_val, ec, es, prev, pre, late, src2 = got
+                stale += late
+                if src2:
+                    settle_src = f"{settle_src}; {src2}"
         day = exit_day
         if day not in self.index:
             j = min(self.index.searchsorted(day), len(self.index) - 1)
@@ -449,7 +507,7 @@ class Engine:
                            "adjusts strike and lot); those trades dropped")
             return None
         a, b = days.get(day, (0.0, 0.0))
-        days[day] = (a + (xc_val - prev) * lot - ec, b + (xf_val - prev) * lot - es)
+        days[day] = (a + (xc_val - prev) * lot - (ec - pre), b + (xf_val - prev) * lot - (es - pre))
         self.notes |= notes
         pc = (xc_val - v0) * lot - cc - ec
         ps = (xf_val - f0) * lot - cs - es

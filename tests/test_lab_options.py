@@ -117,6 +117,7 @@ def _engine(**kw):
 STRADDLE = {"structure": "straddle", "side": "short", "hypothesis": "test",
             "entry": {"dte": 7, "dte_tol": 0}, "strikes": {"by": "atm"},
             "spread": {"measure": False, "fractions": [0.02, 0.01, 0.005, 0.002]}}
+CALENDAR = {**STRADDLE, "structure": "calendar", "side": "long", "strikes": {"by": "atm", "right": "CE", "far_dte": 14}}
 
 
 def test_short_straddle_matches_hand_computed_pnl_with_costs():
@@ -154,14 +155,41 @@ def test_trade_lot_is_the_contracts_own_bhavcopy_lot_not_the_trade_date_rule():
     spec = models.normalise(STRADDLE)
     t = eng.trade(spec, d, eng.spread_model(spec))
     assert (t.lot, t.lot_source) == (25, "bhavcopy contract lot")
-    cal = models.normalise({**STRADDLE, "structure": "calendar", "side": "long",
-                            "strikes": {"by": "atm", "right": "CE", "far_dte": 14}})
+    cal = models.normalise(CALENDAR)
     assert eng.trade(cal, d, eng.spread_model(cal)) is None
     assert any("different contract lots" in n for n in eng.notes)
     rows.loc[(rows["expiry"] == e) & (rows["date"] >= pd.Timestamp("2025-01-14")), "lot"] = 50.0
     eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
     assert eng.trade(spec, d, eng.spread_model(spec)) is None
     assert any("lot changed while the trade was open" in n for n in eng.notes)
+
+
+def test_calendar_far_leg_untraded_at_near_expiry_closes_at_its_next_print_never_a_stale_close():
+    rows, settle, spot = _history()
+    d, near, far = pd.Timestamp("2025-01-09"), pd.Timestamp("2025-01-16"), pd.Timestamp("2025-01-23")
+    spec = models.normalise(CALENDAR)
+    k = Engine(resolve("NIFTY"), rows=rows, settle=settle).trade(spec, d, fills.SpreadModel("NIFTY", measure=False)).legs[0][2]
+    leg = (rows["expiry"] == far) & (rows["strike"] == k) & (rows["right"] == "CE")
+
+    def run(gap_to):
+        r = rows.copy()
+        r.loc[leg & (r["date"] > d) & (r["date"] <= gap_to), "contracts"] = 0
+        eng = Engine(resolve("NIFTY"), rows=r, settle=settle)
+        t = eng.trade(spec, d, eng.spread_model(spec))
+        v0 = t.premium
+        xc = (t.pnl_close + t.charges_close) / t.lot + v0
+        return t, xc, r
+
+    t, xc, r = run(pd.Timestamp("2025-01-17"))
+    nxt = pd.Timestamp("2025-01-20")
+    want = -max(spot[near] - k, 0) + float(r[leg & (r["date"] == nxt)]["close"].iloc[0])
+    assert t.kind == "settle" and t.exit == nxt and "closed 2025-01-20" in t.settle_source
+    assert xc == pytest.approx(want, abs=1e-9)
+    assert sum(b for _, b in t.days.values()) == pytest.approx(t.pnl_spread, rel=1e-9)
+    t, xc, _ = run(pd.Timestamp("2025-01-22"))
+    assert t.exit == far and "held and settled 2025-01-23" in t.settle_source
+    assert xc == pytest.approx(-max(spot[near] - k, 0) + max(spot[far] - k, 0), abs=1e-9)
+    assert sum(b for _, b in t.days.values()) == pytest.approx(t.pnl_spread, rel=1e-9)
 
 
 def test_rule_lot_is_labelled_as_the_trade_date_rule():
