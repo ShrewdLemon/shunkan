@@ -18,8 +18,8 @@ Rules, each pessimistic on purpose:
     bar's open, charged the dated cost table on that day; daily bars carry
     no bid or ask, so the spread is the cost table's slippage (assumed).
   * The ledger never rewrites a row and refuses rows dated before the first
-    forward bar or before its own last row. Rows are hash-chained, so an
-    edited ledger is detected and never appended to.
+    forward bar or before its own last row. Rows are hash-chained to a head
+    file, so a ledger edited by accident is detected and never appended to.
   * The risk governor checks every paper order and its refusals are rows.
   * Verdicts are given only at the looks fixed at promotion (20, 60 and 120
     sessions), each on exactly that many sessions and kept once written:
@@ -137,17 +137,20 @@ def _ts(s: str, bars: str) -> pd.Timestamp:
 
 class Ledger:
     """Append-only JSONL. Each row carries `seq` and `prev`, the hash of the
-    line before it (the first row's `prev` is the run's fingerprint id), so a
-    row edited, dropped or reordered breaks the chain and `rows()` says so."""
+    line before it (the first row's `prev` is the run's fingerprint id), and
+    a head file beside it holds the row count and the last line's hash, so a
+    row edited, dropped or reordered, the last one included, breaks the chain
+    and `rows()` says so. The hash is not keyed: it catches an accidental or
+    careless edit, not someone who rewrites the chain and the head."""
 
     def __init__(self, path: Path, anchor: str, after: pd.Timestamp, bars: str):
         self.path, self.anchor, self.after, self.bars = Path(path), anchor, after, bars
+        self.head = self.path.with_suffix(".head")
 
     def _read(self) -> tuple[list[dict], str]:
-        if not self.path.exists():
-            return [], self.anchor
+        text = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
         out, prev = [], self.anchor
-        for k, line in enumerate(self.path.read_text(encoding="utf-8").splitlines()):
+        for k, line in enumerate(text.splitlines()):
             try:
                 r = json.loads(line)
             except ValueError as exc:
@@ -157,6 +160,19 @@ class Ledger:
                                   "dropped or reordered")
             out.append(r)
             prev = _sha(line)[:16]
+        try:
+            head = json.loads(self.head.read_text()) if self.head.exists() else None
+        except ValueError as exc:
+            raise LedgerError("the ledger head is not JSON") from exc
+        if head is None:
+            if out:
+                raise LedgerError("the ledger has rows but no head, so its last rows cannot be "
+                                  "checked")
+        elif head.get("rows") != len(out):
+            raise LedgerError(f"the ledger has {len(out)} rows, its head says {head.get('rows')}: "
+                              "rows were dropped from or added to its end")
+        elif head.get("last") != prev:
+            raise LedgerError(f"ledger row {len(out) - 1}, the last, was edited")
         return out, prev
 
     def rows(self) -> list[dict]:
@@ -194,6 +210,9 @@ class Ledger:
                 prev = _sha(line)[:16]
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write("".join(x + "\n" for x in lines))
+            tmp = self.head.with_suffix(".head.tmp")
+            tmp.write_text(json.dumps({"rows": len(have) + len(lines), "last": prev}))
+            tmp.replace(self.head)
         return len(lines)
 
 

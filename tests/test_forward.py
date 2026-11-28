@@ -250,6 +250,29 @@ def test_ledger_append_only_and_pre_promotion_bars_refused(tmp_path, monkeypatch
     assert "error" in f.run_due()["runs"][0]
 
 
+def test_ledger_tail_edit_or_drop_detected(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch, code=FLIP)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 20)
+    f.run_due()
+    p = tmp_path / "forward" / fid / "ledger.jsonl"
+    good = p.read_text()
+    lines = good.splitlines()
+    last = json.loads(lines[-1])
+    assert last["type"] == "look"
+    last["verdict"] = "inside the band (EDITED)"
+    p.write_text("\n".join(lines[:-1] + [json.dumps(last, separators=(",", ":"))]) + "\n")
+    s = f.show(fid)
+    assert s["status"] == "ledger broken" and "the last, was edited" in s["ledger_error"]
+    assert "error" in f.run_due()["runs"][0]
+    p.write_text("\n".join(lines[:-1]) + "\n")
+    assert "dropped from or added to its end" in f.show(fid)["ledger_error"]
+    p.write_text(good)
+    assert f.show(fid)["status"] == "active"
+    (tmp_path / "forward" / fid / "ledger.head").unlink()
+    assert "no head" in f.show(fid)["ledger_error"]
+
+
 def test_bars_before_promotion_never_traded(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"])["id"]
