@@ -80,6 +80,14 @@ DEFAULT_INDIA_WATCHLIST = [
 # NSE F&O index underlyings (for option-chain commands).
 FNO_INDICES = {"NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "NIFTYNXT50"}
 
+FRONT_FUTURE_SUFFIX = "FUT"
+
+
+def front_future_name(code: str) -> str:
+    """The name the live feed streams an underlying's front future under, and
+    so its tick-store folder (NIFTY -> NIFTYFUT): one mapping, never guessed."""
+    return f"{str(code).upper()}{FRONT_FUTURE_SUFFIX}"
+
 
 # NSE listings whose official symbol contains a hyphen — these must NOT be
 # treated as explicit tickers (BTC-USD, BRK-B) or they lose their .NS suffix.

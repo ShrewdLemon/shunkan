@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from shunkan.markets import FRONT_FUTURE_SUFFIX, front_future_name
+
 
 def _no_resolver(symbol: str):
     return None
@@ -45,7 +47,7 @@ def front_future_rows(nfo, names, today):
         if futs.empty:
             continue
         front = futs.sort_values("expiry").iloc[0]
-        out.append((int(front["instrument_token"]), f"{name}FUT"))
+        out.append((int(front["instrument_token"]), front_future_name(name)))
     return out
 
 
@@ -57,8 +59,8 @@ def ensure_front_futures(feed) -> list[str]:
     its first build). Returns the labels present after the attempt."""
     if not getattr(feed, "live", False):
         return []
-    have = [n for n in feed.names.values() if n.endswith("FUT")]
-    want = [n for n in ("NIFTY", "BANKNIFTY") if f"{n}FUT" not in feed.names.values()]
+    have = [n for n in feed.names.values() if n.endswith(FRONT_FUTURE_SUFFIX)]
+    want = [n for n in ("NIFTY", "BANKNIFTY") if front_future_name(n) not in feed.names.values()]
     if not want:
         return have
     from datetime import date

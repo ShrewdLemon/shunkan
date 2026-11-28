@@ -254,3 +254,128 @@ def test_money_falls_back_to_one_unit_without_a_lot_rule():
     money, basis = intraday.pnl_basis(other, px, s, 15)
     assert basis["pnl_unit"] == "unit" and money["pnl"].sum() == pytest.approx(3.0)
     assert "per 1 unit" in basis["pnl"]
+
+
+def _flat_session(day="2025-01-02", n=30, unit="us"):
+    idx = pd.date_range(f"{day} 09:15", periods=n, freq="min", tz="Asia/Kolkata").as_unit(unit)
+    df = pd.DataFrame({"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 0.0},
+                      index=idx)
+    df["_session"] = pd.Timestamp(day)
+    df["_mod"] = idx.hour * 60 + idx.minute
+    df["_open"], df["_close"] = 555, 930
+    return df
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+def test_time_stop_fires_whatever_the_index_unit(unit):
+    px = _flat_session(unit=unit)
+    s = intraday.simulate(px, np.ones(len(px)), intraday.Spec(time_stop=5))
+    t = s.trades[0]
+    assert t.exit_reason == "time stop"
+    assert (t.entry_time.strftime("%H:%M"), t.exit_time.strftime("%H:%M")) == ("09:16", "09:21")
+
+
+def test_session_hold_buys_each_session_open():
+    a, b = _flat_session("2025-01-02", 4), _flat_session("2025-01-03", 4)
+    for px in (a, b):
+        px.iloc[0, px.columns.get_loc("open")] = 99.0
+    px = pd.concat([a, b])
+    buy, sell = np.full(8, 0.001), np.full(8, 0.002)
+    h = intraday.session_hold(px, buy, sell)
+    assert [t.entry_time.strftime("%H:%M") for t in h.trades] == ["09:15", "09:15"]
+    assert [t.entry_price for t in h.trades] == [99.0, 99.0]
+    assert h.gross.sum() == pytest.approx(2 * (100 / 99 - 1))
+    assert h.returns.sum() == pytest.approx(2 * (100 / 99 - 1 - 0.003))
+    assert h.points.sum() == pytest.approx(2 * (1 - 0.001 * 99 - 0.002 * 100))
+    on = intraday.session_hold(px, overnight=True)
+    assert len(on.trades) == 1 and on.trades[0].bars_held == 8
+    assert on.gross.sum() == pytest.approx(100 / 99 - 1)
+
+
+def test_run_benchmark_holds_every_test_session_from_its_open(tmp_path):
+    _, r = _run(tmp_path)
+    assert r["hold"]["num_trades"] == r["data"]["test_sessions"]
+    assert r["hold"]["exposure"] == pytest.approx(1.0)
+
+
+def _write_ticks(store, name, day, minutes, price):
+    d = store / "bars1m" / name
+    d.mkdir(parents=True, exist_ok=True)
+    t0 = pd.Timestamp(day, tz="Asia/Kolkata")
+    m = [int((t0 + pd.Timedelta(minutes=x)).timestamp() // 60) for x in minutes]
+    pd.DataFrame({"minute": m, "open": price, "high": price, "low": price, "close": price,
+                  "volume": 10}).to_parquet(d / f"{day}.parquet")
+
+
+def test_future_reads_its_own_front_future_ticks_never_the_index(tmp_path):
+    store = tmp_path / "store"
+    mins = range(9 * 60 + 15, 9 * 60 + 45)
+    _write_ticks(store, "NIFTY", "2026-08-18", mins, 24206.75)
+    lab = _lab(tmp_path)
+    with pytest.raises(intraday.NoMinuteBars, match="NIFTYFUT"):
+        intraday.load_minutes(lab, resolve("NFO:NIFTY"))
+    _write_ticks(store, "NIFTYFUT", "2026-08-18", mins, 24248.8)
+    df, info = intraday.load_minutes(lab, resolve("NFO:NIFTY"))
+    assert set(df["close"]) == {24248.8}
+    assert [s["source"] for s in info["sources"]] == [
+        "store: tick-built 1-minute bars (bars1m/NIFTYFUT); the front future as streamed, rolls not "
+        "adjusted"]
+    idx, _ = intraday.load_minutes(lab, resolve("NSE:NIFTY"))
+    assert set(idx["close"]) == {24206.75}
+
+
+def test_coverage_with_no_bar_inside_a_session_says_so(tmp_path):
+    _write_ticks(tmp_path / "store", "SBIN", "2025-01-02", range(20 * 60, 20 * 60 + 30), 800.0)
+    with pytest.raises(intraday.NoMinuteBars, match="30 dropped"):
+        intraday.coverage(_lab(tmp_path), "SBIN")
+
+
+def test_intraday_push_enters_only_after_a_push(tmp_path):
+    _write_index(tmp_path / "store", "NIFTY", DAYS[:40], sd=6e-4)
+    code = intraday.EXAMPLES["intraday_push"]
+    inst, px, _ = intraday.prepare(_lab(tmp_path), "NIFTY")
+    from shunkan.script import run_script
+
+    sig = run_script(code, px[["open", "high", "low", "close", "volume"]]).signal.to_numpy()
+    sp = intraday.spec(code)
+    s = intraday.simulate(px, sig, sp, entry_ok=intraday._entry_ok(px, sp, None))
+    push = (px["close"].pct_change(20) > 0.003).to_numpy()
+    pos = {t: i for i, t in enumerate(px.index)}
+    starts = [pos[pd.Timestamp(t.entry_time)] for t in s.trades]
+    assert starts and all(push[max(0, k - 30):k].any() for k in starts)
+    assert len(s.trades) < 40 * 4 and s.reasons.get("time stop")
+
+
+def test_bars_a_session_count_the_partial_last_bar(tmp_path):
+    assert intraday.bars_per_session("NSE", "2025-06-02", 30) == 13
+    assert intraday.bars_per_session("NSE", "2025-06-02", 15) == 25
+    assert intraday.bars_per_session("NFO", "2026-09-01", 15) == 26
+    assert intraday.bars_per_session("NFO", "2026-09-01", 30) == 13
+    _write_index(tmp_path / "store", "NIFTY", DAYS[-3:])
+    c = intraday.coverage(_lab(tmp_path), "NIFTY", "30m")
+    assert c["bars_used"] == 3 * 13 and c["periods_per_year"] == 252 * 13
+
+
+def test_time_of_day_buckets_follow_bars_longer_than_15_minutes(tmp_path):
+    _write_index(tmp_path / "store", "NIFTY", DAYS)
+    lab = _lab(tmp_path)
+    _, px, _ = intraday.prepare(lab, "NIFTY", "30m")
+    tod = intraday.time_of_day(np.zeros(len(px)), np.zeros(len(px)), px, bar_minutes=30)
+    spans = [(b["from"], b["to"]) for b in tod]
+    assert spans[:3] == [("09:15", "09:45"), ("09:45", "10:15"), ("10:15", "10:45")]
+    assert spans[-1] == ("15:15", "15:30") and len(spans) == 13
+    lab.save("intraday_hour", HOUR)
+    r = intraday.run(lab, "intraday_hour", "NIFTY", "2025-01-01", costs="flat", bars="30m")
+    assert r["time_of_day_basis"]["minutes"] == 30
+    assert [b["from"] for b in r["time_of_day"][:2]] == ["09:15", "09:45"]
+
+
+def test_cli_robust_leaves_bars_to_the_model_header(monkeypatch):
+    from shunkan import cli
+
+    seen = []
+    monkeypatch.setattr(cli, "_lab_app", lambda: None)
+    monkeypatch.setattr(intraday, "robustness", lambda *a, **k: seen.append(a[-1]) or {})
+    assert cli.main(["lab", "robust", "m5", "NIFTY", "--json"]) == 0
+    assert cli.main(["lab", "robust", "m5", "NIFTY", "--bars", "15m", "--json"]) == 0
+    assert seen == [None, "15m"]
