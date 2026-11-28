@@ -26,8 +26,8 @@ Shunkan is now a universal terminal: you pick the market, and India and the US a
 - Release workflow publishes tagged builds to PyPI through Trusted Publishing.
 
 ### Options, intraday and paper
-- **Options lab.** IV surfaces with SABR fits and their history, written-down option strategies tested on end-of-day closes with dated costs and measured (or labelled assumed) spreads, and a spot x IV x time scenario grid; every run is a counted trial.
-- **Intraday Lab.** Models on 1- to 30-minute bars with session filters and intrabar stops, sessions from the dated rules, judged by the same gate with a whole-session timing test.
+- **Options lab.** IV surfaces with SABR fits and a spot x IV x time scenario grid; written-down option strategies tested on end-of-day closes with dated costs and measured (or labelled assumed) spreads; every run is a counted trial. Strategy tests and surface history are NSE F&O only (the stored bhavcopies); a US surface is drawn from a live chain, with no history.
+- **Intraday Lab.** Models on 1- to 30-minute bars with session filters and intrabar stops, sessions from the dated rules, judged by the same gate with a whole-session timing test. A run needs stored minute bars (20 build and 20 test sessions): today that means NSE and BSE indices (Upstox 1-minute files) and NSE/BSE symbols and futures the terminal has streamed. The provider's 1-minute window (about 7 days) is too short for a run, so US and crypto symbols cannot be run yet; `FX:` and `FUT:` symbols have no session rule.
 - **Paper forward runs.** A run that passes its gate can be promoted and run forward on paper only, on bars after promotion, into an append-only ledger with verdicts at 20, 60 and 120 sessions; it places no live orders.
 
 ## 0.1.0
