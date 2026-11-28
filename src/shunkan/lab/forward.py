@@ -354,6 +354,11 @@ class Forward:
         if _sha(code) != r.get("code_sha256"):
             raise NotPromotable(f"{r['model']} was edited after this run; run it again in the Lab "
                                 "(a new trial) and promote that run")
+        if not intra:
+            try:
+                lab.bars_for(r["model"], code, "1d")
+            except ValueError as exc:
+                raise NotPromotable(f"this daily run dropped the model's own rules: {exc}") from exc
         bars = r.get("bars") or "1d"
         c = r.get("costs") or {}
         preset = c.get("preset") or "flat"
@@ -405,12 +410,13 @@ class Forward:
                     "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
             d = self.root / fid
             d.mkdir(parents=True, exist_ok=False, mode=0o700)
-            (d / "model.shn").write_text(code, encoding="utf-8")
-            tmp = d / "run.tmp"
-            tmp.write_text(_canon(meta), encoding="utf-8")
-            tmp.replace(d / "run.json")
-            self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
-                                        "fingerprint_id": fp_id, "capital": cap}])
+            with exclusive(d / "run.lock"):
+                (d / "model.shn").write_text(code, encoding="utf-8")
+                tmp = d / "run.tmp"
+                tmp.write_text(_canon(meta), encoding="utf-8")
+                tmp.replace(d / "run.json")
+                self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
+                                            "fingerprint_id": fp_id, "capital": cap}])
         return self.show(fid)
 
     def _expectation(self, r: dict, code: str, inst, model, bars: str) -> tuple[dict, float]:
@@ -473,25 +479,53 @@ class Forward:
 
     # -- the runner --------------------------------------------------------------
 
-    def _prices(self, meta: dict) -> pd.DataFrame | None:
+    def _prices(self, meta: dict) -> tuple[pd.DataFrame | None, str | None]:
+        """The bars, and a note when they may not reach the source's newest."""
         if self._bars_fn is not None:
-            return self._bars_fn(meta)
+            return self._bars_fn(meta), None
         if meta["bars"] == "1d":
-            px, note = self.lab.history(meta["instrument"])
-            return None if note.startswith("synthetic") else px
+            return self._daily(meta["instrument"])
         since = _ts(meta["forward_after"], meta["bars"])
         if self._minute_fn is not None:
-            return self._minute_fn(meta["instrument"], since)
+            return self._minute_fn(meta["instrument"], since), None
         return intraday.forward_bars(meta["instrument"], since, lab=self.lab,
-                                     warmup_sessions=WARMUP_SESSIONS)
+                                     warmup_sessions=WARMUP_SESSIONS), None
+
+    def _daily(self, iid: str) -> tuple[pd.DataFrame | None, str | None]:
+        """The Lab's daily history, refreshed when the store was captured
+        before the newest complete session closed; a store that lacks that
+        session's bar is asked again at most every GRACE_MIN minutes."""
+        now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        grace = pd.Timedelta(minutes=GRACE_MIN)
+        done = _last_session(resolve(iid).market, now)
+        since = done[1] + grace if done else now - pd.Timedelta(days=1)
+        px, note = self.lab.history(iid, fresh_after=since)
+        if note.startswith("synthetic"):
+            return None, None
+        seen = px.attrs.get("captured_at")
+        short = done is not None and px.index[-1].date() < done[0]
+        if short and seen is not None and since <= seen < now - grace:
+            px, note = self.lab.history(iid, fresh_after=now - grace)
+            if note.startswith("synthetic"):
+                return None, None
+            seen = px.attrs.get("captured_at")
+            short = px.index[-1].date() < done[0]
+        if seen is None or seen < since:
+            return px, f"bars may be stale: not refreshed since the last complete session ({note})"
+        if short:
+            return px, (f"the source has no bar for {done[0]} yet (its last is "
+                        f"{px.index[-1].date()}); asked again at most every {GRACE_MIN} minutes")
+        return px, None
 
     def run_due(self) -> dict:
         """Advance every forward run to the last bar its source has. Safe to
-        call as often as a scheduler likes: a bar already marked is skipped."""
+        call as often as a scheduler likes: a bar already marked is skipped,
+        and one run is advanced by one caller at a time (its run.lock)."""
         out = []
         for meta in self._metas():
             try:
-                out.append({"id": meta["id"], **self._advance(meta)})
+                with exclusive(self.root / meta["id"] / "run.lock"):
+                    out.append({"id": meta["id"], **self._advance(meta)})
             except (LedgerError, ValueError, OSError) as exc:
                 out.append({"id": meta["id"], "error": str(exc)})
         return lab_mod.clean({"runs": out, "at": pd.Timestamp(self._clock()).isoformat()})
@@ -503,7 +537,7 @@ class Forward:
             raise LedgerError("the frozen model file changed on disk; this forward run is void")
         ledger = self._ledger(meta)
         rows = ledger.rows()
-        px = self._prices(meta)
+        px, warn = self._prices(meta)
         if px is None or px.empty:
             return {"added": 0, "note": "no data: no real bars from the source (synthetic "
                                         "bars are never traded forward)"}
@@ -591,8 +625,11 @@ class Forward:
                 tripped = True
         added = ledger.append(new)
         out = {"added": added, "looks_written": self._looks(meta, ledger)}
-        if pending:
-            out["note"] = f"bar {pending} not complete yet; it is traded and marked once it is"
+        notes = [f"bar {pending} not complete yet; it is traded and marked once it is"] if pending else []
+        if warn:
+            notes.append(warn)
+        if notes:
+            out["note"] = "; ".join(notes)
         return out
 
     def _advance_intraday(self, meta, code, ledger, rows, raw) -> dict:
@@ -891,6 +928,21 @@ def _adjust(st: dict, r: dict) -> None:
     if st.get("trade") and r["cash"]:
         st["trade"]["out"] += float(r["cash"])
     st["ref"] = (r["basis_bar"], float(r["close_now"]))
+
+
+def _last_session(market: str, now: pd.Timestamp):
+    """(date, close in UTC) of the newest session whose close plus the grace
+    is past `now`; None when the rules registry has no session for the market."""
+    top = now.tz_convert("UTC").tz_localize(None).normalize() + pd.Timedelta(days=1)
+    for k in range(15):
+        d = top - pd.Timedelta(days=k)
+        s = intraday.session(market, d)
+        if s["close"] is None or s["closed"]:
+            continue
+        end = intraday.session_end(market, d)
+        if end + pd.Timedelta(minutes=GRACE_MIN) <= now:
+            return d.date(), end
+    return None
 
 
 def _state(meta: dict, rows: list[dict]) -> dict:

@@ -170,7 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     p_lrun = lab_sub.add_parser("run", help="Run a Lab model on one or more symbols")
     p_lrun.add_argument("model")
     p_lrun.add_argument("symbols", nargs="+")
-    p_lrun.add_argument("--bars", default="1d", help="1d (daily) or 1m, 5m, 15m, 30m (intraday)")
+    p_lrun.add_argument("--bars", default=None, help="1d (daily) or 1m, 5m, 15m, 30m (intraday); "
+                                                     "default the model's '# bars:' line, else 1d")
     p_lrun.add_argument("--split", default=None, help="YYYY-MM-DD; default 2020-01-01 daily, "
                                                        "2025-01-01 intraday")
     p_lrun.add_argument("--costs", default="market", choices=["market", "flat"])
@@ -558,14 +559,26 @@ def cmd_backtest(args) -> int:
 
 
 def _lab_app():
+    """Online: APP_DIR/lab with the real ledger and store. Offline: a
+    throwaway folder and empty daily store, as the server's, so synthetic
+    runs never sit beside real ones (minute bars still come from the real
+    store, see intraday._store_root)."""
     from shunkan.backtest.trials import TrialLedger
     from shunkan.config import APP_DIR
     from shunkan.data.provider import is_offline
     from shunkan.lab import Lab
     from shunkan.store import HistoryArchive
 
-    trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
-    return Lab(APP_DIR / "lab", _provider(), trials, HistoryArchive())
+    if is_offline():
+        import atexit
+        import shutil
+        import tempfile
+        from pathlib import Path
+
+        tmp = Path(tempfile.mkdtemp(prefix="shunkan-lab-"))
+        atexit.register(shutil.rmtree, tmp, True)
+        return Lab(tmp / "lab", _provider(), TrialLedger(None), HistoryArchive(tmp))
+    return Lab(APP_DIR / "lab", _provider(), TrialLedger(APP_DIR / "trials.json"), HistoryArchive())
 
 
 def _lab_print(r: dict) -> None:
@@ -604,10 +617,12 @@ def cmd_lab(args, parser) -> int:
                 console.print(f"  {n}")
         return 0
     if args.lab_command == "run":
-        if args.bars == "1d":
-            runs = lab.run(args.model, args.symbols, args.split or DEFAULT_SPLIT, args.costs)
+        bars = lab.bars_for(args.model, lab._code(args.model), args.bars)
+        if bars == "1d":
+            runs = lab.run(args.model, args.symbols, args.split or DEFAULT_SPLIT, args.costs,
+                           bars="1d")
         else:
-            runs = [intraday.run(lab, args.model, s, args.split, args.costs, None, args.bars)
+            runs = [intraday.run(lab, args.model, s, args.split, args.costs, None, bars)
                     for s in args.symbols]
         if args.json:
             print(json.dumps(clean(runs), indent=1))

@@ -361,7 +361,7 @@ class LabRunRequest(BaseModel):
     split: str = "2020-01-01"
     costs: str = "market"
     cost_settings: dict | None = None
-    bars: str = "1d"
+    bars: str | None = None
 
 
 _MINUTE_BARS = re.compile(r"^\s*#\s*bars\s*:\s*(\d+m)\b", re.IGNORECASE | re.MULTILINE)
@@ -2095,7 +2095,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
                 continue
             try:
                 _lab_call(lab.run, m["name"], tuple(req.symbols), req.split, req.costs,
-                          req.cost_settings)
+                          req.cost_settings, "1d")
                 ran.append(m["name"])
             except HTTPException as exc:
                 skipped.append({"model": m["name"], "error": exc.detail})

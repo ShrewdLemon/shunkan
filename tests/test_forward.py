@@ -34,9 +34,10 @@ class Feed:
     history_source = "test-feed"
 
     def __init__(self, frame):
-        self.frame = frame
+        self.frame, self.calls = frame, 0
 
     def history(self, symbol, period="1y", interval="1d"):
+        self.calls += 1
         return self.frame
 
 
@@ -97,6 +98,15 @@ def test_promote_freezes_fingerprint_and_refuses_twice(tmp_path, monkeypatch):
     lab.save("m", ALWAYS + "# edited after promotion\n")
     s = f.show(out["id"])
     assert s["model_edited_since"] and s["status"] == "active"
+
+
+def test_daily_run_that_dropped_intraday_rules_is_not_promotable(tmp_path, monkeypatch):
+    real = LabCls.__dict__["bars_for"]
+    monkeypatch.setattr(LabCls, "bars_for", staticmethod(lambda name, code, bars: "1d"))
+    lab, f, run, _ = _setup(tmp_path, monkeypatch, code=ALWAYS + "# stop: 1\n")
+    monkeypatch.setattr(LabCls, "bars_for", real)
+    with pytest.raises(fw.NotPromotable, match=r"dropped the model's own rules.*'# stop:'"):
+        f.promote(run["id"])
 
 
 def test_concurrent_promotions_of_one_run_make_one_forward_run(tmp_path, monkeypatch):
@@ -189,6 +199,97 @@ def test_fixed_fees_charged_on_the_order_not_the_cost_tables_capital(tmp_path, m
     assert fill["cost_bps"] > 20.0 and notional + fill["cost"] <= 10_000.0
 
 
+def _live(tmp_path, monkeypatch, stored, at):
+    """A daily forward run on the app's own price path (Lab.history, no bars=
+    override), every clock (store captures included) set by the test; the
+    store's 5-day age gate is lifted so only the forward's freshness rule acts."""
+    from shunkan.lab import lab as lab_mod
+    from shunkan.store import store as store_mod
+
+    clock = {"t": at}
+    monkeypatch.setattr(lab_mod, "STALE_DAYS", 100_000)
+    monkeypatch.setattr(store_mod, "_now_utc", lambda: clock["t"].to_pydatetime())
+    feed = Feed(stored)
+    lab = Lab(tmp_path / "lab", feed, TrialLedger(tmp_path / "trials.json"),
+              HistoryArchive(tmp_path / "store"))
+    lab.save("m", ALWAYS)
+    run = lab.run("m", symbols=("NIFTY",), split=str(stored.index[800].date()))[0]
+    orig = LabCls._judge
+    monkeypatch.setattr(LabCls, "_judge", lambda self, r, t, i, p=252: (
+        {**orig(self, r, t, i, p)[0], "passes": True, "verdict": "PASS (test)"}, None))
+    f = fw.Forward(lab, tmp_path / "forward", clock=lambda: clock["t"])
+    return lab, f, f.promote(run["id"])["id"], feed, clock
+
+
+def _sessions_to(last_before):
+    from shunkan.markets import rules
+
+    days = _frame(last_before - pd.Timedelta(days=2300), 1700)
+    days = days[[not rules.closed("NSE", d) for d in days.index] & (days.index <= last_before)]
+    return days, fw.intraday.session_end("NSE", days.index[-1]) + pd.Timedelta(minutes=fw.GRACE_MIN)
+
+
+def test_daily_run_due_refreshes_a_store_captured_before_the_last_session(tmp_path, monkeypatch):
+    allb, done = _sessions_to(TODAY - pd.Timedelta(days=10))
+    stored = allb.iloc[:-3]
+    lab, f, fid, feed, clock = _live(tmp_path, monkeypatch, stored,
+                                     stored.index[-1].tz_localize("UTC") + pd.Timedelta(hours=14))
+    feed.frame, clock["t"] = allb, done + pd.Timedelta(hours=3)
+    res = f.run_due()["runs"][0]
+    assert res["added"] > 0 and "note" not in res
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [str(d.date()) for d in allb.index[-3:]]
+    n = feed.calls
+    assert f.run_due()["runs"][0] == {**res, "added": 0, "looks_written": []} and feed.calls == n
+
+
+def test_daily_refresh_failure_says_the_bars_may_be_stale(tmp_path, monkeypatch):
+    allb, done = _sessions_to(TODAY - pd.Timedelta(days=10))
+    stored = allb.iloc[:-3]
+    lab, f, fid, feed, clock = _live(tmp_path, monkeypatch, stored,
+                                     stored.index[-1].tz_localize("UTC") + pd.Timedelta(hours=14))
+
+    def down(*a, **k):
+        raise OSError("source down")
+
+    feed.history, clock["t"] = down, done + pd.Timedelta(hours=3)
+    res = f.run_due()["runs"][0]
+    assert res["added"] == 0 and "bars may be stale" in res["note"] and "source down" in res["note"]
+
+
+def test_daily_partial_bar_captured_mid_session_is_refreshed_before_marking(tmp_path, monkeypatch):
+    allb, done = _sessions_to(TODAY - pd.Timedelta(days=10))
+    d = allb.index[-1]
+    lab, f, fid, feed, clock = _live(tmp_path, monkeypatch, allb.iloc[:-1],
+                                     allb.index[-2].tz_localize("UTC") + pd.Timedelta(hours=14))
+    partial = allb.iloc[-1:].copy()
+    partial["close"] = float(partial["open"].iloc[0]) * 0.97
+    clock["t"] = pd.Timestamp(f"{d.date()} 11:00", tz=IST).tz_convert("UTC")
+    lab.archive.upsert("NSE:NIFTY", partial, "test-feed")
+    feed.frame, clock["t"] = allb, done + pd.Timedelta(hours=3)
+    f.run_due()
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    assert m["bar"] == str(d.date()) and m["close"] == pytest.approx(float(allb["close"].iloc[-1]))
+
+
+def test_daily_store_missing_the_last_session_asks_again_at_most_every_grace(tmp_path, monkeypatch):
+    allb, done = _sessions_to(TODAY - pd.Timedelta(days=10))
+    lab, f, fid, feed, clock = _live(tmp_path, monkeypatch, allb.iloc[:-1],
+                                     allb.index[-2].tz_localize("UTC") + pd.Timedelta(hours=14))
+    clock["t"] = done + pd.Timedelta(minutes=5)
+    lab.archive.upsert("NSE:NIFTY", allb.iloc[-6:-1], "test-feed")
+    clock["t"] = done + pd.Timedelta(minutes=15)
+    n = feed.calls
+    res = f.run_due()["runs"][0]
+    assert res["added"] == 0 and f"no bar for {allb.index[-1].date()}" in res["note"]
+    assert feed.calls == n
+    feed.frame, clock["t"] = allb, done + pd.Timedelta(minutes=5 + fw.GRACE_MIN + 1)
+    res = f.run_due()["runs"][0]
+    assert feed.calls == n + 1 and res["added"] > 0 and "note" not in res
+    assert [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]["bar"] == \
+        str(allb.index[-1].date())
+
+
 def _restate(box, n, f, seed=8):
     """n more bars continuing the last close, then every bar before them
     restated x f, as an adjusted source does after a split or dividend."""
@@ -240,6 +341,33 @@ def test_dividend_restatement_credited_as_cash(tmp_path, monkeypatch):
     assert "inferred" in adj[0]["why"]
     nxt = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-2]
     assert nxt["cash"] == pytest.approx(m["cash"] + adj[0]["cash"])
+
+
+def test_overlapping_run_dues_book_one_restatement_once(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    px = box["px"].copy()
+    px[["open", "high", "low", "close"]] *= 0.98
+    box["px"] = px
+
+    def slow(meta):
+        time.sleep(0.3)
+        return box["px"]
+
+    f._bars_fn = slow
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(f.run_due())) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sorted(o["runs"][0]["added"] for o in out) == [0, 1]
+    adj = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["cash"] == pytest.approx(m["qty"] * m["close"] * 0.02)
 
 
 def test_unexplained_restatement_stops_the_run(tmp_path, monkeypatch):

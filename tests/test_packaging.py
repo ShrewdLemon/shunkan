@@ -47,6 +47,14 @@ def test_version_matches_pyproject():
                      (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
 
 
+def test_release_notes_name_the_markets_options_and_intraday_runs_reach():
+    for doc in ("CHANGELOG.md", "ROADMAP.md"):
+        text = (ROOT / doc).read_text(encoding="utf-8")
+        for name in ("Options lab", "Intraday Lab"):
+            line = next(ln for ln in text.splitlines() if f"**{name}" in ln)
+            assert "NSE" in line and "US" in line, (doc, name)
+
+
 def test_release_workflow_publishes_tags_by_trusted_publishing_only():
     wf = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert 'tags: ["v*"]' in wf

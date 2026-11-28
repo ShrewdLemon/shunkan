@@ -390,3 +390,36 @@ def test_cli_robust_leaves_bars_to_the_model_header(monkeypatch):
     assert cli.main(["lab", "robust", "m5", "NIFTY", "--json"]) == 0
     assert cli.main(["lab", "robust", "m5", "NIFTY", "--bars", "15m", "--json"]) == 0
     assert seen == [None, "15m"]
+
+
+def test_daily_lab_routes_or_refuses_a_model_with_intraday_rules(tmp_path, monkeypatch):
+    lab = _lab(tmp_path)
+    lab.save("intraday_hour", HOUR)
+    lab.save("windowed", "# hypothesis: x\n# window: 10:00-11:00\nlong_when(close > 0)\n")
+    with pytest.raises(ValueError, match=r"daily Lab does not run: '# bars:' \(line \d+\), '# window:'"):
+        lab.run("intraday_hour", ["NIFTY"], bars="1d")
+    with pytest.raises(ValueError, match="daily Lab does not run"):
+        lab.robustness("intraday_hour", "NIFTY")
+    with pytest.raises(ValueError, match=r"'# window:' \(line 2\)"):
+        lab.run("windowed", ["NIFTY"])
+    assert not lab.runs_path.exists() and lab.ledger.count("NSE:NIFTY") == 0
+    seen = []
+    monkeypatch.setattr(intraday, "run", lambda lab_, name, s, cut, costs, cs, bars:
+                        seen.append((name, bars)) or {"bars": bars})
+    assert lab.run("intraday_hour", ["NIFTY"]) == [{"bars": "1m"}]
+    assert lab.run("windowed", ["NIFTY"], bars="5m") == [{"bars": "5m"}]
+    assert seen == [("intraday_hour", "1m"), ("windowed", "5m")]
+
+
+def test_cli_lab_run_leaves_bars_to_the_model_header(tmp_path, monkeypatch, capsys):
+    from shunkan import cli
+
+    lab = _lab(tmp_path)
+    lab.save("intraday_hour", HOUR)
+    seen = []
+    monkeypatch.setattr(cli, "_lab_app", lambda: lab)
+    monkeypatch.setattr(intraday, "run", lambda *a: seen.append(a[-1]) or {"bars": a[-1]})
+    assert cli.main(["lab", "run", "intraday_hour", "NIFTY", "--json"]) == 0
+    assert seen == ["1m"]
+    assert cli.main(["lab", "run", "intraday_hour", "NIFTY", "--bars", "1d"]) == 1
+    assert "daily Lab does not run" in capsys.readouterr().out
