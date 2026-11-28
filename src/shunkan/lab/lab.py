@@ -40,6 +40,7 @@ import numpy as np
 import pandas as pd
 
 from shunkan._lock import exclusive
+from shunkan._paths import reserved
 from shunkan.backtest import robustness as rb
 from shunkan.backtest import scoreboard as sb
 from shunkan.backtest.engine import BacktestConfig, run_backtest
@@ -229,6 +230,8 @@ class Lab:
     def _path(self, name: str) -> Path:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError(f"model name {name!r}: use 1-40 lowercase letters, digits or _")
+        if reserved(name):
+            raise ValueError(f"model name {name!r} is a Windows device name; pick another")
         p = (self.models_dir / f"{name}.shn").resolve()
         if p.parent != self.models_dir.resolve():
             raise ValueError(f"model name {name!r} points outside the models folder")

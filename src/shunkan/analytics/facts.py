@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from shunkan._paths import safe_name
+from shunkan._paths import history_file
 from shunkan.analytics.daily import _max_pain
 from shunkan.data import events_calendar as cal
 from shunkan.data import flows, fo_bhav, fo_iv, fo_store, index_bars, participant
@@ -135,7 +135,7 @@ def _archive(symbol: str, root) -> tuple[pd.DataFrame, str]:
     if alias:
         cands.append(alias)
     found = [(pd.read_parquet(f), f.name) for c in cands
-             if (f := _store(root) / "history" / f"{safe_name(c)}.parquet").exists()]
+             if (f := history_file(_store(root) / "history", c)).exists()]
     if not found:
         raise DataError(f"no archived history for {symbol} (tried {cands})")
     df, name = max(found, key=lambda x: len(x[0]))

@@ -84,7 +84,7 @@ def test_examples_ship_as_package_data():
 
 
 @pytest.mark.parametrize("name", ["", "A", "../evil", "a/b", "a.shn", "x" * 41, "..", "a b",
-                                  "/tmp/x", "a\\b"])
+                                  "/tmp/x", "a\\b", "con", "nul", "com1", "lpt9"])
 def test_save_rejects_bad_names(tmp_path, name):
     lab = _lab(tmp_path)
     with pytest.raises(ValueError):
