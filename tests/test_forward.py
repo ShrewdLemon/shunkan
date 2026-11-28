@@ -58,8 +58,13 @@ def _setup(tmp_path, monkeypatch, code=ALWAYS, passes=True):
 
     monkeypatch.setattr(LabCls, "_judge", judge)
     box = {"px": past}
-    f = fw.Forward(lab, tmp_path / "forward", bars=lambda meta: box["px"], clock=lambda: NOW)
+    f = fw.Forward(lab, tmp_path / "forward", bars=lambda meta: box["px"], clock=lambda: _after(box))
     return lab, f, run, box
+
+
+def _after(box):
+    """NOW, or just past the last bar's NSE close once the bars run beyond it."""
+    return max(NOW, box["px"].index[-1].tz_localize("UTC") + pd.Timedelta(hours=11))
 
 
 def _extend(box, n, seed=7):
@@ -94,6 +99,33 @@ def test_promote_freezes_fingerprint_and_refuses_twice(tmp_path, monkeypatch):
     assert s["model_edited_since"] and s["status"] == "active"
 
 
+def test_concurrent_promotions_of_one_run_make_one_forward_run(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    orig = fw.Forward._expectation
+
+    def slow(self, *a, **k):
+        time.sleep(0.3)
+        return orig(self, *a, **k)
+
+    monkeypatch.setattr(fw.Forward, "_expectation", slow)
+    res = []
+
+    def go():
+        try:
+            res.append(f.promote(run["id"])["id"])
+        except fw.NotPromotable as exc:
+            res.append(str(exc))
+
+    ts = [threading.Thread(target=go) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert len(f._metas()) == 1
+    assert sum("already forward-running" in r for r in res) == 1
+
+
 def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"])["id"]
@@ -108,16 +140,118 @@ def test_daily_signal_fills_at_next_open_with_dated_cost(tmp_path, monkeypatch):
     assert fill["bar"] == str(d0.date()) and fill["at"] == "open"
     o = float(nxt["open"].iloc[0])
     model = costing.model_for(lab.instrument("NIFTY"), "market")
-    buy = costing.day_rates(model, d0, o)["buy_bps"] / 1e4
     cap = costing.CAPITAL
     assert fill["price"] == pytest.approx(o)
-    assert fill["qty"] == int(cap // (o * (1 + buy)))
+    assert fill["qty"] == fw._units(cap, o, model, d0, 0)
+    buy = fw._rates(model, d0, o, fill["qty"] * o)[0]
+    assert fill["qty"] * o * (1 + buy) <= cap < (fill["qty"] + 1) * o * (1 + buy)
     assert fill["cost_bps"] == pytest.approx(buy * 1e4)
     marks = [r for r in rows if r["type"] == "mark"]
     assert [m["bar"] for m in marks] == [str(d.date()) for d in nxt.index]
     c = float(nxt["close"].iloc[-1])
     assert marks[-1]["equity"] == pytest.approx(cap - fill["qty"] * o * (1 + buy) + fill["qty"] * c)
     assert f.run_due()["runs"][0]["added"] == 0
+
+
+def test_daily_bar_marked_only_once_its_session_is_over(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    nxt = _extend(box, 2)
+    d1 = nxt.index[-1]
+    final = box["px"].copy()
+    partial = final.copy()
+    partial.loc[d1, "close"] = float(partial.loc[d1, "open"]) * 0.97
+    box["px"] = partial
+    f._clock = lambda: pd.Timestamp(f"{d1.date()} 11:00", tz=IST).tz_convert("UTC")
+    res = f.run_due()["runs"][0]
+    assert "not complete" in res["note"]
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [str(nxt.index[0].date())]
+    box["px"] = final
+    f._clock = lambda: pd.Timestamp(f"{d1.date()} 16:05", tz=IST).tz_convert("UTC")
+    assert "note" not in f.run_due()["runs"][0]
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    assert m["bar"] == str(d1.date()) and m["close"] == pytest.approx(float(final.loc[d1, "close"]))
+
+
+def test_fixed_fees_charged_on_the_order_not_the_cost_tables_capital(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"], capital=10_000.0)["id"]
+    nxt = _extend(box, 2)
+    f.run_due()
+    fill = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "fill"][0]
+    model = costing.model_for(lab.instrument("NIFTY"), "market")
+    assert model.settings["capital"] == costing.CAPITAL and model.settings["brokerage"] == 20.0
+    notional = fill["qty"] * fill["price"]
+    parts = costing.day_rates(model, nxt.index[0], fill["price"])["parts"]
+    variable = sum(b for k, (b, _) in parts.items() if k not in ("brokerage", "gst")) / 1e4
+    assert fill["cost"] - notional * variable >= 20.0
+    assert fill["cost_bps"] > 20.0 and notional + fill["cost"] <= 10_000.0
+
+
+def _restate(box, n, f, seed=8):
+    """n more bars continuing the last close, then every bar before them
+    restated x f, as an adjusted source does after a split or dividend."""
+    last = box["px"].index[-1]
+    more = _frame(last + pd.Timedelta(days=1), n, seed=seed)
+    more[["open", "high", "low", "close"]] *= float(box["px"]["close"].iloc[-1]) / float(more["open"].iloc[0])
+    old = box["px"].copy()
+    old[["open", "high", "low", "close"]] *= f
+    box["px"] = pd.concat([old, more])
+    return more
+
+
+def test_split_or_bonus_scales_units_not_equity(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    before = f.show(fid)["stats"]
+    q = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]["qty"]
+    more = _restate(box, 3, 0.5)
+    more[["open", "high", "low", "close"]] *= 0.5
+    box["px"].loc[more.index] = more
+    assert "error" not in f.run_due()["runs"][0]
+    rows = f._ledger(f._meta(fid)).rows()
+    adj = [r for r in rows if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["kind"] == "split" and adj[0]["split"] == "2:1"
+    assert adj[0]["qty_after"] == 2 * q and adj[0]["cash"] == 0.0
+    s = f.show(fid)
+    assert s["status"] == "active" and s["risk"]["tripped"] is None
+    assert abs(s["stats"]["pnl_pct"] - before["pnl_pct"]) < 0.06
+    assert [r["qty"] for r in rows if r["type"] == "mark"][-1] == 2 * q
+    f.run_due()
+    assert len([r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]) == 1
+    assert fw._ratio(1 / 0.5) == (2, 1) and fw._ratio(1 / 10) == (1, 10) and fw._ratio(1.1) == (11, 10)
+    assert fw._ratio(1 / 0.98) is None and fw._ratio(1 / 0.73) is None
+
+
+def test_dividend_restatement_credited_as_cash(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    m = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-1]
+    _restate(box, 2, 0.98)
+    f.run_due()
+    adj = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "adjust"]
+    assert len(adj) == 1 and adj[0]["kind"] == "dividend" and adj[0]["qty_after"] == m["qty"]
+    assert adj[0]["cash"] == pytest.approx(m["qty"] * m["close"] * 0.02)
+    assert "inferred" in adj[0]["why"]
+    nxt = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"][-2]
+    assert nxt["cash"] == pytest.approx(m["cash"] + adj[0]["cash"])
+
+
+def test_unexplained_restatement_stops_the_run(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 3)
+    f.run_due()
+    n = len(f._ledger(f._meta(fid)).rows())
+    _restate(box, 2, 0.73)
+    res = f.run_due()["runs"][0]
+    assert "not a clean split ratio nor a dividend" in res["error"]
+    assert len(f._ledger(f._meta(fid)).rows()) == n
 
 
 def test_ledger_append_only_and_pre_promotion_bars_refused(tmp_path, monkeypatch):
@@ -141,6 +275,29 @@ def test_ledger_append_only_and_pre_promotion_bars_refused(tmp_path, monkeypatch
         led.rows()
     assert f.show(fid)["status"] == "ledger broken"
     assert "error" in f.run_due()["runs"][0]
+
+
+def test_ledger_tail_edit_or_drop_detected(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch, code=FLIP)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 20)
+    f.run_due()
+    p = tmp_path / "forward" / fid / "ledger.jsonl"
+    good = p.read_text()
+    lines = good.splitlines()
+    last = json.loads(lines[-1])
+    assert last["type"] == "look"
+    last["verdict"] = "inside the band (EDITED)"
+    p.write_text("\n".join(lines[:-1] + [json.dumps(last, separators=(",", ":"))]) + "\n")
+    s = f.show(fid)
+    assert s["status"] == "ledger broken" and "the last, was edited" in s["ledger_error"]
+    assert "error" in f.run_due()["runs"][0]
+    p.write_text("\n".join(lines[:-1]) + "\n")
+    assert "dropped from or added to its end" in f.show(fid)["ledger_error"]
+    p.write_text(good)
+    assert f.show(fid)["status"] == "active"
+    (tmp_path / "forward" / fid / "ledger.head").unlink()
+    assert "no head" in f.show(fid)["ledger_error"]
 
 
 def test_bars_before_promotion_never_traded(tmp_path, monkeypatch):
@@ -383,3 +540,42 @@ def test_intraday_overnight_refused_plainly(tmp_path):
     lab, f, run, *_ = _intraday(tmp_path, code=code, n_fwd=2)
     with pytest.raises(fw.NotPromotable, match="overnight"):
         f.promote(run["id"])
+
+
+def test_intraday_session_with_bars_ending_early_waits_and_never_wedges(tmp_path):
+    lab, f, run, clock, days, full = _intraday(tmp_path, n_fwd=4)
+    fid = f.promote(run["id"])["id"]
+    t = pd.to_datetime(full["time"])
+    cut = (t.dt.normalize() == pd.Timestamp(days[1].date())) & (t > pd.Timestamp(f"{days[1].date()} 12:00"))
+    upto = t < pd.Timestamp(days[2].date())
+    _store(tmp_path, full[upto & ~cut])
+    clock["now"] = _ist(days[1], "16:30")
+    res = f.run_due()["runs"][0]
+    assert f"session {days[1].date()} not complete" in res["note"]
+    assert f.show(fid)["stats"]["sessions"] == 1
+    _store(tmp_path, full)
+    clock["now"] = _ist(days[3], "17:00")
+    for _ in range(2):
+        assert "error" not in f.run_due()["runs"][0]
+    s = f.show(fid)
+    assert s["stats"]["sessions"] == 4 and s["status"] == "active"
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert marks[1]["bar"] == _ist(days[1], "15:29").isoformat()
+    assert not any("bars_end_early" in m for m in marks)
+
+
+def test_intraday_session_ending_early_is_traded_once_a_later_one_exists(tmp_path):
+    lab, f, run, clock, days, full = _intraday(tmp_path, n_fwd=3)
+    fid = f.promote(run["id"])["id"]
+    t = pd.to_datetime(full["time"])
+    cut = (t.dt.normalize() == pd.Timestamp(days[1].date())) & (t > pd.Timestamp(f"{days[1].date()} 12:00"))
+    _store(tmp_path, full[~cut])
+    clock["now"] = _ist(days[2], "17:00")
+    f.run_due()
+    marks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [_ist(days[0], "15:29").isoformat(),
+                                        _ist(days[1], "12:00").isoformat(),
+                                        _ist(days[2], "15:29").isoformat()]
+    assert "bars_end_early" in marks[1] and "bars_end_early" not in marks[2]
+    _store(tmp_path, full)
+    assert f.run_due()["runs"][0]["added"] == 0

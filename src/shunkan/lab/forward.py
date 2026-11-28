@@ -18,8 +18,8 @@ Rules, each pessimistic on purpose:
     bar's open, charged the dated cost table on that day; daily bars carry
     no bid or ask, so the spread is the cost table's slippage (assumed).
   * The ledger never rewrites a row and refuses rows dated before the first
-    forward bar or before its own last row. Rows are hash-chained, so an
-    edited ledger is detected and never appended to.
+    forward bar or before its own last row. Rows are hash-chained to a head
+    file, so a ledger edited by accident is detected and never appended to.
   * The risk governor checks every paper order and its refusals are rows.
   * Verdicts are given only at the looks fixed at promotion (20, 60 and 120
     sessions), each on exactly that many sessions and kept once written:
@@ -42,6 +42,7 @@ import json
 import math
 import re
 import uuid
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -67,26 +68,37 @@ EARLY_OPEN_H = 3
 LOSS_LIMIT, DRAWDOWN_LIMIT, MAX_LOSSES, HEADROOM = 0.20, 0.25, 8, 2.0
 LIMIT_KEYS = ("max_daily_loss", "max_drawdown", "max_consecutive_losses", "max_position",
               "max_order_qty", "max_gross_exposure", "kill_file")
+GRACE_MIN = 30
 ASSUMED = [
     "fills at the next bar's open, charged the dated cost table; bars carry no bid or ask, so the "
     "spread is the cost table's slippage (assumed)",
     "positions start flat at promotion; a long signal held at promotion is entered at the first "
     "forward open",
     "position size: whole units of the instrument at the run's capital, no lots or margin",
+    "fixed per-order fees (brokerage, a commission, the TAF cap) are charged on each order's own "
+    "notional, not as a fraction of the cost table's capital",
     "the risk governor sees one P&L number: its loss limit is on total forward P&L, not per day",
+    f"a bar is traded and marked only once it is complete: a later bar exists, or it is {GRACE_MIN} "
+    "minutes past the rule's close; a bar marked is never marked again",
+    "a past bar restated by a clean ratio (a split or bonus) scales the units held, a fraction "
+    "paid as cash at that close; restated lower by up to 20% otherwise is read as a dividend and "
+    "credited as cash at the last marked close (inferred); any other restatement stops the run",
 ]
+SAME_TOL, SPLIT_TOL, DIV_FLOOR = 1e-4, 1e-3, 0.8
 WARMUP_SESSIONS = 20
-GRACE_MIN = 30
 ASSUMED_INTRADAY = [
     "fills follow the intraday Lab: a signal at a bar's close fills at the next bar's open; a stop "
     "or target inside a bar fills at its level, stop first; a bar opening through one fills at "
     "that open; minute bars carry no bid or ask, so the spread is the cost table's (assumed)",
     "positions start flat at promotion and are flat at every session's last bar",
-    f"a session is traded only once it is complete ({GRACE_MIN} minutes past the rule's close); "
-    "its bars are never traded twice",
+    f"a session is traded only once it is complete: {GRACE_MIN} minutes past the rule's close and "
+    "its bars reach that close, or a later session's bars exist (a session whose bars end early "
+    "is then traded as it stood and its mark says so); its bars are never traded twice",
     f"the model's indicators see up to {WARMUP_SESSIONS} sessions before promotion; those bars "
     "are never traded",
     "position size: whole units at the run's capital, no lots or margin",
+    "fixed per-order fees (brokerage, a commission, the TAF cap) are charged on each order's own "
+    "notional, not as a fraction of the cost table's capital",
     "the risk governor checks every entry; the model's own exits are always booked; it sees "
     "equity at each session's close, so a loss limit acts from the next entry",
 ]
@@ -125,17 +137,20 @@ def _ts(s: str, bars: str) -> pd.Timestamp:
 
 class Ledger:
     """Append-only JSONL. Each row carries `seq` and `prev`, the hash of the
-    line before it (the first row's `prev` is the run's fingerprint id), so a
-    row edited, dropped or reordered breaks the chain and `rows()` says so."""
+    line before it (the first row's `prev` is the run's fingerprint id), and
+    a head file beside it holds the row count and the last line's hash, so a
+    row edited, dropped or reordered, the last one included, breaks the chain
+    and `rows()` says so. The hash is not keyed: it catches an accidental or
+    careless edit, not someone who rewrites the chain and the head."""
 
     def __init__(self, path: Path, anchor: str, after: pd.Timestamp, bars: str):
         self.path, self.anchor, self.after, self.bars = Path(path), anchor, after, bars
+        self.head = self.path.with_suffix(".head")
 
     def _read(self) -> tuple[list[dict], str]:
-        if not self.path.exists():
-            return [], self.anchor
+        text = self.path.read_text(encoding="utf-8") if self.path.exists() else ""
         out, prev = [], self.anchor
-        for k, line in enumerate(self.path.read_text(encoding="utf-8").splitlines()):
+        for k, line in enumerate(text.splitlines()):
             try:
                 r = json.loads(line)
             except ValueError as exc:
@@ -145,6 +160,19 @@ class Ledger:
                                   "dropped or reordered")
             out.append(r)
             prev = _sha(line)[:16]
+        try:
+            head = json.loads(self.head.read_text()) if self.head.exists() else None
+        except ValueError as exc:
+            raise LedgerError("the ledger head is not JSON") from exc
+        if head is None:
+            if out:
+                raise LedgerError("the ledger has rows but no head, so its last rows cannot be "
+                                  "checked")
+        elif head.get("rows") != len(out):
+            raise LedgerError(f"the ledger has {len(out)} rows, its head says {head.get('rows')}: "
+                              "rows were dropped from or added to its end")
+        elif head.get("last") != prev:
+            raise LedgerError(f"ledger row {len(out) - 1}, the last, was edited")
         return out, prev
 
     def rows(self) -> list[dict]:
@@ -182,6 +210,9 @@ class Ledger:
                 prev = _sha(line)[:16]
             with self.path.open("a", encoding="utf-8") as fh:
                 fh.write("".join(x + "\n" for x in lines))
+            tmp = self.head.with_suffix(".head.tmp")
+            tmp.write_text(json.dumps({"rows": len(have) + len(lines), "last": prev}))
+            tmp.replace(self.head)
         return len(lines)
 
 
@@ -337,47 +368,49 @@ class Forward:
                                                         "name": model.name, "settings": cset},
               "bars": bars, "split": r.get("split"), "run_id": run_id}
         fp_id = _sha(_canon(fp))[:16]
-        same = (fp["code_sha256"], sym, cost_id, bars)
-        for m in self._metas():
-            f = m["fingerprint"]
-            if (f["code_sha256"], f["instrument"], f["cost_table"]["id"], f["bars"]) == same:
-                raise NotPromotable(f"this model is already forward-running on {label(sym)} as "
-                                    f"{m['id']}; a second run of the same frozen model is a "
-                                    "second look at the same thing")
-        expect, ref = self._expectation(r, code, inst, model, bars)
-        cap = float(capital) if capital is not None else float(model.settings.get("capital",
-                                                                                  costing.CAPITAL))
-        if not math.isfinite(cap) or cap <= 0:
-            raise NotPromotable("capital must be a positive number")
-        lim = _limits(cap, ref, limits)
-        now = pd.Timestamp(self._clock()).tz_convert("UTC")
-        if bars == "1d":
-            after = pd.Timestamp((now + pd.Timedelta(hours=EARLY_OPEN_H)).date())
-            first = (f"the first bar dated after {after.date()} (promotion's UTC date, the next "
-                     f"day when within {EARLY_OPEN_H} h of midnight UTC, so no forward bar opened "
-                     "before promotion)")
-        else:
-            after, first = now, f"the first bar stamped after {now.isoformat()}"
-        fid = f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
-        meta = {"id": fid, "promoted_at": now.isoformat(timespec="seconds"),
-                "forward_after": _bar_key(after, bars), "first_forward_bar": first,
-                "fingerprint": fp, "fingerprint_id": fp_id, "model": r["model"],
-                "hypothesis": r.get("hypothesis"), "instrument": sym, "market": inst.market,
-                "currency": inst.currency, "periods_per_year": inst.periods_per_year, "bars": bars,
-                "bar_minutes": intraday.BARS.get(bars),
-                "capital": cap, "limits": lim, "looks": list(LOOKS), "expectation": expect,
-                "gate_at_promotion": {k: judged.get(k) for k in ("dsr", "expected_max_sharpe",
-                                                                 "passes", "verdict")}
-                | {"trials": (judged.get("trials") or {}).get("n"), "p_timing": r.get("p_timing")},
-                "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
-        d = self.root / fid
-        d.mkdir(parents=True, exist_ok=False, mode=0o700)
-        (d / "model.shn").write_text(code, encoding="utf-8")
-        tmp = d / "run.tmp"
-        tmp.write_text(_canon(meta))
-        tmp.replace(d / "run.json")
-        self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
-                                    "fingerprint_id": fp_id, "capital": cap}])
+        self.root.mkdir(parents=True, exist_ok=True)
+        with exclusive(self.root / "promote.lock"):
+            same = (fp["code_sha256"], sym, cost_id, bars)
+            for m in self._metas():
+                f = m["fingerprint"]
+                if (f["code_sha256"], f["instrument"], f["cost_table"]["id"], f["bars"]) == same:
+                    raise NotPromotable(f"this model is already forward-running on {label(sym)} as "
+                                        f"{m['id']}; a second run of the same frozen model is a "
+                                        "second look at the same thing")
+            expect, ref = self._expectation(r, code, inst, model, bars)
+            cap = float(capital) if capital is not None else float(model.settings.get("capital",
+                                                                                      costing.CAPITAL))
+            if not math.isfinite(cap) or cap <= 0:
+                raise NotPromotable("capital must be a positive number")
+            lim = _limits(cap, ref, limits)
+            now = pd.Timestamp(self._clock()).tz_convert("UTC")
+            if bars == "1d":
+                after = pd.Timestamp((now + pd.Timedelta(hours=EARLY_OPEN_H)).date())
+                first = (f"the first bar dated after {after.date()} (promotion's UTC date, the next "
+                         f"day when within {EARLY_OPEN_H} h of midnight UTC, so no forward bar opened "
+                         "before promotion)")
+            else:
+                after, first = now, f"the first bar stamped after {now.isoformat()}"
+            fid = f"{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
+            meta = {"id": fid, "promoted_at": now.isoformat(timespec="seconds"),
+                    "forward_after": _bar_key(after, bars), "first_forward_bar": first,
+                    "fingerprint": fp, "fingerprint_id": fp_id, "model": r["model"],
+                    "hypothesis": r.get("hypothesis"), "instrument": sym, "market": inst.market,
+                    "currency": inst.currency, "periods_per_year": inst.periods_per_year, "bars": bars,
+                    "bar_minutes": intraday.BARS.get(bars),
+                    "capital": cap, "limits": lim, "looks": list(LOOKS), "expectation": expect,
+                    "gate_at_promotion": {k: judged.get(k) for k in ("dsr", "expected_max_sharpe",
+                                                                     "passes", "verdict")}
+                    | {"trials": (judged.get("trials") or {}).get("n"), "p_timing": r.get("p_timing")},
+                    "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
+            d = self.root / fid
+            d.mkdir(parents=True, exist_ok=False, mode=0o700)
+            (d / "model.shn").write_text(code, encoding="utf-8")
+            tmp = d / "run.tmp"
+            tmp.write_text(_canon(meta))
+            tmp.replace(d / "run.json")
+            self._ledger(meta).append([{"type": "promoted", "at": meta["promoted_at"],
+                                        "fingerprint_id": fp_id, "capital": cap}])
         return self.show(fid)
 
     def _expectation(self, r: dict, code: str, inst, model, bars: str) -> tuple[dict, float]:
@@ -485,18 +518,29 @@ class Forward:
         idx = px.index if bars == "1d" else (px.index.tz_localize("UTC") if px.index.tz is None
                                             else px.index.tz_convert("UTC"))
         st = _state(meta, rows)
+        new = []
+        adj = _rebase(st, px, np.array([str(t.date()) for t in idx]))
+        if adj:
+            _adjust(st, adj)
+            new.append(adj)
         inst = resolve(meta["instrument"])
         fp = meta["fingerprint"]["cost_table"]
         model = costing.model_for(inst, fp["preset"], fp.get("settings"))
-        gov = _governor(meta, rows)
+        gov = _governor(meta, rows + new)
         tripped = gov.tripped
         cap = meta["capital"]
-        new = []
+        now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        pending = None
         for i in range(1, len(px)):
             t = idx[i]
             if t <= after or (st["last_mark"] is not None and t <= st["last_mark"]):
                 continue
             key = _bar_key(t, bars)
+            if i == len(px) - 1:
+                end = intraday.session_end(inst.market, t)
+                if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN):
+                    pending = key
+                    break
             o, c = float(px["open"].iloc[i]), float(px["close"].iloc[i])
             target = float(sig.iloc[i - 1])
             if target != st["target"]:
@@ -506,13 +550,13 @@ class Forward:
             if not (math.isfinite(o) and o > 0):
                 new.append({"type": "skip", "bar": key, "why": "no data: no open price, no order"})
             else:
-                rates = costing.day_rates(model, t.tz_localize(None) if t.tzinfo else t, o)
-                buy, sell = rates["buy_bps"] / 1e4, rates["sell_bps"] / 1e4
+                day = t.tz_localize(None) if t.tzinfo else t
                 if tripped and st["qty"] > 0 and meta["limits"].get("flatten_on_trip", True):
-                    new.append(_fill(st, key, Side.SELL, st["qty"], o, sell, "flatten on trip"))
+                    new.append(_fill(st, key, Side.SELL, st["qty"], o,
+                                     _rates(model, day, o, st["qty"] * o)[1], "flatten on trip"))
                 elif target != st["held"]:
                     eq = st["cash"] + st["qty"] * o
-                    want = int(max(eq, 0.0) * target // (o * (1.0 + buy))) if target > 0 else 0
+                    want = _units(max(eq, 0.0) * target, o, model, day, 0) if target > 0 else 0
                     delta = want - st["qty"]
                     if not delta:
                         st["held"] = target
@@ -526,8 +570,8 @@ class Forward:
                                     "qty": abs(delta), "at": "open", "allowed": dec.allowed,
                                     "reason": dec.reason.value, "detail": dec.detail})
                         if dec.allowed:
-                            closed = _fill(st, key, side, abs(delta), o, buy if delta > 0 else sell,
-                                           "signal", target)
+                            frac = _rates(model, day, o, abs(delta) * o)[0 if delta > 0 else 1]
+                            closed = _fill(st, key, side, abs(delta), o, frac, "signal", target)
                             new.append(closed)
                             if closed.get("trade_net") is not None:
                                 gov.observe_round_trip(closed["trade_net"])
@@ -546,8 +590,10 @@ class Forward:
                             "detail": s.trip_detail})
                 tripped = True
         added = ledger.append(new)
-        looks = self._looks(meta, ledger)
-        return {"added": added, "looks_written": looks}
+        out = {"added": added, "looks_written": self._looks(meta, ledger)}
+        if pending:
+            out["note"] = f"bar {pending} not complete yet; it is traded and marked once it is"
+        return out
 
     def _advance_intraday(self, meta, code, ledger, rows, raw) -> dict:
         """The frozen intraday model on forward minute bars, one complete
@@ -579,30 +625,34 @@ class Forward:
         st, gov = _state(meta, rows), _governor(meta, rows)
         tripped, cap = gov.tripped, meta["capital"]
         now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        step = pd.Timedelta(minutes=int(meta.get("bar_minutes") or intraday.BARS[meta["bars"]]))
         new, pending = [], None
-        for day in days:
+        for j, day in enumerate(days):
             m = sess == day
+            sub, at = px[m], utc[m]
+            if st["last_mark"] is not None and at[0] <= st["last_mark"]:
+                continue
             end = intraday.session_end(inst.market, day)
-            if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN):
+            full = end is not None and at[-1] + step >= end
+            if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN) or not (
+                    full or j + 1 < len(days)):
                 pending = str(pd.Timestamp(day).date())
                 break
-            if st["last_mark"] is not None and utc[m][-1] <= st["last_mark"]:
-                continue
-            sub, at = px[m], utc[m]
             sim = intraday.simulate(sub, sig[m], sp, buy[m], sell[m], ok[m])
             loc = {t: i for i, t in enumerate(sub.index)}
             for tr in sim.trades:
                 k, x = loc[pd.Timestamp(tr.entry_time)], loc[pd.Timestamp(tr.exit_time)]
                 d, E, X = int(tr.direction), float(tr.entry_price), float(tr.exit_price)
-                cin = (buy[m] if d > 0 else sell[m])[k]
-                cout = (sell[m] if d > 0 else buy[m])[x]
+                ein = 0 if d > 0 else 1
                 side = Side.BUY if d > 0 else Side.SELL
                 back = Side.SELL if d > 0 else Side.BUY
                 kk, xk = _bar_key(at[k], "1m"), _bar_key(at[x], "1m")
-                qty = int(max(st["cash"], 0.0) // (E * (1.0 + cin)))
+                qty = _units(max(st["cash"], 0.0), E, model, day, ein)
                 if qty <= 0:
                     new.append({"type": "skip", "bar": kk, "why": "equity below one unit"})
                     continue
+                cin = _rates(model, day, E, qty * E)[ein]
+                cout = _rates(model, day, X, qty * X)[1 - ein]
                 secs = at[k].timestamp()
                 dec = gov.check(0, side, qty, None, Tick(token=0, ltp=E, mode="ltp"), st["qty"],
                                 int(secs * 1e9), now=secs)
@@ -622,7 +672,10 @@ class Forward:
             src = int(sub["_src"].iloc[-1])
             new.append({"type": "mark", "bar": _bar_key(at[-1], "1m"), "close": c, "qty": st["qty"],
                         "cash": st["cash"], "equity": eq, "pnl": eq - cap,
-                        "source": names[src] if src < len(names) else None})
+                        "source": names[src] if src < len(names) else None}
+                       | ({} if full else {"bars_end_early": f"the last bar starts {at[-1].isoformat()}, "
+                           f"before the rule's close {end.isoformat()}; traded as it stood because a "
+                           "later session's bars exist"}))
             st["last_mark"] = at[-1]
             gov.observe_equity(eq - cap)
             if gov.tripped and not tripped:
@@ -719,6 +772,32 @@ class Forward:
         return lab_mod.clean(out)
 
 
+def _rates(model, day, price: float, notional: float) -> tuple[float, float]:
+    """Buy and sell fractions of one order of `notional` on `day`. The cost
+    table turns fixed per-order fees (brokerage, a commission, the TAF cap)
+    into fractions at its own capital, as if the whole capital traded; a
+    forward run's orders are their own size, so those fees are charged on
+    the order's notional instead."""
+    if "capital" in model.settings and notional > 0:
+        model = replace(model, settings={**model.settings, "capital": float(notional)})
+    r = costing.day_rates(model, pd.Timestamp(day), price)
+    return r["buy_bps"] / 1e4, r["sell_bps"] / 1e4
+
+
+def _units(budget: float, price: float, model, day, side: int) -> int:
+    """Whole units whose notional and charges, fixed fees on that notional
+    included, fit the budget."""
+    if not (budget > 0 and price > 0):
+        return 0
+    q = int(budget // (price * (1.0 + _rates(model, day, price, budget)[side])))
+    while q > 0:
+        n = int(budget // (price * (1.0 + _rates(model, day, price, q * price)[side])))
+        if n >= q:
+            return q
+        q = n
+    return 0
+
+
 def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, why: str,
           target: float = 0.0, at: str = "open") -> dict:
     """Book one paper fill into the running state; a fill that brings the
@@ -750,8 +829,73 @@ def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, w
     return row
 
 
+def _ratio(r: float) -> tuple[int, int] | None:
+    """`r` (new units per old) as p:q with the smaller side at most 10, the
+    shape of a split, bonus or reverse split; None when it is not one."""
+    flip = r < 1.0
+    x = 1.0 / r if flip else r
+    for q in range(1, 11):
+        p = round(x * q)
+        if p > q and abs(x * q / p - 1.0) <= SPLIT_TOL:
+            return (q, p) if flip else (p, q)
+    return None
+
+
+def _rebase(st: dict, px: pd.DataFrame, keys: np.ndarray) -> dict | None:
+    """An adjusted price source (yfinance auto_adjust, the store's rebase onto
+    its newest capture) restates every past bar after a split or dividend,
+    while the ledger holds the units it bought. Compare the last marked close
+    with the source's close for that bar now and book the difference, so a
+    1:1 bonus is not a 50% loss and a dividend is not dropped."""
+    ref = st.get("ref")
+    if ref is None:
+        return None
+    key, was = ref
+    hit = np.flatnonzero(keys == key)
+    now = float(px["close"].iloc[hit[-1]]) if len(hit) else float("nan")
+    if not (math.isfinite(now) and now > 0):
+        raise LedgerError(f"the price source has no close for {key}, the last marked bar, so a "
+                          "split or dividend since then cannot be checked; not advanced")
+    f = now / was
+    if abs(f - 1.0) <= SAME_TOL:
+        return None
+    q = int(st["qty"])
+    row = {"type": "adjust", "basis_bar": key, "close_was": was, "close_now": now, "factor": f,
+           "qty_before": q, "qty_after": q, "cash": 0.0, "ratio": 1.0}
+    if q == 0:
+        return {**row, "kind": "restated", "why": "the source restated past bars; nothing held"}
+    pq = _ratio(1.0 / f)
+    if pq:
+        r = pq[0] / pq[1]
+        after = int(math.floor(q * r + 1e-9))
+        if after < 1:
+            raise LedgerError(f"a {pq[0]}:{pq[1]} restatement of {key} leaves less than one unit "
+                              "held; not advanced")
+        return {**row, "kind": "split", "ratio": r, "split": f"{pq[0]}:{pq[1]}", "qty_after": after,
+                "cash": (q * r - after) * now,
+                "why": f"{key} restated x{f:.6g}: a split or bonus of {pq[0]} units for every "
+                       f"{pq[1]} held (inferred); units scaled, a fraction paid as cash at that "
+                       "close (assumed); unit risk limits scale with it"}
+    if DIV_FLOOR <= f < 1.0:
+        return {**row, "kind": "dividend", "cash": q * was * (1.0 - f),
+                "why": f"{key} restated x{f:.6g}, read as a dividend of {was * (1.0 - f):.6g} a unit "
+                       "(inferred), credited as cash at the last marked close (assumed)"}
+    raise LedgerError(f"the price source restated {key} from {was:.6g} to {now:.6g} (x{f:.6g}): not "
+                      "a clean split ratio nor a dividend, so the units held cannot be carried "
+                      "over; not advanced")
+
+
+def _adjust(st: dict, r: dict) -> None:
+    st["qty"] = int(r["qty_after"])
+    st["cash"] += float(r["cash"])
+    if st.get("trade") and r["cash"]:
+        st["trade"]["out"] += float(r["cash"])
+    st["ref"] = (r["basis_bar"], float(r["close_now"]))
+
+
 def _state(meta: dict, rows: list[dict]) -> dict:
-    st = {"cash": float(meta["capital"]), "qty": 0, "target": 0.0, "held": 0.0, "last_mark": None}
+    st = {"cash": float(meta["capital"]), "qty": 0, "target": 0.0, "held": 0.0, "last_mark": None,
+          "ref": None}
     for r in rows:
         t = r.get("type")
         if t == "fill":
@@ -762,13 +906,22 @@ def _state(meta: dict, rows: list[dict]) -> dict:
             st["target"] = float(r["target"])
         elif t == "mark":
             st["last_mark"] = _ts(r["bar"], meta["bars"])
+            st["ref"] = (r["bar"], float(r["close"]))
+        elif t == "adjust":
+            _adjust(st, r)
     return st
 
 
 def _governor(meta: dict, rows: list[dict]) -> RiskGovernor:
     """The governor as the ledger left it: a trip stays latched, the peak and
-    the losing streak are replayed, so a restart cannot re-arm it."""
-    lim = meta["limits"]
+    the losing streak are replayed, so a restart cannot re-arm it. Unit
+    limits scale with every split booked, so they keep meaning the same
+    money."""
+    lim = dict(meta["limits"])
+    units = math.prod(float(r["ratio"]) for r in rows if r.get("type") == "adjust")
+    for u in ("max_position", "max_order_qty"):
+        if u in lim and units != 1.0:
+            lim[u] = max(1, int(math.ceil(lim[u] * units - 1e-9)))
     gov = RiskGovernor(limits_from_dict({k: v for k, v in lim.items()
                                           if k in limits_to_dict(RiskLimits())}))
     for r in rows:
