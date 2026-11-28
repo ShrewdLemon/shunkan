@@ -107,8 +107,9 @@ Traders and quants working across equity, index and commodity derivatives,
 who don't need theta explained to them. Dense tables, tabular numerals,
 keyboard first, no chrome.
 
-The Lab tests models on NSE, BSE, US, crypto, FX and futures with each market's
-dated costs and calendars. The live broker path is India only for now (Zerodha);
+The Lab tests models on NSE, BSE, US, crypto, FX and futures. India and the US
+carry dated costs and calendars; other markets are charged a stated bps cost,
+named on every run. The live broker path is India only for now (Zerodha);
 elsewhere it runs on public end-of-day data, and the Pulse board carries US,
 European and Asian indices for cues.
 
