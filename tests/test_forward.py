@@ -100,6 +100,15 @@ def test_promote_freezes_fingerprint_and_refuses_twice(tmp_path, monkeypatch):
     assert s["model_edited_since"] and s["status"] == "active"
 
 
+def test_daily_run_that_dropped_intraday_rules_is_not_promotable(tmp_path, monkeypatch):
+    real = LabCls.__dict__["bars_for"]
+    monkeypatch.setattr(LabCls, "bars_for", staticmethod(lambda name, code, bars: "1d"))
+    lab, f, run, _ = _setup(tmp_path, monkeypatch, code=ALWAYS + "# stop: 1\n")
+    monkeypatch.setattr(LabCls, "bars_for", real)
+    with pytest.raises(fw.NotPromotable, match=r"dropped the model's own rules.*'# stop:'"):
+        f.promote(run["id"])
+
+
 def test_concurrent_promotions_of_one_run_make_one_forward_run(tmp_path, monkeypatch):
     import threading
     import time

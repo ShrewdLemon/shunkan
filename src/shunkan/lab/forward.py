@@ -354,6 +354,11 @@ class Forward:
         if _sha(code) != r.get("code_sha256"):
             raise NotPromotable(f"{r['model']} was edited after this run; run it again in the Lab "
                                 "(a new trial) and promote that run")
+        if not intra:
+            try:
+                lab.bars_for(r["model"], code, "1d")
+            except ValueError as exc:
+                raise NotPromotable(f"this daily run dropped the model's own rules: {exc}") from exc
         bars = r.get("bars") or "1d"
         c = r.get("costs") or {}
         preset = c.get("preset") or "flat"

@@ -521,25 +521,47 @@ class Lab:
 
     def run(self, name: str, symbols=None, split: str = DEFAULT_SPLIT,
             costs: str = costing.DEFAULT_PRESET, cost_settings: dict | None = None,
-            bars: str = "1d") -> list[dict]:
+            bars: str | None = None) -> list[dict]:
         """`symbols` defaults to the home market's flagship and its peer;
         `costs` is the preset ("market": the instrument's dated cost table,
-        "flat": 5 + 5 bps a side), `cost_settings` its settings. `bars` other
-        than "1d" runs on minute bars (lab.intraday), where the daily default
-        split means the intraday one."""
+        "flat": 5 + 5 bps a side), `cost_settings` its settings. `bars`
+        defaults to the model's '# bars:' line, else "1d"; other than "1d" it
+        runs on minute bars (lab.intraday), where the daily default split
+        means the intraday one."""
+        code = self._code(name)
+        bars = self.bars_for(name, code, bars)
         if bars != "1d":
             from shunkan.lab import intraday
 
             cut = None if split == DEFAULT_SPLIT else split
             return [intraday.run(self, name, s, cut, costs, cost_settings, bars)
                     for s in (default_symbols() if symbols is None else symbols)]
-        code = self._code(name)
         cut = pd.Timestamp(split)
         symbols = default_symbols() if symbols is None else symbols
         prepared = [self._prepare(name, code, symbol, cut) for symbol in symbols]
         return [self._run_one(name, code, inst, px, note, sig, test, cut,
                               costing.model_for(inst, costs, cost_settings), cost_settings)
                 for inst, px, note, sig, test in prepared]
+
+    @staticmethod
+    def bars_for(name: str, code: str, bars: str | None) -> str:
+        """The bars a run of `code` uses: `bars` as asked, else its '# bars:'
+        line, else daily. A daily run of a model that writes intraday rules
+        is refused: the daily engine reads none of them."""
+        from shunkan.lab import intraday
+
+        try:
+            sp, bad = intraday.spec(code), None
+        except ValueError as exc:
+            sp, bad = None, str(exc)
+        found = sorted(sp.lines, key=sp.lines.get) if sp else []
+        if bars is None:
+            bars = sp.bars if sp and sp.bars else "1d"
+        if bars == "1d" and (found or bad):
+            what = bad or ", ".join(f"'# {k}:' (line {sp.lines[k]})" for k in found)
+            raise ValueError(f"{name} writes intraday rules the daily Lab does not run: {what}; "
+                             "name its bars ('# bars: 1m') or run it on minute bars")
+        return bars
 
     def _run_one(self, name, code, inst, px, note, sig, test, cut, model=None,
                  cost_settings=None) -> dict:
@@ -808,6 +830,7 @@ class Lab:
         """
         t_all = time.perf_counter()
         code = self._code(name)
+        self.bars_for(name, code, "1d")
         cut = pd.Timestamp(split)
         declared = declared_settings(code)
         x, y, held, map_note = self._axes(declared, x, y)

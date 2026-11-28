@@ -216,6 +216,19 @@ def test_board_leaves_curves_out_and_serves_them_per_run(client):
         assert client.get(f"/api/lab/curves/{bad}").status_code == 404
 
 
+def test_daily_run_all_skips_minute_bar_models_and_run_refuses_explicit_daily(client):
+    from shunkan.lab import intraday
+
+    client.put("/api/lab/models/intraday_hour", json={"code": intraday.EXAMPLES["intraday_hour"]})
+    body = client.post("/api/lab/run_all", json={"symbols": ["NIFTY"]}).json()
+    assert "intraday_hour" not in body["ran"] and len(body["ran"]) == 6
+    skip = [s for s in body["skipped"] if s["model"] == "intraday_hour"]
+    assert len(skip) == 1 and "daily Lab does not run" in skip[0]["error"]
+    assert not any(r["model"] == "intraday_hour" for r in body["board"]["rows"])
+    r = client.post("/api/lab/run", json={"model": "intraday_hour", "symbols": ["NIFTY"], "bars": "1d"})
+    assert r.status_code == 400 and "'# bars:'" in r.json()["detail"]
+
+
 def test_run_all_board_is_lean(client):
     body = client.post("/api/lab/run_all").json()
     assert len(body["board"]["rows"]) == 12

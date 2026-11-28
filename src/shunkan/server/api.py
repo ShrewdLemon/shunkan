@@ -361,7 +361,7 @@ class LabRunRequest(BaseModel):
     split: str = "2020-01-01"
     costs: str = "market"
     cost_settings: dict | None = None
-    bars: str = "1d"
+    bars: str | None = None
 
 
 class LabRunAllRequest(BaseModel):
@@ -2069,7 +2069,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plug
         for m in _lab_call(lab.models):
             try:
                 _lab_call(lab.run, m["name"], tuple(req.symbols), req.split, req.costs,
-                          req.cost_settings)
+                          req.cost_settings, "1d")
                 ran.append(m["name"])
             except HTTPException as exc:
                 skipped.append({"model": m["name"], "error": exc.detail})
