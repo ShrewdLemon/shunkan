@@ -117,7 +117,8 @@ def typed_rows(symbol: str, days, root=None) -> pd.DataFrame | None:
 
 
 def underlying(symbol: str, days, root=None, history: pd.Series | None = None) -> dict:
-    """day -> (price, source). Exchange's underlying close, else the index history close."""
+    """day -> (price, source). Exchange's underlying close, else the index history close.
+    Pass `history` for an index only: a stock's stored close is adjusted for corporate actions."""
     out: dict[pd.Timestamp, tuple[float, str]] = {}
     typed = typed_rows(symbol, days, root)
     if typed is not None and not typed.empty:
@@ -148,17 +149,43 @@ def history_close(symbol: str) -> pd.Series | None:
     return s[~s.index.duplicated(keep="last")].sort_index()
 
 
+OPTION_KINDS = ("OPTIDX", "OPTSTK")
+
+
+def contract_lots(symbol: str, days, root=None, typed: pd.DataFrame | None = None
+                  ) -> dict[tuple[pd.Timestamp, pd.Timestamp], int]:
+    """(day, expiry) -> the lot the bhavcopy names for that day's option contracts of that
+    expiry. A lot change applies to new contracts only, so the trade date's rule is not it."""
+    t = typed if typed is not None else typed_rows(symbol, days, root)
+    if t is None or t.empty or "lot" not in t:
+        return {}
+    keep = t["lot"].notna() & (t["lot"] > 0)
+    if "kind" in t:
+        keep &= t["kind"].isin(OPTION_KINDS)
+    t = t[keep]
+    if t.empty:
+        return {}
+    g = t.groupby([t["date"].dt.normalize(), t["expiry"].dt.normalize()])["lot"]
+    return {(d, e): int(s.mode().iloc[0]) for (d, e), s in g}
+
+
 def lot_on(symbol: str, day, market: str = "NSE", typed: pd.DataFrame | None = None,
            expiry=None) -> tuple[int | None, str]:
     """The contract's own lot from the bhavcopy, else the lot rule in force on `day`."""
     if typed is not None and not typed.empty and "lot" in typed:
-        sel = typed
+        sel = typed[typed["kind"].isin(OPTION_KINDS)] if "kind" in typed else typed
         if expiry is not None:
             sel = sel[sel["expiry"].dt.normalize() == pd.Timestamp(expiry).normalize()]
         lots = sel["lot"].dropna()
         if len(lots):
             return int(lots.mode().iloc[0]), "bhavcopy contract lot"
+    return rule_lot(symbol, day, market)
+
+
+def rule_lot(symbol: str, day, market: str = "NSE") -> tuple[int | None, str]:
     r = rules.current(market, f"lot:{symbol.upper()}", day)
     if r is not None and r.get("lot"):
-        return int(r["lot"]), f"lot rule {r['id']} in force {pd.Timestamp(day).date()}"
+        return int(r["lot"]), (f"lot rule {r['id']} in force on the trade date "
+                               f"{pd.Timestamp(day).date()} (the bhavcopy names no lot; a contract "
+                               "listed before a lot change can carry the previous lot)")
     return None, "no lot size: neither the bhavcopy nor the rules name one"

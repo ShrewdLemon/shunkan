@@ -16,6 +16,7 @@ import json
 STRUCTURES = ("straddle", "strangle", "iron_condor", "vertical", "calendar")
 SIDES = ("short", "long")
 STRIKE_BY = ("atm", "delta", "points")
+AT_THE_MONEY = ("straddle", "calendar")
 
 DEFAULTS = {
     "structure": "straddle",
@@ -104,7 +105,11 @@ def _pct(v, name, lo=0.0, hi=10_000.0):
 
 
 def normalise(spec: dict) -> dict:
-    """Defaults filled in, every value checked; raises ValueError on anything it cannot run."""
+    """Defaults filled in, every value checked; raises ValueError on anything it cannot run,
+    including a strike rule the structure would not use (the run would test another rule than
+    the one its record names)."""
+    given = spec.get("strikes") if isinstance(spec, dict) else None
+    given_by = given.get("by") if isinstance(given, dict) else None
     s = _merge(DEFAULTS, spec)
     if s["structure"] not in STRUCTURES:
         raise ValueError(f"structure must be one of {STRUCTURES}")
@@ -122,6 +127,15 @@ def normalise(spec: dict) -> dict:
         e["weekday"] = int(e["weekday"])
     if k["by"] not in STRIKE_BY:
         raise ValueError(f"strikes.by must be one of {STRIKE_BY}")
+    st = s["structure"].replace("_", " ")
+    if s["structure"] in AT_THE_MONEY:
+        if k["by"] != "atm":
+            raise ValueError(f"a {st} is struck at the money; strikes.by must be 'atm'")
+    elif given_by is None:
+        k["by"] = "delta"
+    elif k["by"] == "atm":
+        raise ValueError(f"a {st} picks its short strikes by delta or by points from the forward; "
+                         "strikes.by 'atm' is not a rule it can run")
     if k["right"] not in ("CE", "PE"):
         raise ValueError("strikes.right must be CE or PE")
     for f in ("delta", "wing_delta", "delta_tol"):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
+import pandas as pd
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -52,6 +53,22 @@ def _root(root: Path | None) -> Path:
     return tmp
 
 
+def _lots(sym: str, out: dict, market: str) -> tuple[int | None, str | None, dict]:
+    """One lot for the surface only when every expiry shown carries it; `lots` per expiry."""
+    day = pd.Timestamp(out["date"]).normalize()
+    shown = {pd.Timestamp(e["expiry"]).normalize() for e in out.get("expiries", []) if e.get("expiry")}
+    got = data.contract_lots(sym, [day.date()])
+    lots = {str(e.date()): v for (d, e), v in sorted(got.items()) if d == day and (not shown or e in shown)}
+    vals = set(lots.values())
+    if len(vals) == 1:
+        return vals.pop(), "bhavcopy contract lot", lots
+    if vals:
+        return None, ("contracts of this day carry different lots (" + ", ".join(map(str, sorted(vals)))
+                      + "); per-expiry lots in `lots`"), lots
+    lot, src = data.rule_lot(sym, day.date(), market)
+    return lot, src, lots
+
+
 def router(ledger, root: Path | None = None) -> APIRouter:
     r = APIRouter()
     box: list[OptionsLab] = []
@@ -78,10 +95,10 @@ def router(ledger, root: Path | None = None) -> APIRouter:
         if m == "india":
             out = surface.for_day(data.fo_symbol(inst), date, beta=beta)
             try:
-                lot, lot_src = data.lot_on(data.fo_symbol(inst), out["date"], inst.market)
+                lot, lot_src, lots = _lots(data.fo_symbol(inst), out, inst.market)
             except (ValueError, DataError, KeyError):
-                lot, lot_src = None, None
-            return {**out, "instrument": inst.id, "lot": lot, "lot_source": lot_src}
+                lot, lot_src, lots = None, None, {}
+            return {**out, "instrument": inst.id, "lot": lot, "lot_source": lot_src, "lots": lots}
         if m == "us":
             if date is not None:
                 raise data.NoOptionData("US surfaces come from a live chain; no stored history")

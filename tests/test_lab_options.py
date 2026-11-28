@@ -117,6 +117,7 @@ def _engine(**kw):
 STRADDLE = {"structure": "straddle", "side": "short", "hypothesis": "test",
             "entry": {"dte": 7, "dte_tol": 0}, "strikes": {"by": "atm"},
             "spread": {"measure": False, "fractions": [0.02, 0.01, 0.005, 0.002]}}
+CALENDAR = {**STRADDLE, "structure": "calendar", "side": "long", "strikes": {"by": "atm", "right": "CE", "far_dte": 14}}
 
 
 def test_short_straddle_matches_hand_computed_pnl_with_costs():
@@ -146,6 +147,111 @@ def test_short_straddle_matches_hand_computed_pnl_with_costs():
     assert t.capital_basis.startswith("assumed")
 
 
+def test_trade_lot_is_the_contracts_own_bhavcopy_lot_not_the_trade_date_rule():
+    rows, settle, _ = _history()
+    d, e = pd.Timestamp("2025-01-09"), pd.Timestamp("2025-01-16")
+    rows["lot"] = np.where(rows["expiry"] <= e, 25.0, 75.0)
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    spec = models.normalise(STRADDLE)
+    t = eng.trade(spec, d, eng.spread_model(spec))
+    assert (t.lot, t.lot_source) == (25, "bhavcopy contract lot")
+    cal = models.normalise(CALENDAR)
+    assert eng.trade(cal, d, eng.spread_model(cal)) is None
+    assert any("different contract lots" in n for n in eng.notes)
+    rows.loc[(rows["expiry"] == e) & (rows["date"] >= pd.Timestamp("2025-01-14")), "lot"] = 50.0
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    assert eng.trade(spec, d, eng.spread_model(spec)) is None
+    assert any("lot changed while the trade was open" in n for n in eng.notes)
+
+
+def test_calendar_far_leg_untraded_at_near_expiry_closes_at_its_next_print_never_a_stale_close():
+    rows, settle, spot = _history()
+    d, near, far = pd.Timestamp("2025-01-09"), pd.Timestamp("2025-01-16"), pd.Timestamp("2025-01-23")
+    spec = models.normalise(CALENDAR)
+    k = Engine(resolve("NIFTY"), rows=rows, settle=settle).trade(spec, d, fills.SpreadModel("NIFTY", measure=False)).legs[0][2]
+    leg = (rows["expiry"] == far) & (rows["strike"] == k) & (rows["right"] == "CE")
+
+    def run(gap_to):
+        r = rows.copy()
+        r.loc[leg & (r["date"] > d) & (r["date"] <= gap_to), "contracts"] = 0
+        eng = Engine(resolve("NIFTY"), rows=r, settle=settle)
+        t = eng.trade(spec, d, eng.spread_model(spec))
+        v0 = t.premium
+        xc = (t.pnl_close + t.charges_close) / t.lot + v0
+        return t, xc, r
+
+    t, xc, r = run(pd.Timestamp("2025-01-17"))
+    nxt = pd.Timestamp("2025-01-20")
+    want = -max(spot[near] - k, 0) + float(r[leg & (r["date"] == nxt)]["close"].iloc[0])
+    assert t.kind == "settle" and t.exit == nxt and "closed 2025-01-20" in t.settle_source
+    assert xc == pytest.approx(want, abs=1e-9)
+    assert sum(b for _, b in t.days.values()) == pytest.approx(t.pnl_spread, rel=1e-9)
+    t, xc, _ = run(pd.Timestamp("2025-01-22"))
+    assert t.exit == far and "held and settled 2025-01-23" in t.settle_source
+    assert xc == pytest.approx(-max(spot[near] - k, 0) + max(spot[far] - k, 0), abs=1e-9)
+    assert sum(b for _, b in t.days.values()) == pytest.approx(t.pnl_spread, rel=1e-9)
+
+
+def test_rule_lot_is_labelled_as_the_trade_date_rule():
+    eng, _, _ = _engine()
+    spec = models.normalise(STRADDLE)
+    t = eng.trade(spec, pd.Timestamp("2025-01-09"), eng.spread_model(spec))
+    assert t.lot == 75 and "in force on the trade date 2025-01-09" in t.lot_source
+    assert any("lot from the dated rule" in n for n in eng.notes)
+
+
+def test_stock_settlement_never_reads_the_adjusted_history_close(monkeypatch):
+    from shunkan.lab.options import data
+
+    rows, _, _ = _history()
+    seen = {}
+    monkeypatch.setattr(data, "history_close", lambda code: pd.Series([1.0], index=[pd.Timestamp("2025-01-16")]))
+    def underlying(sym, days, root, hist):
+        seen[sym] = hist
+        return {}
+
+    monkeypatch.setattr(data, "underlying", underlying)
+    Engine(resolve("RELIANCE"), rows=rows)
+    Engine(resolve("NIFTY"), rows=rows)
+    assert seen["RELIANCE"] is None and seen["NIFTY"] is not None
+
+
+def test_surface_lot_is_one_only_when_every_shown_expiry_carries_it(monkeypatch):
+    from shunkan.lab.options import data
+    from shunkan.server import routes_options
+
+    day = pd.Timestamp("2024-12-02")
+    e1, e2 = pd.Timestamp("2024-12-05"), pd.Timestamp("2025-01-02")
+    monkeypatch.setattr(data, "contract_lots", lambda sym, days, root=None, typed=None: {(day, e1): 25, (day, e2): 75})
+    out = {"date": "2024-12-02", "expiries": [{"expiry": "2024-12-05"}, {"expiry": "2025-01-02"}]}
+    lot, src, lots = routes_options._lots("NIFTY", out, "NSE")
+    assert lot is None and "different lots" in src and lots == {"2024-12-05": 25, "2025-01-02": 75}
+    lot, src, _ = routes_options._lots("NIFTY", {**out, "expiries": [{"expiry": "2024-12-05"}]}, "NSE")
+    assert (lot, src) == (25, "bhavcopy contract lot")
+    monkeypatch.setattr(data, "contract_lots", lambda sym, days, root=None, typed=None: {})
+    lot, src, _ = routes_options._lots("NIFTY", out, "NSE")
+    assert lot == 75 and "IN-153" in src and "trade date" in src
+
+
+def test_option_charges_come_from_the_dated_registry_rows():
+    from shunkan.lab.options import charges
+
+    notes: set = set()
+    leg = [("SELL", 100.0, 40)]
+    nifty, fin = charges.india("NIFTY"), charges.india("FINNIFTY")
+    turn = 100.0 * 40
+    for day, txn in ((pd.Timestamp("2022-06-15"), 0.00053), (pd.Timestamp("2024-06-12"), 0.000495)):
+        r = charges.rates(day, "NIFTY", notes)
+        assert r["txn"] == txn
+        fees = 20.0 + (txn + r["ipft"] + r["sebi"]) * turn
+        assert nifty(day, leg, [], notes) == pytest.approx(fees * 1.18 + r["stt"] * turn, rel=1e-12)
+    d = pd.Timestamp("2022-06-15")
+    assert nifty(d, leg, [], notes) - fin(d, leg, [], notes) == pytest.approx(0.00053 * turn * 1.18, rel=1e-9)
+    assert nifty(pd.Timestamp("2019-06-27"), [], [(50.0, 75, 11800.0)], notes) == pytest.approx(0.00125 * 11800 * 75)
+    assert nifty(pd.Timestamp("2019-09-26"), [], [(50.0, 75, 11800.0)], notes) == pytest.approx(0.00125 * 50 * 75)
+    assert any("stamp:index_options: days before its first registry row" in n for n in notes)
+
+
 def test_stop_exits_on_the_first_full_mark_past_the_loss():
     eng, _, _ = _engine()
     spec = models.normalise({**STRADDLE, "exits": {"stop_pct": 1}})
@@ -169,6 +275,27 @@ def test_scenario_centre_is_todays_mark():
     assert far > 0
 
 
+def test_scenario_from_store_reprices_stored_closes_at_their_own_discount(monkeypatch):
+    from shunkan.lab.options import data
+
+    day, f, k = date(2026, 11, 25), 26000.0, 26000.0
+    rows = []
+    for n in (34, 398):
+        t, iv = n / 365, 0.13
+        df = float(np.exp(-0.055 * t))
+        for right in ("CE", "PE"):
+            px = float(black76.price(f, k, t, df, iv, right == "CE"))
+            rows.append({"date": pd.Timestamp(day), "expiry": pd.Timestamp(day) + pd.Timedelta(days=n),
+                         "strike": k, "right": right, "close": px, "forward": f, "t": t, "df": df, "iv": iv})
+    monkeypatch.setattr(data, "iv_rows", lambda *a, **kw: (pd.DataFrame(rows), {"source": "test"}))
+    for r in rows[::2]:
+        legs = [{"right": x, "strike": k, "qty": 1, "expiry": str(r["expiry"].date())} for x in ("CE", "PE")]
+        g = scenario.from_store("NIFTY", day, legs, multiplier=65)
+        assert g["pnl_vs_entry"] == pytest.approx(0.0, abs=1e-6)
+        assert g["mark"] == pytest.approx(g["entry_value"], rel=1e-12)
+        assert g["leg_rates"][0] == pytest.approx(0.055)
+
+
 def test_trial_count_increments_per_distinct_spec(tmp_path):
     eng, _, _ = _engine(start="2024-07-01", end="2025-06-30")
     lab = OptionsLab(tmp_path / "olab", TrialLedger(None))
@@ -182,6 +309,30 @@ def test_trial_count_increments_per_distinct_spec(tmp_path):
     assert a["gate"] in ("PASS", "FAIL") and a["p_timing"] is not None
     assert "assumed: 15% of the underlying notional" in " ".join(a["assumptions"])
     assert len(lab.runs()) == 3 and lab.get(a["id"])["id"] == a["id"]
+
+
+def test_spread_counts_are_the_rules_own_fills_not_the_timing_pool(tmp_path):
+    eng, _, _ = _engine(start="2024-07-01", end="2025-06-30")
+    lab = OptionsLab(tmp_path / "olab", TrialLedger(None))
+    lab.fixed[eng.inst.id] = eng
+    r = lab.run("NIFTY", spec=dict(STRADDLE), split="2025-01-01", n_perm=50)
+    n = r["build"]["trades"] + r["test"]["trades"]
+    assert r["build"]["exits"] == {"settle": r["build"]["trades"]} and r["timing"]["pool"] > r["test"]["trades"]
+    assert r["fills"]["used"] == {"assumed spread": 2 * n}
+    assert f"assumed spread on {2 * n} of the rule's fills" in " ".join(r["assumptions"])
+
+
+def test_open_at_end_is_one_position_and_nothing_opens_after_it():
+    rows, settle, _ = _history(end="2025-06-30")
+    rows = rows[rows["date"] <= pd.Timestamp("2025-06-25")]
+    eng = Engine(resolve("NIFTY"), rows=rows, settle=settle)
+    spec = models.normalise({**STRADDLE, "entry": {"dte": 20, "dte_tol": 10}})
+    tr = eng.trades(spec, eng.spread_model(spec))
+    after = [d for d in eng.book.days if d > tr[-1].exit]
+    assert len(after) > 1 and all(eng.trade(spec, d, eng.spread_model(spec)) is None for d in after)
+    eng.open_at_end = 0
+    eng.trades(spec, eng.spread_model(spec))
+    assert eng.open_at_end == 1
 
 
 def test_grid_with_two_axes_counts_every_cell_and_gives_pbo(tmp_path):
@@ -200,6 +351,16 @@ def test_hypothesis_required_and_bad_fields_refused():
     with pytest.raises(ValueError):
         models.normalise({**STRADDLE, "exits": {"tp": 5}})
     assert all(models.get(n)["hypothesis"] for n in models.BUILTIN)
+
+
+def test_strike_rule_a_structure_cannot_use_is_refused_not_relabelled():
+    for st, by in (("straddle", "delta"), ("calendar", "points"), ("strangle", "atm"),
+                   ("iron_condor", "atm"), ("vertical", "atm")):
+        with pytest.raises(ValueError, match="strikes.by"):
+            models.normalise({**STRADDLE, "structure": st, "strikes": {"by": by}})
+    s = models.normalise({**STRADDLE, "structure": "strangle", "strikes": {"delta": 0.2}})
+    assert s["strikes"]["by"] == "delta" and "0.2 delta" in models.describe(s)
+    assert all(models.get(n) for n in models.BUILTIN)
 
 
 def test_spread_model_labels_assumed_and_measures_roll(tmp_path):
@@ -231,6 +392,13 @@ def test_routes_answer(tmp_path):
     r = c.post("/api/options/scenario", json=body).json()
     assert r["matrices"][0]["pnl"][r["iv_pts"].index(0)][r["spot_pct"].index(0)] == 0
     assert c.post("/api/options/run", json={"symbol": "NIFTY", "model": "nope"}).status_code == 400
+    for drop in ("iv", "strike"):
+        leg = {k: v for k, v in body["legs"][0].items() if k != drop}
+        r = c.post("/api/options/scenario", json={**body, "legs": [leg]})
+        assert r.status_code == 400 and f"needs {drop}" in r.json()["detail"]
+    r = c.post("/api/options/scenario", json={"symbol": "NIFTY", "date": "2026-11-25",
+                                              "legs": [{"right": "CE", "strike": 26000, "qty": 1}]})
+    assert r.status_code == 400 and "needs expiry" in r.json()["detail"]
     assert c.get("/api/options/surface/US:SPY").status_code == 400
 
 

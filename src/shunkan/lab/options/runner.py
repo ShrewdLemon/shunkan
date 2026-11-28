@@ -3,10 +3,12 @@
 One position at a time. Each trade opens at entry-day closes, is marked at every later close
 (a leg that did not trade keeps its last close, and the mark is counted stale; exits are only
 taken on a full mark), leaves on the first of stop, take-profit or the DTE time exit, else is
-settled at intrinsic on the underlying's close at expiry. Two P&Ls: fills at the close, and
+settled at intrinsic on the underlying's close at expiry; a leg that outlives that expiry (a
+calendar's far leg) closes at its first print from then on, else settles at its own expiry, and
+is never closed at a carried-forward close. Two P&Ls: fills at the close, and
 fills at the close minus a half-spread when selling and plus one when buying (fills.py). Charges
-are the dated NSE F&O schedule on every fill's own day (backtest/costs.py), exercise STT on
-in-the-money longs at settlement.
+come from the dated rules registry on every fill's own day (charges.py), exercise STT on
+in-the-money longs at settlement on the base the row in force names.
 
 Capital: no historical margin model exists in the repo, so a debit structure is charged its
 premium at risk, a defined-risk credit structure its stated max loss (widest wing less the
@@ -35,13 +37,12 @@ import numpy as np
 import pandas as pd
 
 from shunkan._lock import exclusive
-from shunkan.backtest import costs
 from shunkan.backtest import robustness as rb
 from shunkan.backtest.options import nearest_traded, strike_by_delta
 from shunkan.backtest.trials import TrialLedger, fingerprint
 from shunkan.backtest.validate import (PermutationResult, SearchTrials, Validation,
                                        deflated_sharpe, sharpe)
-from shunkan.lab.options import data, fills, models
+from shunkan.lab.options import charges, data, fills, models
 from shunkan.markets import Instrument, instrument_ids, legacy_name, resolve
 
 DEFAULT_SPLIT = "2023-01-01"
@@ -135,6 +136,7 @@ class Trade:
     stale_marks: int = 0
     settle_source: str | None = None
     notes: list = field(default_factory=list)
+    fills: dict = field(default_factory=dict)  # spread source -> fills of this trade
 
     @property
     def ret(self) -> float:
@@ -151,19 +153,7 @@ class Trade:
                 "stale_marks": self.stale_marks, "settle_source": self.settle_source}
 
 
-def _india_charge(day: pd.Timestamp, legs: list[tuple[str, float, int]], exercised, notes: set) -> float:
-    on = day.date()
-    if on < costs.SOURCED_FROM:
-        notes.add(f"days before {costs.SOURCED_FROM} charged at the earliest sourced schedule (assumed)")
-        on = costs.SOURCED_FROM
-    total = costs.cost_of([costs.Fill(s, p, u) for s, p, u in legs], on=on, strict=True).total if legs else 0.0
-    if exercised:
-        stt = costs.schedule_on(on, strict=True).stt_exercise_intrinsic
-        total += sum(stt * v * u for v, u in exercised)
-    return total
-
-
-CHARGES = {"india": (_india_charge, "NSE F&O dated charges on each fill's day (backtest/costs.py)")}
+CHARGES = {"india": (charges.india, charges.NAME)}
 
 
 class Engine:
@@ -178,18 +168,24 @@ class Engine:
             raise data.NoOptionData(
                 f"no stored option history for {inst.label()} ({inst.market}): a strategy test needs "
                 "end-of-day option closes, which this app stores for NSE F&O only")
-        self.charge, self.charge_name = CHARGES[self.market]
+        make, self.charge_name = CHARGES[self.market]
         self.sym = data.fo_symbol(inst)
+        self.charge = make(self.sym, stock=inst.kind != "index")
         self.root = root
+        self.supplied = rows is not None
         if rows is None:
             rows, self.src = data.iv_rows(self.sym, None, None, root, greeks=True)
         else:
             self.src = {"source": "caller-supplied rows", "verified": False}
         self.book = Book(rows)
         self.index = pd.DatetimeIndex(self.book.days)
+        self._lots: dict[str, dict] = {}
+        if self.supplied:
+            self._lots[""] = data.contract_lots(self.sym, None, typed=rows) if "lot" in rows else {}
         self.hist = None
         if settle is None:
-            self.hist = data.history_close(inst.code) if self.market == "india" else None
+            index_like = self.market == "india" and inst.kind == "index"
+            self.hist = data.history_close(inst.code) if index_like else None
             exp_days = sorted({e for v in self.book.expiries.values() for e in v})
             settle = data.underlying(self.sym, [e.date() for e in exp_days], root, self.hist)
         self.settle = {pd.Timestamp(k).normalize(): v for k, v in settle.items()}
@@ -275,6 +271,30 @@ class Engine:
 
     # -- one trade -------------------------------------------------------------------------------
 
+    def _month_lots(self, d: pd.Timestamp) -> dict:
+        if self.supplied:
+            return self._lots[""]
+        key = f"{d:%Y-%m}"
+        if key not in self._lots:
+            days = [x.date() for x in self.book.days if f"{x:%Y-%m}" == key]
+            self._lots[key] = data.contract_lots(self.sym, days, self.root)
+        return self._lots[key]
+
+    def lot(self, d: pd.Timestamp, expiries) -> tuple[int | None, str]:
+        """The legs' own contract lot from that day's bhavcopy, else the dated rule."""
+        got = self._month_lots(d)
+        known = {got[(d, e)] for e in expiries if (d, e) in got}
+        if len(known) > 1:
+            return None, ("legs carried different contract lots on the entry day; one lot a leg "
+                          "would not be the structure, those entries dropped")
+        if known:
+            return known.pop(), "bhavcopy contract lot"
+        lot, src = data.rule_lot(self.sym, d.date(), "NSE" if self.market == "india" else self.inst.market)
+        if lot is not None:
+            self.notes.add("lot from the dated rule on the trade date where the bhavcopy names none "
+                           "(a contract listed before a lot change can carry the previous lot)")
+        return lot, src
+
     def _settle(self, e: pd.Timestamp) -> tuple[float | None, str | None]:
         """The underlying's close on expiry day; a listed expiry that is not a session (a
         holiday moved it earlier) settles on the last session before it."""
@@ -301,6 +321,62 @@ class Engine:
         self.settle.update(got)
         return got.get(day)
 
+    def _close_rest(self, legs, units, rest, last, near, near_val, ex, prev, lot, days, spread, notes):
+        """Legs that outlive the near expiry (a calendar's far leg) close at the first session
+        from the near expiry on where every one of them traded, else they are held to their own
+        expiry and settled there. A carried-forward close is never a fill."""
+        side = lambda qty: "SELL" if qty > 0 else "BUY"  # noqa: E731
+        fx = min(legs[j][0] for j in rest)
+        i = self.index.searchsorted(near)
+        if near not in self.index:
+            i = max(i - 1, 0)
+        cur, pre, late = list(last), 0.0, 0
+        while i < len(self.index) and self.index[i] < fx:
+            t = self.index[i]
+            q = [self.book.traded(t, legs[j][0], legs[j][2], legs[j][1]) for j in rest]
+            if all(c is not None for c in q):
+                px = [c[0] for c in q]
+                h = [spread.half(c, t)[0] for c in px]
+                fp = [c - hh if legs[j][3] > 0 else c + hh for j, c, hh in zip(rest, px, h)]
+                cc = self.charge(t, [(side(legs[j][3]), c, units[j]) for j, c in zip(rest, px)], [], notes)
+                cs = self.charge(t, [(side(legs[j][3]), p, units[j]) for j, p in zip(rest, fp)], [], notes)
+                xc = near_val + sum(legs[j][3] * c for j, c in zip(rest, px))
+                xf = near_val + sum(legs[j][3] * p for j, p in zip(rest, fp))
+                src = None
+                if late:
+                    src = f"far leg untraded on the near expiry, closed {t.date()} (first session it traded)"
+                    self.notes.add("a far leg untraded on the near expiry is closed at the first later "
+                                   "session it traded, else held to its own expiry")
+                return t, xc, xf, ex + cc, ex + cs, prev, pre, late, src
+            for j, c in zip(rest, q):
+                if c is not None:
+                    cur[j] = c[0]
+            v = near_val + sum(legs[j][3] * cur[j] for j in rest)
+            a, b = days.get(t, (0.0, 0.0))
+            take = ex - pre
+            days[t] = (a + (v - prev) * lot - take, b + (v - prev) * lot - take)
+            pre, prev, late = ex, v, late + 1
+            i += 1
+        if fx > self.index[-1]:
+            self.open_at_end += 1
+            return None
+        s2, src2 = self._settle(fx)
+        if s2 is None:
+            self.notes.add(f"no settlement price for expiry {fx.date()}; trades into it dropped")
+            return None
+        val, exercised = near_val, []
+        for j in rest:
+            e, r, k, qty = legs[j]
+            v = max(s2 - k, 0.0) if r == "CE" else max(k - s2, 0.0)
+            val += qty * v
+            if qty > 0 and v > 0:
+                exercised.append((v, units[j], s2))
+        tot = ex + (self.charge(fx, [], exercised, notes) if exercised else 0.0)
+        self.notes.add("a far leg untraded on the near expiry is closed at the first later session it "
+                       "traded, else held to its own expiry")
+        return (fx, val, val, tot, tot, prev, pre, late,
+                f"far leg never traded after the near expiry, held and settled {fx.date()} ({src2})")
+
     def _capital(self, spec, legs, fill_value: float, f: float, lot: int) -> tuple[float, str]:
         st, side = spec["structure"], spec["side"]
         if st in ("iron_condor", "vertical") and side == "short":
@@ -323,10 +399,11 @@ class Engine:
         if got is None:
             return None
         legs, near = got
+        u0 = dict(spread.used)
         q0 = [self.book.traded(d, e, k, r) for e, r, k, _ in legs]
         if any(q is None for q in q0):
             return None
-        lot, lot_src = data.lot_on(self.sym, d.date(), "NSE" if self.market == "india" else self.inst.market)
+        lot, lot_src = self.lot(d, sorted({e for e, *_ in legs}))
         if lot is None:
             self.notes.add(lot_src)
             return None
@@ -349,7 +426,7 @@ class Engine:
         x = spec["exits"]
         tp, sl, xd = x["take_profit_pct"], x["stop_pct"], x["exit_dte"]
         last, prev, stale = list(c0), v0, 0
-        kind, exit_day, settle_src = "settle", near, None
+        kind, exit_day, settle_src, pre = "settle", near, None, 0.0
         i = self.index.searchsorted(d, side="right")
         exit_px = None
         while i < len(self.index) and self.index[i] < near:
@@ -389,38 +466,44 @@ class Engine:
             if s is None:
                 self.notes.add(f"no settlement price for expiry {near.date()}; trades into it dropped")
                 return None
-            xc_val = xf_val = 0.0
-            closing_c, closing_f, exercised = [], [], []
-            for (e, r, k, qty), u, lc in zip(legs, units, last):
+            near_val, exercised, rest = 0.0, [], []
+            for j, ((e, r, k, qty), u) in enumerate(zip(legs, units)):
                 if e == near:
                     v = max(s - k, 0.0) if r == "CE" else max(k - s, 0.0)
-                    xc_val += qty * v
-                    xf_val += qty * v
+                    near_val += qty * v
                     if qty > 0 and v > 0:
-                        exercised.append((v, u))
+                        exercised.append((v, u, s))
                 else:
-                    q = self.book.traded(near, e, k, r)
-                    c = q[0] if q is not None else lc
-                    stale += 0 if q is not None else 1
-                    hh = spread.half(c, near)[0]
-                    p = c - hh if qty > 0 else c + hh
-                    xc_val += qty * c
-                    xf_val += qty * p
-                    closing_c.append((side(qty, False), c, u))
-                    closing_f.append((side(qty, False), p, u))
-            ec = self.charge(near, closing_c, exercised, notes)
-            es = self.charge(near, closing_f, exercised, notes)
+                    rest.append(j)
+            ex = self.charge(near, [], exercised, notes) if exercised else 0.0
+            xc_val = xf_val = near_val
+            ec = es = ex
+            if rest:
+                got = self._close_rest(legs, units, rest, last, near, near_val, ex, prev, lot, days,
+                                       spread, notes)
+                if got is None:
+                    return None
+                exit_day, xc_val, xf_val, ec, es, prev, pre, late, src2 = got
+                stale += late
+                if src2:
+                    settle_src = f"{settle_src}; {src2}"
         day = exit_day
         if day not in self.index:
             j = min(self.index.searchsorted(day), len(self.index) - 1)
             day = self.index[j]
+        later = self._month_lots(day)
+        if any(later.get((day, e), lot) != lot for e in {e for e, *_ in legs}):
+            self.notes.add("a contract's lot changed while the trade was open (a corporate action "
+                           "adjusts strike and lot); those trades dropped")
+            return None
         a, b = days.get(day, (0.0, 0.0))
-        days[day] = (a + (xc_val - prev) * lot - ec, b + (xf_val - prev) * lot - es)
+        days[day] = (a + (xc_val - prev) * lot - (ec - pre), b + (xf_val - prev) * lot - (es - pre))
         self.notes |= notes
         pc = (xc_val - v0) * lot - cc - ec
         ps = (xf_val - f0) * lot - cs - es
+        used = {k: n - u0.get(k, 0) for k, n in spread.used.items() if n - u0.get(k, 0)}
         return Trade(d, exit_day, kind, legs, near, lot, lot_src, cap, cap_basis, prem, pc, ps,
-                     cc + ec, cs + es, days, stale, settle_src)
+                     cc + ec, cs + es, days, stale, settle_src, fills=used)
 
     # -- a whole history -------------------------------------------------------------------------
 
@@ -434,7 +517,8 @@ class Engine:
     def trades(self, spec: dict, spread: fills.SpreadModel, every_day: bool = False,
                start=None) -> list[Trade]:
         """The rule's trades, one at a time; every_day=True opens one on every session instead
-        (the timing pool), weekday filter ignored."""
+        (the timing pool), weekday filter ignored. A rule entry still open when the data ends
+        holds the one position to the end, so it is counted once and nothing opens after it."""
         wd = spec["entry"]["weekday"]
         out, free = [], pd.Timestamp.min
         for d in self.book.days:
@@ -442,10 +526,13 @@ class Engine:
                 continue
             if not every_day and (d <= free or (wd is not None and d.weekday() != wd)):
                 continue
+            was = self.open_at_end
             t = self.trade(spec, d, spread)
             if t is not None:
                 out.append(t)
                 free = t.exit
+            elif not every_day and self.open_at_end > was:
+                break
         return out
 
     def series(self, trades: list[Trade]) -> pd.DataFrame:
@@ -623,9 +710,13 @@ class OptionsLab:
             passes = False
 
         spread.save()
+        used: dict[str, int] = {}
+        for t in rule:
+            for k, n in t.fills.items():
+                used[k] = used.get(k, 0) + n
         assumptions = sorted(eng.notes | {t.capital_basis for t in rule if t.capital_basis.startswith("assumed")})
-        if spread.used.get("assumed spread"):
-            assumptions.append(f"assumed spread on {spread.used['assumed spread']} fills "
+        if used.get("assumed spread"):
+            assumptions.append(f"assumed spread on {used['assumed spread']} of the rule's fills "
                                "(no stored snapshot or minute bars that day)")
         if not eng.src.get("verified"):
             assumptions.append(eng.src["source"])
@@ -642,7 +733,7 @@ class OptionsLab:
                      "last": str(eng.index[-1].date()) if len(eng.index) else None,
                      "sessions": len(eng.index), "missing_days": eng.src.get("missing_days", [])},
             "costs": {"name": eng.charge_name, "per": "currency per lot"},
-            "fills": {"basis": ["close", "close -/+ half-spread"], **spread.describe()},
+            "fills": {"basis": ["close", "close -/+ half-spread"], **spread.describe(), "used": used},
             "build": _stats(build, [t for t in rule if t.entry < cut], ppy),
             "test": _stats(test, rule_test, ppy),
             "test_sharpe": test_sharpe,
