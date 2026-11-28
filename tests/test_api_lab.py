@@ -238,7 +238,7 @@ def test_daily_run_all_skips_minute_bar_models_and_run_refuses_explicit_daily(cl
     assert len(skip) == 1 and "minute-bar model" in skip[0]["error"]
     assert not any(r["model"] == "intraday_hour" for r in body["board"]["rows"])
     r = client.post("/api/lab/run", json={"model": "intraday_hour", "symbols": ["NIFTY"], "bars": "1d"})
-    assert r.status_code == 400 and "'# bars:'" in r.json()["detail"]
+    assert r.status_code == 400 and "'# bars: 1m'" in r.json()["detail"]
 
 
 def test_run_all_board_is_lean(client):
