@@ -232,3 +232,120 @@ def test_no_order_placing_imports():
                 attrs.add(n.attr)
         assert not {i for i in imports if any(i.startswith(b) for b in banned_modules)}, rel
         assert not (attrs & banned_attrs), rel
+
+
+IST = "Asia/Kolkata"
+
+
+def _minutes(days, seed, drift=8e-5, sd=3e-4, start=20000.0):
+    """NSE index minutes 09:15-15:29 with a planted drift 10:00-10:59 (as in test_intraday)."""
+    rng = np.random.default_rng(seed)
+    mins = np.arange(9 * 60 + 15, 15 * 60 + 30)
+    r = rng.normal(0.0, sd, (len(days), len(mins)))
+    r[:, (mins >= 600) & (mins < 660)] += drift
+    close = start * np.exp(np.cumsum(r.ravel()))
+    open_ = np.r_[start, close[:-1]]
+    t = [pd.Timestamp(d) + pd.Timedelta(minutes=int(m)) for d in days for m in mins]
+    return pd.DataFrame({"time": t, "open": open_, "high": np.maximum(open_, close) * 1.00002,
+                         "low": np.minimum(open_, close) * 0.99998, "close": close, "volume": 0,
+                         "oi": 0})
+
+
+def _store(tmp_path, df):
+    p = tmp_path / "store" / "ext" / "upstox" / "index_1m"
+    p.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(p / "NIFTY.parquet")
+
+
+def _intraday(tmp_path, code=None, n_fwd=25):
+    from shunkan.data.provider import SyntheticProvider
+    from shunkan.lab import intraday
+    from shunkan.markets import rules
+
+    past_days = rules.sessions("NSE", "2024-08-01", "2025-03-31")
+    fwd_days = rules.sessions("NSE", "2025-04-01", "2025-07-31")[:n_fwd]
+    past = _minutes(past_days, 3)
+    _store(tmp_path, past)
+    lab = Lab(tmp_path / "lab", SyntheticProvider(), TrialLedger(tmp_path / "trials.json"),
+              HistoryArchive(tmp_path / "store"))
+    lab.save("intraday_hour", code or intraday.EXAMPLES["intraday_hour"])
+    run = intraday.run(lab, "intraday_hour", "NIFTY", "2025-01-01", costs="flat")
+    fwd = _minutes(fwd_days, 11, start=float(past["close"].iloc[-1]))
+    pre = pd.DataFrame({"time": [pd.Timestamp(fwd_days[1]) + pd.Timedelta(hours=9)], "open": 1.0,
+                        "high": 1.0, "low": 1.0, "close": 1.0, "volume": 0, "oi": 0})
+    clock = {"now": pd.Timestamp(f"{fwd_days[0].date()} 09:30", tz=IST).tz_convert("UTC")}
+    f = fw.Forward(lab, tmp_path / "forward", clock=lambda: clock["now"])
+    return lab, f, run, clock, fwd_days, pd.concat([past, fwd, pre], ignore_index=True)
+
+
+def _ist(day, hm):
+    return pd.Timestamp(f"{pd.Timestamp(day).date()} {hm}", tz=IST).tz_convert("UTC")
+
+
+def test_intraday_pass_promotes_and_trades_forward_sessions(tmp_path):
+    lab, f, run, clock, days, full = _intraday(tmp_path)
+    assert run["passes"], run["verdict"]
+    assert run["bars"] == "1m" and run["test_sessions"] > 0 and run["last_close"] > 0
+    assert len(run["trade_returns"]) == run["trades_n"]
+    out = f.promote(run["id"])
+    assert out["bars"] == "1m" and out["fingerprint"]["bars"] == "1m"
+    assert out["forward_after"] == clock["now"].isoformat()
+    assert out["expectation"]["trade_returns"] == pytest.approx(run["trade_returns"])
+    assert out["periods_per_year"] == 252 and out["status"] == "active"
+    fid = out["id"]
+
+    _store(tmp_path, full)
+    clock["now"] = _ist(days[2], "12:00")
+    res = f.run_due()["runs"][0]
+    assert "not complete" in res["note"], res
+    rows = f._ledger(f._meta(fid)).rows()
+    after = pd.Timestamp(out["forward_after"])
+    assert all(pd.Timestamp(r["bar"]) > after for r in rows if "bar" in r)
+    fills = [r for r in rows if r["type"] == "fill"]
+    marks = [r for r in rows if r["type"] == "mark"]
+    assert [m["bar"] for m in marks] == [_ist(d, "15:29").isoformat() for d in days[:2]]
+    assert all(m["qty"] == 0 and "Upstox" in m["source"] for m in marks)
+    assert len(fills) == 4
+    e, x = fills[0], fills[1]
+    assert e["bar"] == _ist(days[0], "10:00").isoformat() and e["side"] == "BUY"
+    assert x["bar"] == _ist(days[0], "11:00").isoformat() and x["why"] == "flat_after"
+    assert x["at"] == "open" and x["qty_after"] == 0 and e["cost_bps"] == pytest.approx(10.0)
+    t = full.assign(time=pd.to_datetime(full["time"]).dt.tz_localize(IST).dt.tz_convert("UTC"))
+    t = t.set_index("time")
+    o_in, o_out = float(t.loc[_ist(days[0], "10:00"), "open"]), float(t.loc[_ist(days[0], "11:00"), "open"])
+    assert e["price"] == pytest.approx(o_in) and x["price"] == pytest.approx(o_out)
+    assert e["qty"] == int(costing.CAPITAL // (o_in * 1.001))
+    assert x["trade_return"] == pytest.approx(o_out * 0.999 / (o_in * 1.001) - 1)
+    assert f.run_due()["runs"][0]["added"] == 0
+
+    clock["now"] = _ist(days[-1], "17:00")
+    f.run_due()
+    s = f.show(fid)
+    assert s["stats"]["sessions"] == len(days) and s["stats"]["trades"] == len(days)
+    assert s["looks"][0]["status"] == "written" and s["looks"][0]["band"]["k"] == 20
+    assert s["risk"]["orders_checked"] == len(days) and s["risk"]["refused"] == 0
+
+
+def test_intraday_forward_bars_contract(tmp_path):
+    from shunkan.lab import intraday
+
+    lab, f, run, clock, days, full = _intraday(tmp_path, n_fwd=3)
+    _store(tmp_path, full)
+    since = clock["now"]
+    b = intraday.forward_bars("NSE:NIFTY", since, lab=lab)
+    assert str(b.index.tz) == "UTC" and (b.index > since).all()
+    local = b.index.tz_convert(IST)
+    mod = local.hour * 60 + local.minute
+    assert ((mod >= 555) & (mod < 930)).all() and len(b) == 3 * 375 - 16
+    assert b["source"].str.contains("Upstox index 1-minute").all()
+    w = intraday.forward_bars("NSE:NIFTY", since, lab=lab, warmup_sessions=2)
+    assert len(w) == len(b) + 16 + 375 and (w.index <= since).sum() == 16 + 375
+
+
+def test_intraday_overnight_refused_plainly(tmp_path):
+    from shunkan.lab import intraday
+
+    code = intraday.EXAMPLES["intraday_hour"].replace("# bars: 1m\n", "# bars: 1m\n# overnight: yes\n")
+    lab, f, run, *_ = _intraday(tmp_path, code=code, n_fwd=2)
+    with pytest.raises(fw.NotPromotable, match="overnight"):
+        f.promote(run["id"])

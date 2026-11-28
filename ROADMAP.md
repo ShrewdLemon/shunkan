@@ -10,15 +10,16 @@ Shunkan is a universal derivatives and quant terminal. You pick the market. Ever
   - **Markets:** NSE, BSE, US, crypto, FX and futures, with dated costs, expiry calendars and lot sizes for India and the US, each rule sourced.
   - **Tradable side:** NSE index futures (roll-adjusted from the exchange's files) or an ETF, beside each index result.
   - **Data audit:** bad prints and holiday rows are never scored.
+- **Options lab:** volatility surfaces, option strategies on end-of-day closes with dated costs and spreads, a spot × IV × time grid.
+- **Intraday Lab:** minute-bar models with stops and session filters, under the same gate.
+- **Paper forward runs:** gated models run forward on paper, with verdicts only at fixed looks.
 - **Speed:** 1-minute robustness runs 3× faster on under a third of the memory.
 
 ## Next
 
-1. **Options lab.** Volatility surfaces from real chains, bid/ask fills, margin, a spot × IV × time grid.
-2. **Intraday Lab.** 1-minute models, stops and session filters.
-3. **Paper → live.** Gated models run forward on paper first. Live trading comes after, behind risk limits, a kill switch and per-order confirmation.
-4. **Release.** Tagged builds on PyPI, one-command quickstart, Windows CI.
-5. **Agents.** `--json` on every CLI command, plus an AGENTS.md.
+1. **Release.** Tagged builds on PyPI, one-command quickstart, Windows CI.
+2. **Live.** After paper, behind risk limits, a kill switch and per-order confirmation.
+3. **Agents.** `--json` on every CLI command, plus an AGENTS.md.
 
 ## On hold
 

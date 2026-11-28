@@ -26,6 +26,11 @@ Rules, each pessimistic on purpose:
     peeking every day and stopping on a good day is a search the deflated
     Sharpe never paid for.
 
+Intraday runs (1- to 30-minute bars) trade one complete session at a time
+through the intraday Lab's own simulator and are flat at every session's
+end, so a session's rows never wait on a later bar. An intraday model that
+holds overnight is refused: its exit would depend on bars not yet seen.
+
 This module's static imports include nothing that can place an order; a test
 checks the AST, as for algo/paper.py.
 """
@@ -46,7 +51,7 @@ from shunkan._lock import exclusive
 from shunkan.algo.fills import Side
 from shunkan.algo.risk import RiskGovernor, RiskLimits, limits_from_dict, limits_to_dict
 from shunkan.backtest.engine import run_backtest
-from shunkan.lab import costing
+from shunkan.lab import costing, intraday
 from shunkan.lab import lab as lab_mod
 from shunkan.markets import label, resolve
 from shunkan.script import run_script
@@ -68,6 +73,21 @@ ASSUMED = [
     "forward open",
     "position size: whole units of the instrument at the run's capital, no lots or margin",
     "the risk governor sees one P&L number: its loss limit is on total forward P&L, not per day",
+]
+WARMUP_SESSIONS = 20
+GRACE_MIN = 30
+ASSUMED_INTRADAY = [
+    "fills follow the intraday Lab: a signal at a bar's close fills at the next bar's open; a stop "
+    "or target inside a bar fills at its level, stop first; a bar opening through one fills at "
+    "that open; minute bars carry no bid or ask, so the spread is the cost table's (assumed)",
+    "positions start flat at promotion and are flat at every session's last bar",
+    f"a session is traded only once it is complete ({GRACE_MIN} minutes past the rule's close); "
+    "its bars are never traded twice",
+    f"the model's indicators see up to {WARMUP_SESSIONS} sessions before promotion; those bars "
+    "are never traded",
+    "position size: whole units at the run's capital, no lots or margin",
+    "the risk governor checks every entry; the model's own exits are always booked; it sees "
+    "equity at each session's close, so a loss limit acts from the next entry",
 ]
 
 
@@ -245,11 +265,20 @@ class Forward:
             raise lab_mod.UnknownRun(f"no run with id {run_id!r}")
         runs = lab._runs()
         r = next((x for x in runs if x["id"] == run_id), None)
+        intra = r is None
+        if intra:
+            r = next((x for x in intraday._lines(lab)
+                      if x.get("id") == run_id and x.get("kind") == intraday.KIND), None)
         if r is None:
             raise lab_mod.UnknownRun(f"no run with id {run_id!r}")
-        sym = lab_mod._iid(r["symbol"])
+        sym = r["instrument"] if intra else lab_mod._iid(r["symbol"])
         inst = resolve(sym)
-        judged, _ = lab._judge(r, *lab._count(sym, runs), inst.periods_per_year)
+        if intra and (r.get("bars") not in intraday.BARS or (r.get("spec") or {}).get("overnight")):
+            raise NotPromotable(f"{r['model']} holds positions overnight; forward runs of overnight "
+                                "intraday models are not built yet (their exit depends on bars "
+                                "not yet seen)")
+        judged = intraday.judge(lab, r) if intra else \
+            lab._judge(r, *lab._count(sym, runs), inst.periods_per_year)[0]
         if not judged.get("passes"):
             raise NotPromotable(f"{r['model']} on {label(sym)} does not pass its gate today: "
                                 f"{judged.get('verdict')}. Only a PASS can be promoted.")
@@ -263,7 +292,8 @@ class Forward:
         c = r.get("costs") or {}
         preset = c.get("preset") or "flat"
         cset = c.get("settings") if preset != "flat" else None
-        model = costing.model_for(inst, preset, cset)
+        model = (intraday._cost_model(inst, intraday.spec(code), preset, cset)[0] if intra
+                 else costing.model_for(inst, preset, cset))
         cost_id = _sha(_canon({"preset": preset, "name": model.name, "settings": model.settings}))[:16]
         fp = {"model": r["model"], "code_sha256": r["code_sha256"], "instrument": sym,
               "settings": [{k: d.get(k) for k in ("name", "default")}
@@ -299,11 +329,12 @@ class Forward:
                 "fingerprint": fp, "fingerprint_id": fp_id, "model": r["model"],
                 "hypothesis": r.get("hypothesis"), "instrument": sym, "market": inst.market,
                 "currency": inst.currency, "periods_per_year": inst.periods_per_year, "bars": bars,
+                "bar_minutes": intraday.BARS.get(bars),
                 "capital": cap, "limits": lim, "looks": list(LOOKS), "expectation": expect,
                 "gate_at_promotion": {k: judged.get(k) for k in ("dsr", "expected_max_sharpe",
                                                                  "passes", "verdict")}
                 | {"trials": (judged.get("trials") or {}).get("n"), "p_timing": r.get("p_timing")},
-                "assumed": ASSUMED}
+                "assumed": ASSUMED_INTRADAY if intra else ASSUMED}
         d = self.root / fid
         d.mkdir(parents=True, exist_ok=False, mode=0o700)
         (d / "model.shn").write_text(code, encoding="utf-8")
@@ -318,10 +349,15 @@ class Forward:
         """The backtest's own test-period trades, rerun on the run's history
         up to its last bar, so the band compares like with like."""
         if bars != "1d":
-            tr = [float(x) for x in r.get("trade_returns") or []]
-            return ({"test_sessions": r.get("test_sessions"), "trades": len(tr),
-                     "trade_returns": tr, "test_sharpe": r.get("test_sharpe"),
-                     "source": "the intraday run's stored trades"}, float(r.get("last_close") or 0))
+            if r.get("trade_returns") is None or not r.get("test_sessions"):
+                raise NotPromotable("this intraday run predates stored trades; run it again in the "
+                                    "Lab (a new trial) and promote that run")
+            tr = [float(x) for x in r["trade_returns"]]
+            n = int(r["test_sessions"])
+            return ({"test_sessions": n, "trades": len(tr), "trade_returns": tr,
+                     "test_sharpe": r.get("test_sharpe"), "trades_per_20_sessions": len(tr) / n * 20,
+                     "source": "the intraday run's test-period trades, as stored with the run"},
+                    float(r.get("last_close") or 0))
         cut = pd.Timestamp(r["split"])
         _, px, _, sig, test = self.lab._prepare(r["model"], code, r["symbol"], cut)
         last = pd.Timestamp((r.get("data") or {}).get("last") or test.index[-1])
@@ -375,14 +411,11 @@ class Forward:
         if meta["bars"] == "1d":
             px, note = self.lab.history(meta["instrument"])
             return None if note.startswith("synthetic") else px
-        fn = self._minute_fn
-        if fn is None:
-            try:
-                from shunkan.lab import intraday
-                fn = getattr(intraday, "forward_bars", None)
-            except ImportError:
-                fn = None
-        return None if fn is None else fn(meta["instrument"], pd.Timestamp(meta["promoted_at"]))
+        since = _ts(meta["forward_after"], meta["bars"])
+        if self._minute_fn is not None:
+            return self._minute_fn(meta["instrument"], since)
+        return intraday.forward_bars(meta["instrument"], since, lab=self.lab,
+                                     warmup_sessions=WARMUP_SESSIONS)
 
     def run_due(self) -> dict:
         """Advance every forward run to the last bar its source has. Safe to
@@ -406,6 +439,8 @@ class Forward:
         if px is None or px.empty:
             return {"added": 0, "note": "no data: no real bars from the source (synthetic "
                                         "bars are never traded forward)"}
+        if bars != "1d":
+            return self._advance_intraday(meta, code, ledger, rows, px)
         px = px.sort_index()
         sig = run_script(code, px).signal
         if sig is None:
@@ -478,6 +513,94 @@ class Forward:
         added = ledger.append(new)
         looks = self._looks(meta, ledger)
         return {"added": added, "looks_written": looks}
+
+    def _advance_intraday(self, meta, code, ledger, rows, raw) -> dict:
+        """The frozen intraday model on forward minute bars, one complete
+        session at a time, by the intraday Lab's own simulator: flat at each
+        session's end, so every session starts flat and an earlier session's
+        rows never depend on a later bar."""
+        inst = resolve(meta["instrument"])
+        px = intraday.session_bars(raw, inst, meta["bars"])
+        if px.empty:
+            return {"added": 0, "note": "no data: no minute bars inside a session"}
+        sp = intraday.spec(code)
+        sig = run_script(code, px[["open", "high", "low", "close", "volume"]]).signal
+        if sig is None:
+            raise LedgerError("the frozen model gives no signal")
+        sig = sig.reindex(px.index).to_numpy(dtype=float)
+        utc = px.index.tz_convert("UTC")
+        live = np.asarray(utc > _ts(meta["forward_after"], "1m"))
+        px, sig, utc = px[live], sig[live], utc[live]
+        if px.empty:
+            return {"added": 0, "note": "no bars after promotion yet"}
+        fp = meta["fingerprint"]["cost_table"]
+        model = intraday._cost_model(inst, sp, fp["preset"], fp.get("settings"))[0]
+        buy, sell = intraday._costs(px, model)
+        sess = px["_session"].to_numpy()
+        days = np.unique(sess)
+        expiry = intraday._expiry_days(inst, days) if sp.expiry != "any" else None
+        ok = intraday._entry_ok(px, sp, expiry)
+        names = px.attrs.get("sources") or []
+        st, gov = _state(meta, rows), _governor(meta, rows)
+        tripped, cap = gov.tripped, meta["capital"]
+        now = pd.Timestamp(self._clock()).tz_convert("UTC")
+        new, pending = [], None
+        for day in days:
+            m = sess == day
+            end = intraday.session_end(inst.market, day)
+            if end is None or now < end + pd.Timedelta(minutes=GRACE_MIN):
+                pending = str(pd.Timestamp(day).date())
+                break
+            if st["last_mark"] is not None and utc[m][-1] <= st["last_mark"]:
+                continue
+            sub, at = px[m], utc[m]
+            sim = intraday.simulate(sub, sig[m], sp, buy[m], sell[m], ok[m])
+            loc = {t: i for i, t in enumerate(sub.index)}
+            for tr in sim.trades:
+                k, x = loc[pd.Timestamp(tr.entry_time)], loc[pd.Timestamp(tr.exit_time)]
+                d, E, X = int(tr.direction), float(tr.entry_price), float(tr.exit_price)
+                cin = (buy[m] if d > 0 else sell[m])[k]
+                cout = (sell[m] if d > 0 else buy[m])[x]
+                side = Side.BUY if d > 0 else Side.SELL
+                back = Side.SELL if d > 0 else Side.BUY
+                kk, xk = _bar_key(at[k], "1m"), _bar_key(at[x], "1m")
+                qty = int(max(st["cash"], 0.0) // (E * (1.0 + cin)))
+                if qty <= 0:
+                    new.append({"type": "skip", "bar": kk, "why": "equity below one unit"})
+                    continue
+                secs = at[k].timestamp()
+                dec = gov.check(0, side, qty, None, Tick(token=0, ltp=E, mode="ltp"), st["qty"],
+                                int(secs * 1e9), now=secs)
+                new.append({"type": "order", "bar": kk, "side": side.value, "qty": qty, "at": "open",
+                            "allowed": dec.allowed, "reason": dec.reason.value, "detail": dec.detail})
+                if not dec.allowed:
+                    continue
+                new.append(_fill(st, kk, side, qty, E, cin, "signal", float(d)))
+                how = ("open" if tr.exit_reason in ("signal", "time stop", "flat_after")
+                       or "gap" in tr.exit_reason else
+                       "close" if tr.exit_reason == "session close" else "level")
+                closed = _fill(st, xk, back, qty, X, cout, tr.exit_reason, 0.0, at=how)
+                new.append(closed)
+                gov.observe_round_trip(closed["trade_net"])
+            c = float(sub["close"].iloc[-1])
+            eq = st["cash"] + st["qty"] * c
+            src = int(sub["_src"].iloc[-1])
+            new.append({"type": "mark", "bar": _bar_key(at[-1], "1m"), "close": c, "qty": st["qty"],
+                        "cash": st["cash"], "equity": eq, "pnl": eq - cap,
+                        "source": names[src] if src < len(names) else None})
+            st["last_mark"] = at[-1]
+            gov.observe_equity(eq - cap)
+            if gov.tripped and not tripped:
+                s = gov.stats
+                new.append({"type": "trip", "bar": _bar_key(at[-1], "1m"),
+                            "reason": s.trip_reason.value if s.trip_reason else None,
+                            "detail": s.trip_detail})
+                tripped = True
+        added = ledger.append(new)
+        out = {"added": added, "looks_written": self._looks(meta, ledger)}
+        if pending:
+            out["note"] = f"session {pending} not complete yet; it is traded once it is"
+        return out
 
     def _looks(self, meta: dict, ledger: Ledger) -> list[int]:
         rows = ledger.rows()
@@ -559,7 +682,7 @@ class Forward:
 
 
 def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, why: str,
-          target: float = 0.0) -> dict:
+          target: float = 0.0, at: str = "open") -> dict:
     """Book one paper fill into the running state; a fill that brings the
     position back to flat closes a trade, whose return is net of every charge.
     The position is sized when the signal's target changes and held between
@@ -568,9 +691,9 @@ def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, w
     st["held"] = target
     notional = qty * price
     cost = notional * frac
+    if st["qty"] == 0:
+        st["trade"] = {"in": 0.0, "out": 0.0, "entry": key, "short": side is Side.SELL}
     if side is Side.BUY:
-        if st["qty"] == 0:
-            st["trade"] = {"in": 0.0, "out": 0.0, "entry": key}
         st["cash"] -= notional + cost
         st["qty"] += qty
         st["trade"]["in"] += notional + cost
@@ -578,13 +701,14 @@ def _fill(st: dict, key: str, side: Side, qty: int, price: float, frac: float, w
         st["cash"] += notional - cost
         st["qty"] -= qty
         st["trade"]["out"] += notional - cost
-    row = {"type": "fill", "bar": key, "side": side.value, "qty": qty, "price": price, "at": "open",
+    row = {"type": "fill", "bar": key, "side": side.value, "qty": qty, "price": price, "at": at,
            "cost": cost, "cost_bps": frac * 1e4, "why": why, "target": target,
            "qty_after": st["qty"]}
     if st["qty"] == 0 and st.get("trade"):
         t = st.pop("trade")
+        basis = t["out"] if t.get("short") else t["in"]
         row.update(trade_entry=t["entry"], trade_net=t["out"] - t["in"],
-                   trade_return=t["out"] / t["in"] - 1.0 if t["in"] > 0 else None)
+                   trade_return=(t["out"] - t["in"]) / basis if basis > 0 else None)
     return row
 
 
@@ -594,7 +718,8 @@ def _state(meta: dict, rows: list[dict]) -> dict:
         t = r.get("type")
         if t == "fill":
             _fill(st, r["bar"], Side(r["side"]), int(r["qty"]), float(r["price"]),
-                  float(r["cost_bps"]) / 1e4, r["why"], float(r.get("target") or 0.0))
+                  float(r["cost_bps"]) / 1e4, r["why"], float(r.get("target") or 0.0),
+                  r.get("at", "open"))
         elif t == "signal":
             st["target"] = float(r["target"])
         elif t == "mark":

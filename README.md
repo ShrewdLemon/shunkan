@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/ShrewdLemon/shunkan/actions/workflows/tests.yml/badge.svg)](https://github.com/ShrewdLemon/shunkan/actions/workflows/tests.yml)
 [![python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
-[![licence](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+[![licence](https://img.shields.io/badge/licence-MIT-green)](https://github.com/ShrewdLemon/shunkan/blob/main/LICENSE)
 
 A local derivatives and quant terminal. You pick the market; India and the US
 are first-class. Built for people who already know what they're looking at:
@@ -433,14 +433,14 @@ Each document covers one source and the specific ways it goes wrong:
 
 | doc | covers |
 |---|---|
-| [docs/MACRO.md](docs/MACRO.md) | RBI policy corridor and World Bank series — scraping discipline, why a refusal is never cached |
+| [docs/MACRO.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/MACRO.md) | RBI policy corridor and World Bank series — scraping discipline, why a refusal is never cached |
 
 ## Status
 
 Actively being built. The option chain and the position book are the parts that
 have had the most work and the most tests. Known rough edges are tracked in
-[docs/STATUS.md](docs/STATUS.md), which is kept honest on purpose. What's
-next is in [ROADMAP.md](ROADMAP.md).
+[docs/STATUS.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/STATUS.md), which is kept honest on purpose. What's
+next is in [ROADMAP.md](https://github.com/ShrewdLemon/shunkan/blob/main/ROADMAP.md).
 
 ## Disclaimers
 
@@ -453,4 +453,4 @@ sceptical of your own results, not less.
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/ShrewdLemon/shunkan/blob/main/LICENSE).
