@@ -179,6 +179,40 @@ def test_band_reads():
     assert fw.band(bt, [])["inside"] is None and fw.band(bt[:3], [0.1])["inside"] is None
 
 
+def test_band_series_is_continuous_and_matches_band_at_whole_counts():
+    bt = list(np.random.default_rng(0).normal(0.01, 0.02, 50))
+    b = fw.band_series(bt, 0.5, 120)
+    assert b["sessions"] == list(range(121)) and b["expected_trades"][40] == pytest.approx(20.0)
+    assert b["p5"][0] == b["p50"][0] == b["p95"][0] == 0.0
+    assert all(lo <= mid <= hi for lo, mid, hi in zip(b["p5"], b["p50"], b["p95"]))
+    w = np.subtract(b["p95"], b["p5"])
+    assert (np.diff(w[1:]) > 0).all()
+    one = fw.band(bt, [0.0] * 20)
+    for k in ("p5", "p50", "p95"):
+        assert b[k][40] == pytest.approx(one[k], abs=0.02)
+    assert b["p50"][41] == pytest.approx((b["p50"][40] + b["p50"][42]) / 2, abs=0.01)
+    assert fw.band_series(bt[:3], 0.5, 120)["reason"] and fw.band_series(bt, None, 120)["p5"] == []
+
+
+def test_show_draws_band_and_path_without_touching_looks(tmp_path, monkeypatch):
+    lab, f, run, box = _setup(tmp_path, monkeypatch, code=FLIP)
+    fid = f.promote(run["id"])["id"]
+    _extend(box, 25)
+    f.run_due()
+    looks = [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "look"]
+    s = f.show(fid)
+    e, b = s["expectation"], s["band_series"]
+    assert b["sessions"][-1] == 120 and b["trades_per_session"] == pytest.approx(e["trades"] / e["test_sessions"])
+    pts = s["forward_series"]["points"]
+    assert len(pts) == s["stats"]["sessions"] == 25 and [p["n"] for p in pts] == list(range(1, 26))
+    assert pts[-1]["pnl"] == pytest.approx(s["stats"]["pnl"])
+    assert pts[19]["closed_return"] == pytest.approx(looks[0]["band"]["forward"])
+    assert pts[19]["closed_trades"] == looks[0]["band"]["k"]
+    assert [r for r in f._ledger(f._meta(fid)).rows() if r["type"] == "look"] == looks
+    assert s["looks"][0]["band"] == looks[0]["band"] and s["verdict"] == looks[0]["verdict"]
+    assert "band_series" not in f.list()[0]
+
+
 def test_risk_refusal_is_a_row(tmp_path, monkeypatch):
     lab, f, run, box = _setup(tmp_path, monkeypatch)
     fid = f.promote(run["id"], limits={"max_order_qty": 1})["id"]

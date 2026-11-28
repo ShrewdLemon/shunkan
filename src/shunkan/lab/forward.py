@@ -42,6 +42,7 @@ import json
 import math
 import re
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -232,6 +233,40 @@ def band(bt_trades: list[float], fwd_trades: list[float], seed: int = 0) -> dict
     side = "below" if fwd < lo else "above" if fwd > hi else "inside"
     return {**out, "p5": lo, "p50": mid, "p95": hi, "forward": fwd, "inside": side == "inside",
             "side": side}
+
+
+def band_series(bt_trades: list[float], per_session: float | None, sessions: int,
+                seed: int = 0) -> dict:
+    """The band drawn continuously for a chart, never judged: at session s the
+    backtest expects k = per_session x s trades, and the 5/50/95% of k trades
+    drawn with replacement, compounded, come from one Monte Carlo read at each
+    whole k (linear between whole counts). Verdicts stay band() at the looks,
+    on the forward's actual trade count."""
+    m = len(bt_trades)
+    out = {"sessions": [], "expected_trades": [], "p5": [], "p50": [], "p95": [],
+           "paths": MC_PATHS, "seed": seed, "trades_per_session": per_session,
+           "basis": "compounded return of the backtest's test-period trades (fraction), k drawn "
+                    "with replacement at backtest trades per test session x sessions since "
+                    "promotion; linear between whole trade counts",
+           "reason": None}
+    if m < MIN_BT_TRADES:
+        return {**out, "reason": f"the backtest had {m} trades; the band needs {MIN_BT_TRADES}"}
+    if not per_session or not math.isfinite(per_session) or per_session <= 0:
+        return {**out, "reason": "the backtest has no trade rate"}
+    s = np.arange(sessions + 1)
+    k = per_session * s
+    q = _band_q(tuple(float(x) for x in bt_trades), int(math.ceil(k[-1])), seed)
+    lo, mid, hi = (np.interp(k, np.arange(q.shape[1]), row) for row in q)
+    return {**out, "sessions": s.tolist(), "expected_trades": k.tolist(), "p5": lo.tolist(),
+            "p50": mid.tolist(), "p95": hi.tolist()}
+
+
+@lru_cache(maxsize=32)
+def _band_q(trades: tuple, kmax: int, seed: int) -> np.ndarray:
+    r = np.asarray(trades, dtype=float)
+    rng = np.random.default_rng(seed)
+    cum = np.cumprod(1.0 + r[rng.integers(0, len(r), size=(MC_PATHS, kmax))], axis=1) - 1.0
+    return np.percentile(np.c_[np.zeros(MC_PATHS), cum], (BAND[0], 50.0, BAND[1]), axis=0)
 
 
 def _verdict(b: dict, L: int) -> tuple[str, bool | None]:
@@ -622,7 +657,7 @@ class Forward:
 
     # -- reading -----------------------------------------------------------------
 
-    def show(self, fid: str, tail: int = 50) -> dict:
+    def show(self, fid: str, tail: int = 50, series: bool = True) -> dict:
         meta = self._meta(fid)
         status, rows, broken = "active", [], None
         try:
@@ -668,12 +703,13 @@ class Forward:
             "risk": {"orders_checked": len(orders), "refused": sum(refused.values()),
                      "refusals": refused, "tripped": trip},
             "ledger_rows": len(rows), "ledger": rows[-tail:] if tail else [],
+            **(_series(meta, rows, n) if series else {}),
         })
 
     def list(self) -> list[dict]:
         out = []
         for meta in self._metas():
-            v = self.show(meta["id"], tail=0)
+            v = self.show(meta["id"], tail=0, series=False)
             out.append({k: v.get(k) for k in ("id", "model", "symbol", "instrument", "bars",
                                                "promoted_at", "status", "capital", "currency",
                                                "verdict", "alarm")}
@@ -751,6 +787,32 @@ def _reason(v):
         return Reason(v)
     except ValueError:
         return Reason.MANUAL
+
+
+def _series(meta: dict, rows: list[dict], n: int) -> dict:
+    """Per-session forward path and the continuous band to draw it against,
+    out to the last look or the sessions run, whichever is further."""
+    cap = float(meta["capital"])
+    marks = {r["bar"]: r for r in rows if r.get("type") == "mark"}
+    closed = [(_ts(r["bar"], meta["bars"]), float(r["trade_return"])) for r in rows
+              if r.get("type") == "fill" and r.get("trade_return") is not None]
+    path = []
+    for i, (day, bar) in enumerate(_sessions(meta, rows), 1):
+        upto = [x for t, x in closed if t <= _ts(bar, meta["bars"])]
+        eq = float(marks[bar]["equity"])
+        path.append({"n": i, "session": day, "bar": bar, "equity": eq, "pnl": eq - cap,
+                     "pnl_pct": eq / cap - 1.0, "closed_trades": len(upto),
+                     "closed_return": float(np.prod(1.0 + np.asarray(upto)) - 1.0)})
+    e = meta.get("expectation") or {}
+    rate = e["trades"] / e["test_sessions"] if e.get("test_sessions") else None
+    return {"forward_series": {
+                "basis": {"pnl_pct": "mark-to-market equity / paper capital - 1 at each session's "
+                                     "last mark", "closed_return": "closed forward trades "
+                                     "compounded (the looks' basis, comparable with the band)"},
+                "points": path},
+            "band_series": band_series(e.get("trade_returns") or [], rate,
+                                       max(n, max(meta["looks"]))),
+            }
 
 
 def _sessions(meta: dict, rows: list[dict]) -> list[tuple[str, str]]:
