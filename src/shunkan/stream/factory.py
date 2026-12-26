@@ -1,11 +1,14 @@
 """Build the right tick feed for a watchlist: Kite WebSocket when a broker
-is connected, synthetic random-walk otherwise. Shared by the TUI tape panel
-and the web server's tick bridge."""
+is connected, a synthetic random walk only in offline mode (SHUNKAN_OFFLINE=1),
+and otherwise a silent feed that says why it has no ticks. Shared by the TUI
+tape panel and the web server's tick bridge."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Callable
+
+from shunkan.markets import FRONT_FUTURE_SUFFIX, front_future_name
 
 
 def _no_resolver(symbol: str):
@@ -14,7 +17,7 @@ def _no_resolver(symbol: str):
 
 @dataclass
 class Feed:
-    ticker: object               # KiteTicker | SyntheticTicker
+    ticker: object               # KiteTicker | SyntheticTicker | SilentTicker
     tokens: list[int]
     names: dict[int, str]        # token -> display symbol
     live: bool                   # True = real exchange feed
@@ -22,6 +25,8 @@ class Feed:
     # The tick bus uses this to honour runtime subscriptions; a feed without a
     # resolver simply reports every extra symbol as unknown, honestly.
     resolve: Callable[[str], tuple[int, str] | None] = field(default=_no_resolver)
+    kind: str = "demo"           # kite | demo (offline only) | none
+    reason: str = ""             # why a "none" feed has no ticks
 
 
 def front_future_rows(nfo, names, today):
@@ -42,7 +47,7 @@ def front_future_rows(nfo, names, today):
         if futs.empty:
             continue
         front = futs.sort_values("expiry").iloc[0]
-        out.append((int(front["instrument_token"]), f"{name}FUT"))
+        out.append((int(front["instrument_token"]), front_future_name(name)))
     return out
 
 
@@ -54,8 +59,8 @@ def ensure_front_futures(feed) -> list[str]:
     its first build). Returns the labels present after the attempt."""
     if not getattr(feed, "live", False):
         return []
-    have = [n for n in feed.names.values() if n.endswith("FUT")]
-    want = [n for n in ("NIFTY", "BANKNIFTY") if f"{n}FUT" not in feed.names.values()]
+    have = [n for n in feed.names.values() if n.endswith(FRONT_FUTURE_SUFFIX)]
+    want = [n for n in ("NIFTY", "BANKNIFTY") if front_future_name(n) not in feed.names.values()]
     if not want:
         return have
     from datetime import date
@@ -78,7 +83,7 @@ def ensure_front_futures(feed) -> list[str]:
 def build_feed(watchlist: list[str]) -> Feed:
     from shunkan.data.brokers import KiteProvider, get_broker, load_credentials
     from shunkan.data.provider import DataError, is_offline
-    from shunkan.stream import KiteTicker, SyntheticTicker
+    from shunkan.stream import KiteTicker, SilentTicker, SyntheticTicker
 
     if not is_offline():
         broker = None
@@ -86,6 +91,8 @@ def build_feed(watchlist: list[str]) -> Feed:
             broker = get_broker()
         except DataError:
             pass
+        reason = "no broker connected" if broker is None else (
+            f"{type(broker).__name__.removesuffix('Provider')} has no tick stream")
         if isinstance(broker, KiteProvider):
             try:
                 from shunkan.data.kite_fno import load_instruments
@@ -156,9 +163,13 @@ def build_feed(watchlist: list[str]) -> Feed:
                         names=names,
                         live=True,
                         resolve=resolve_live,
+                        kind="kite",
                     )
-            except Exception:
-                pass  # instruments fetch failed — demo feed below
+                reason = "no watchlist symbol is in the Kite instruments"
+            except Exception as exc:
+                reason = f"Kite feed unavailable: {exc}"
+        return Feed(ticker=SilentTicker(), tokens=[], names={}, live=False,
+                    kind="none", reason=reason)
 
     ticker = SyntheticTicker(watchlist)
 

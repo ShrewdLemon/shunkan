@@ -145,6 +145,9 @@ class DeflatedSharpeResult:
         return self.deflated > 0.95
 
     def verdict(self) -> str:
+        if self.observed_sharpe <= self.expected_max_sharpe and self.n_trials == 1:
+            return (f"Sharpe {self.observed_sharpe:.2f} is not above zero, so there is "
+                    "nothing to deflate")
         if self.observed_sharpe <= self.expected_max_sharpe:
             return (f"Sharpe {self.observed_sharpe:.2f} is below the {self.expected_max_sharpe:.2f} "
                     f"a search over {self.n_trials} coin flips would produce — this is "
@@ -184,6 +187,23 @@ def deflated_sharpe(returns: pd.Series, n_trials: int,
     g3 = float(((r - r.mean()) ** 3).mean() / sd ** 3) if sd > 1e-12 else 0.0
     g4 = float(((r - r.mean()) ** 4).mean() / sd ** 4) if sd > 1e-12 else 3.0
 
+    expected_max, deflated = _dsr_from_moments(obs, n, g3, g4, n_trials,
+                                               trial_sharpe_std, periods)
+    return DeflatedSharpeResult(observed_sharpe=obs, expected_max_sharpe=expected_max,
+                                deflated=deflated, n_trials=max(int(n_trials), 1), n_obs=n,
+                                skew=g3, kurtosis=g4)
+
+
+def _dsr_from_moments(sr_annual: float, n_obs: int, skew: float, kurt: float,
+                      n_trials: int, trial_sharpe_std: float | None,
+                      periods: int = 252) -> tuple[float, float]:
+    """The deflation itself, from summary moments rather than a series.
+
+    Split out so the published worked example can be checked number for
+    number, and so a caller holding only a Sharpe, a length and two moments
+    can deflate without inventing a return series. Returns the annualised
+    expected maximum Sharpe of n_trials noise strategies and the DSR.
+    """
     # Expected maximum Sharpe from n_trials draws of a zero-skill strategy.
     # The maximum of n normal draws grows like sqrt(2 ln n); this is the
     # sharper form from the paper.
@@ -198,19 +218,15 @@ def deflated_sharpe(returns: pd.Series, n_trials: int,
 
     # Per-observation Sharpe for the test statistic; the annualisation factor
     # would otherwise inflate the numerator without touching its standard error.
-    sr_hat = obs / math.sqrt(periods)
+    sr_hat = sr_annual / math.sqrt(periods)
     sr_0 = expected_max / math.sqrt(periods)
-    denom = 1.0 - g3 * sr_hat + (g4 - 1.0) / 4.0 * sr_hat ** 2
+    denom = 1.0 - skew * sr_hat + (kurt - 1.0) / 4.0 * sr_hat ** 2
     if denom <= 0:
         # Fat tails can push this negative, at which point the statistic is not
         # defined and reporting a number would be inventing one.
-        deflated = float("nan")
-    else:
-        deflated = float(norm_cdf((sr_hat - sr_0) * math.sqrt(n - 1) / math.sqrt(denom)))
-
-    return DeflatedSharpeResult(observed_sharpe=obs, expected_max_sharpe=expected_max,
-                                deflated=deflated, n_trials=trials, n_obs=n,
-                                skew=g3, kurtosis=g4)
+        return expected_max, float("nan")
+    return expected_max, float(norm_cdf((sr_hat - sr_0) * math.sqrt(n_obs - 1)
+                                        / math.sqrt(denom)))
 
 
 def _norm_ppf(p: float) -> float:
@@ -276,6 +292,8 @@ def trials_of(search) -> SearchTrials:
     """
     if search is None:
         return SearchTrials.single()
+    if isinstance(search, SearchTrials):
+        return search
     if isinstance(search, int):
         return SearchTrials(n_trials=max(search, 1), source="caller-supplied")
 
@@ -354,20 +372,24 @@ class Validation:
             fails.append(f"timing is not distinguishable from random placement "
                          f"(p={self.permutation.p_value:.3f})")
         if not self.deflation.survives:
-            fails.append(f"Sharpe does not survive {self.deflation.n_trials} trials "
+            n = self.deflation.n_trials
+            fails.append(f"Sharpe does not survive {n} trial{'' if n == 1 else 's'} "
                          f"(DSR={self.deflation.deflated:.3f})")
         return "rejected: " + "; and ".join(fails) + self.basis
 
 
 def validate(result, search=None, bar_returns=None,
-             n_permutations: int = 1000, periods: int = 252) -> Validation:
+             n_permutations: int = 1000, periods: int | None = None) -> Validation:
     """Run both tests on a BacktestResult.
 
     `search` is the OptimizationResult or SwarmResult that produced this
     strategy, and the trial count is read off it. Pass None only when the
     strategy really was a single hypothesis with no search behind it, because
-    that is the assumption that makes deflation say yes.
+    that is the assumption that makes deflation say yes. `periods` defaults
+    to the bars a year the backtest ran at.
     """
+    if periods is None:
+        periods = getattr(result, "periods_per_year", 252)
     t = trials_of(search)
     if bar_returns is None:
         # Back out the market's own bar returns from the strategy's, so the
@@ -381,3 +403,45 @@ def validate(result, search=None, bar_returns=None,
                                   trial_sharpe_std=t.sharpe_std, periods=periods),
         trials=t,
     )
+
+
+# ---------------------------------------------------------------------------
+# Shared statistics for the pre-registered studies
+# ---------------------------------------------------------------------------
+
+
+def newey_west_t(x, lags: int) -> float:
+    """Mean over its Bartlett-kernel HAC standard error; overlap inflates a plain t."""
+    x = np.asarray(x, float)
+    n = len(x)
+    e = x - x.mean()
+    v = (e @ e) / n
+    for L in range(1, lags + 1):
+        v += 2 * (1 - L / (lags + 1)) * ((e[L:] @ e[:-L]) / n)
+    return float(x.mean() / np.sqrt(v / n))
+
+
+def t_pvalue(t: float) -> float:
+    """Two-sided p-value of a t-statistic, normal approximation."""
+    return float(2.0 * (1.0 - norm_cdf(abs(t))))
+
+
+def holm(pvalues) -> np.ndarray:
+    """Holm-Bonferroni adjusted p-values, in input order."""
+    p = np.asarray(pvalues, dtype=np.float64)
+    m = len(p)
+    order = np.argsort(p, kind="stable")
+    out = np.empty(m)
+    out[order] = np.minimum(1.0, np.maximum.accumulate((m - np.arange(m)) * p[order]))
+    return out
+
+
+def cvar(x, q: float = 0.05) -> float:
+    """Mean of the worst ceil(q * n) values; NaN if any value is not finite."""
+    if not 0 < q <= 1:
+        raise ValueError("q must be in (0, 1]")
+    x = np.asarray(x, dtype=np.float64)
+    if len(x) == 0 or not np.isfinite(x).all():
+        return float("nan")
+    k = math.ceil(round(q * len(x), 9))   # 0.07 * 100 is 7.000000000000001
+    return float(np.sort(x)[:k].mean())

@@ -14,12 +14,13 @@ import hashlib
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 import numpy as np
 import pandas as pd
 
+from shunkan._paths import safe_name
 from shunkan.config import CACHE_DIR, ensure_dirs
 from shunkan.markets import denormalize_symbol, normalize_symbol
 
@@ -31,6 +32,19 @@ VALID_INTERVALS = ["1m", "5m", "15m", "30m", "1h", "1d", "1wk", "1mo"]
 
 class DataError(RuntimeError):
     """Raised when market data cannot be fetched."""
+
+
+class NoData(DataError):
+    """The source answered with no rows. Yahoo answers an unknown ticker and a
+    hiccup alike, so this is not proof the symbol is unlisted."""
+
+
+class Unpublished(DataError):
+    """Not out yet: a 404, or the endpoint still serves an older session."""
+
+
+class FetchFailed(DataError):
+    """Anything else, including a 200 whose body is not the expected file."""
 
 
 @dataclass
@@ -45,6 +59,7 @@ class Quote:
     day_low: float | None = None
     market_cap: float | None = None
     name: str | None = None
+    as_of: date | None = None  # session date, on quotes built from daily bars
 
 
 class DataProvider(Protocol):
@@ -65,17 +80,27 @@ class YFinanceProvider:
     Daily-or-coarser history is cached for 15 minutes; intraday for 1 minute.
     """
 
+    history_source = "yahoo"
+
     def __init__(self) -> None:
         ensure_dirs()
 
     def history(self, symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
-        """India-first: 'RELIANCE' resolves to RELIANCE.NS, 'NIFTY' to ^NSEI.
-        If the .NS-normalized form has no data, the raw symbol is retried so
-        US tickers like AAPL keep working without a suffix."""
+        """Bare symbols by the home market: on India 'RELIANCE' is RELIANCE.NS
+        and 'NIFTY' ^NSEI, and when the .NS form has no data the raw symbol is
+        retried so a bare AAPL keeps working. A qualified id (US:AAPL) names
+        its own ticker and is never tried as an Indian listing. A name NSE's
+        contract master lists is never retried raw: an empty INFY.NS answer
+        is a hiccup, and INFY raw is the NYSE ADR in dollars. `attrs["ticker"]`
+        is the ticker that served the rows, so a writer files a raw fallback
+        under its own market, never the home one."""
+        from shunkan.data import listings
+
         raw = symbol.upper()
         symbol = normalize_symbol(raw)
         cached = self._read_cache(symbol, period, interval)
         if cached is not None:
+            cached.attrs["ticker"] = symbol
             return cached
 
         import yfinance as yf
@@ -85,19 +110,23 @@ class YFinanceProvider:
         except Exception as exc:  # network, parsing, etc.
             raise DataError(f"Failed to fetch {symbol}: {exc}") from exc
         if (df is None or df.empty) and symbol == f"{raw}.NS":
+            if (listings.lists("NSE", raw) or (False,))[0]:
+                raise NoData(f"No data returned for {symbol!r} (period={period}); NSE lists "
+                             f"{raw}, so its namesake on another market is not tried")
             try:
                 df = yf.Ticker(raw).history(period=period, interval=interval, auto_adjust=True)
                 symbol = raw
             except Exception:
                 df = None
         if df is None or df.empty:
-            raise DataError(f"No data returned for '{raw}' (period={period}, interval={interval})")
+            raise NoData(f"No data returned for '{raw}' (period={period}, interval={interval})")
 
         df = df.rename(columns={c: c.lower() for c in df.columns})
         df = df[[c for c in OHLCV_COLUMNS if c in df.columns]]
         # Drop bars with no close (e.g. today's not-yet-settled bar can be NaN).
         df = df.dropna(subset=["close"])
         self._write_cache(symbol, period, interval, df)
+        df.attrs["ticker"] = symbol
         return df
 
     def quote(self, symbol: str) -> Quote:
@@ -164,7 +193,7 @@ class YFinanceProvider:
 
     def _cache_path(self, symbol: str, period: str, interval: str):
         key = hashlib.sha1(f"{symbol}:{period}:{interval}".encode()).hexdigest()[:16]
-        return CACHE_DIR / f"{symbol}_{key}.parquet"
+        return CACHE_DIR / f"{safe_name(symbol)}_{key}.parquet"
 
     def _cache_ttl(self, interval: str) -> float:
         return 60.0 if interval.endswith(("m", "h")) else 900.0
@@ -215,6 +244,8 @@ class SyntheticProvider:
     series — useful for demos, offline work, and reproducible tests.
     """
 
+    history_source = "synthetic"
+
     PERIOD_BARS = {
         "1mo": 21, "3mo": 63, "6mo": 126, "1y": 252,
         "2y": 504, "5y": 1260, "10y": 2520, "max": 5040,
@@ -222,6 +253,8 @@ class SyntheticProvider:
 
     def history(self, symbol: str, period: str = "1y", interval: str = "1d") -> pd.DataFrame:
         symbol = symbol.upper()
+        if ":" in symbol:
+            symbol = normalize_symbol(symbol)  # NSE:NIFTY draws the bars ^NSEI always drew
         n = self.PERIOD_BARS.get(period, 252)
         seed = int(hashlib.sha1(symbol.encode()).hexdigest()[:8], 16)
         rng = np.random.default_rng(seed)
@@ -279,6 +312,7 @@ class SyntheticProvider:
                 day_low=float(hist["low"].iloc[-1]),
                 market_cap=price * 1_000_000_000,
                 name=f"{sym} (synthetic)",
+                as_of=hist.index[-1].date(),
             )
         return out
 
@@ -317,6 +351,10 @@ class BrokerFirstProvider:
         self.fallback = fallback
 
     @property
+    def history_source(self) -> str:
+        return history_source(self.fallback)
+
+    @property
     def broker_name(self) -> str:
         return type(self.broker).__name__.removesuffix("Provider")
 
@@ -352,6 +390,11 @@ class BrokerFirstProvider:
                 if not out:
                     raise
         return out
+
+
+def history_source(provider) -> str:
+    """Where provider.history() rows come from, for the archive's source column."""
+    return getattr(provider, "history_source", None) or "unknown"
 
 
 def is_offline() -> bool:

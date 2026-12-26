@@ -31,7 +31,7 @@ def test_online_failure_raises_chain_unavailable_with_trail(online, monkeypatch)
     def blocked(*a, **k):
         raise DataError("blocked")
 
-    monkeypatch.setattr("shunkan.data.nse.fetch_nse_chain", blocked)
+    monkeypatch.setattr("shunkan.data.chains.eod_chain", blocked)
 
     with pytest.raises(ChainUnavailable) as exc_info:
         get_chain("NIFTY")
@@ -39,7 +39,7 @@ def test_online_failure_raises_chain_unavailable_with_trail(online, monkeypatch)
     exc = exc_info.value
     assert isinstance(exc, DataError)  # every existing handler still catches it
     assert any(t.startswith("Kite:") for t in exc.source_trail)
-    assert any(t.startswith("NSE:") for t in exc.source_trail)
+    assert any(t.startswith("EOD:") for t in exc.source_trail)
     for entry in exc.source_trail:
         assert entry in str(exc)
 
@@ -66,7 +66,7 @@ def test_failure_is_cached_for_the_ttl(online, monkeypatch):
         raise DataError("blocked")
 
     monkeypatch.setattr("shunkan.data.brokers.get_broker", lambda: None)
-    monkeypatch.setattr("shunkan.data.nse.fetch_nse_chain", blocked)
+    monkeypatch.setattr("shunkan.data.chains.eod_chain", blocked)
 
     for _ in range(3):
         with pytest.raises(ChainUnavailable):

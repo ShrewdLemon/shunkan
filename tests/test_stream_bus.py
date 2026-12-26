@@ -28,6 +28,7 @@ class FakeTick:
         self.token, self.ltp = token, ltp
         self.change_pct, self.volume, self.oi = 0.1, 10, 0
         self.high = self.low = ltp
+        self.close = ltp / 1.1
 
 
 KNOWN = {"NIFTY": (1, "NIFTY"), "RELIANCE": (2, "RELIANCE")}

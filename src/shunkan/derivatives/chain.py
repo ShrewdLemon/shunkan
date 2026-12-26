@@ -48,6 +48,8 @@ class OptionChain:
     # rather than "as of": a browser clock printed over a number of unknown age
     # is the same class of lie as a fabricated price.
     as_of: datetime | None = None
+    # The bhavcopy session an end-of-day chain was built from; None when live.
+    session: date | None = None
     # Bid/ask mid per strike, NaN where the source published no depth. LTP is
     # the last thing that TRADED, which on a strike nobody has hit for ten
     # minutes is not a current price: solving IV off it produced a smile that
@@ -74,9 +76,13 @@ class OptionChain:
     source_trail: list[str] = field(default_factory=list)
     # every expiry the source listed for this underlying (empty when unknown)
     expiries: list[date] = field(default_factory=list)
+    # fo_iv's forward for an end-of-day chain (put-call parity, else the future)
+    forward: float | None = None
 
     def ensure_iv(self, r: float = 0.065) -> None:
         """Fill missing IVs from prices (vectorized solve, both sides at once)."""
+        if self.session is not None:
+            return
         n = len(self.strikes)
         need_c = np.isnan(self.call_iv) & (self.call_ltp > 0)
         need_p = np.isnan(self.put_iv) & (self.put_ltp > 0)
@@ -143,7 +149,7 @@ def analyze_chain(chain: OptionChain, unusual_ratio: float = 3.0) -> ChainAnalyt
     call_total, put_total = float(c_oi.sum()), float(p_oi.sum())
     pcr_oi = put_total / call_total if call_total > 0 else 0.0
     vol_c, vol_p = float(c_vol.sum()), float(p_vol.sum())
-    pcr_vol = vol_p / vol_c if vol_c > 0 else 0.0
+    pcr_vol = vol_p / vol_c if vol_c > 0 else vol_c if np.isnan(vol_c) else 0.0
 
     # Max pain: expiry level minimizing total option-buyer payoff.
     # Payoff matrix via broadcasting: rows = candidate expiry at each strike.

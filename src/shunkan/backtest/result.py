@@ -11,6 +11,18 @@ import pandas as pd
 from shunkan.analytics import stats
 
 
+def inr(x: float) -> str:
+    """Rupees with Indian grouping: ₹12,34,567.89."""
+    if x != x or x in (float("inf"), float("-inf")):
+        return f"₹{x}"
+    whole, frac = f"{abs(x):.2f}".split(".")
+    head, groups = whole[:-3], [whole[-3:]]
+    while head:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return f"{'-' if x < 0 else ''}₹{','.join(groups)}.{frac}"
+
+
 @dataclass
 class Trade:
     entry_time: datetime
@@ -34,6 +46,7 @@ class BacktestResult:
     trades: list[Trade] = field(default_factory=list)
     initial_cash: float = 10_000.0
     elapsed_ms: float = 0.0
+    periods_per_year: int = stats.TRADING_DAYS
 
     @property
     def final_equity(self) -> float:
@@ -45,13 +58,14 @@ class BacktestResult:
 
     def metrics(self) -> dict[str, float]:
         trade_rets = [t.return_pct for t in self.trades]
+        n = self.periods_per_year
         return {
             "total_return": self.total_return,
-            "cagr": stats.cagr(self.equity),
-            "sharpe": stats.sharpe(self.returns),
-            "sortino": stats.sortino(self.returns),
-            "calmar": stats.calmar(self.equity),
-            "volatility": stats.volatility(self.returns),
+            "cagr": stats.cagr(self.equity, n),
+            "sharpe": stats.sharpe(self.returns, periods_per_year=n),
+            "sortino": stats.sortino(self.returns, periods_per_year=n),
+            "calmar": stats.calmar(self.equity, n),
+            "volatility": stats.volatility(self.returns, n),
             "max_drawdown": stats.max_drawdown(self.equity),
             "win_rate": stats.win_rate(trade_rets),
             "profit_factor": stats.profit_factor(trade_rets),
@@ -66,8 +80,8 @@ class BacktestResult:
         return [
             ("Strategy", f"{self.strategy_name} {self.params}"),
             ("Bars", f"{len(self.equity):,}"),
-            ("Initial equity", f"${self.initial_cash:,.2f}"),
-            ("Final equity", f"${self.final_equity:,.2f}"),
+            ("Initial equity", inr(self.initial_cash)),
+            ("Final equity", inr(self.final_equity)),
             ("Total return", f"{m['total_return']:+.2%}"),
             ("CAGR", f"{m['cagr']:+.2%}"),
             ("Sharpe", f"{m['sharpe']:.2f}"),

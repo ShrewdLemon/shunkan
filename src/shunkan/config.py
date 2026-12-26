@@ -39,7 +39,7 @@ def load_watchlist() -> list[str]:
     ensure_dirs()
     if WATCHLIST_FILE.exists():
         try:
-            data = json.loads(WATCHLIST_FILE.read_text())
+            data = json.loads(WATCHLIST_FILE.read_text(encoding="utf-8"))
             if isinstance(data, list) and data:
                 return [str(s).upper() for s in data]
         except (json.JSONDecodeError, OSError):

@@ -3,7 +3,7 @@
 Kept honest on purpose. If something here reads as more finished than it is,
 that's a bug in this file.
 
-Last updated: 2026-08-13.
+Last updated: 2026-11-11.
 
 ## Solid
 
@@ -27,7 +27,48 @@ Things with real test coverage that have been verified against a live broker.
   search over pure noise now fails. The trial count is read off the search
   itself (`trials_of`), so it cannot be understated by a caller; an unknown
   search object raises rather than defaulting to 1. `POST /api/backtest` with
-  `mode: "validate"` runs the gate.
+  `mode: "validate"` runs the gate, also as VALIDATE in the Strategy Lab, and
+  deflates by every configuration run on that symbol in the app (11 Nov 2026;
+  before that it deflated a hand-tuned run at n = 1).
+- **Fill timing.** The vector engine fills at the next bar's close and its
+  equity curve now matches its trade list (11 Nov 2026; before, the curve
+  filled at the signal bar's own close while trades and docs said next bar).
+  The ML studio purges train labels that reach into the test window and
+  embargoes 1% more.
+- **F&O history store.** `shunkan fo-store` turns the 1,940 bhavcopy zips
+  (2019 to now) into 95 monthly parquet files, 687 MB, in 80 s on 6 cores.
+  NIFTY options for the whole span load in 0.40-0.47 s instead of 267 s, at
+  2.5 GB peak instead of 2.8 GB; one session in 6 ms instead of 171 ms.
+  Verified 11 Nov 2026: every month, four filter sets, 172M rows identical to
+  the raw parser, dtypes and order included. A day whose zip changed, failed
+  to parse or is newer than the store is read from the zip, and so is a month
+  whose parquet is not the file the manifest recorded. A parser change or a
+  pandas/pyarrow upgrade retires the store until `shunkan fo-store` runs again
+  (loads are slow, never wrong, meanwhile). The evening refresh adds new days,
+  at most 2 months' worth; it never builds the store.
+- **IV and greeks for every traded option.** The same `shunkan fo-store` derives
+  an IV panel from the typed store: 20.8M traded options 2019 to now, all
+  symbols, 341 MB, 27 s on 6 cores. NIFTY's whole history with greeks loads in
+  0.43 s, one session in 38 ms. Verified 14 Nov 2026: every month's stored rows
+  identical to rows recomputed from the raw zips, four filter sets. Forward per expiry-day from put-call parity at
+  the three strikes where call and put are closest (median 0.5 bp from the
+  same-expiry future, 99th percentile 21 bp), the future when only one strike
+  traded both sides; Black-76 with the RBI repo rate in force (packaged table,
+  checked against rbi.org.in on 14 Nov 2026; 100 bp of rate error is 0.01 vol
+  points at 30 days). Every row that has no IV says why: below intrinsic (deep
+  ITM prints, 4%), expiry day, no forward, above the price cap. NIFTY 30-day
+  ATM IV (`analytics/vol_eod.py`, contract-weighted so a one-lot stale print
+  barely counts) tracks India VIX at 0.986 on levels and 0.81 on daily changes
+  over 1,914 days, 1.2 vol points below it on average as ATM sits under the
+  wings; the worst gaps are the March 2020 crash closes. Also 25-delta skew,
+  IV rank and percentile, the variance premium (ex-post realized, labelled as
+  research only) and `strike_by_delta` for the backtester. When a corporate
+  action ends stock contracts early, T runs to NSE's actual expiry (UDiFF
+  `FininstrmActlXpryDt`, now parsed as `expiry_actual`; 3,260 rows since Jul-2024:
+  IDFC, ITC, Siemens, ABFRL, Tata Motors, HUL, Vedanta). Legacy files before
+  8 Jul 2024 do not carry it, so those events (HDFC into HDFC Bank, Reliance/Jio
+  Financial, Mindtree, NMDC, Aarti) still show near-zero IVs on their last days.
+  A new rate row retires only the months it touches.
 - **Self-contained broker setup.** Both first-run credentials and the daily
   re-auth happen from the broker chip in the top bar. The CLI still works but
   is no longer required for anything.
@@ -238,120 +279,6 @@ said so - the keepalive loop now repairs every cycle and reports the outcome
 in /api/status under feed_keepalive.futures. Bus routing resolves symbols
 the feed already streams by identity, so NIFTYFUT is subscribable even
 though no cash resolver knows it.
-
-## The knowledge graph, and why it is not a graph database (2026-08-24)
-
-Opening a company used to refetch everything - profile, XBRL filings, a
-400-page annual report - every single time. There is now one SQLite file
-(`~/.shunkan/shunkan.db`) holding a typed graph plus a content cache, and
-the difference is measurable: a company page went from **5.8s cold to
-0.029s after a container restart**, because the cache is on disk rather
-than in a process that dies.
-
-**Why SQLite and not Neo4j/Kuzu.** Every relationship the terminal knows -
-ownership, fund holdings, index calls, sectors, beneficial owners -
-totals ~77k edges today and ~120k at full NSE scale. Measured on that
-data: alias resolve 0.4ms, one-hop neighbours 27ms, a three-hop control
-chain (person -> promoter LLPs -> companies) 31ms across 74 paths, and
-the two-hop crowding query 206ms. A graph engine earns its keep past
-~100M edges or at unbounded depth; here it would cost a server or a heavy
-dependency and buy nothing, while breaking the promise that `pip install
-shunkan` is self-contained. So the MODEL is a graph (typed nodes, typed
-sourced edges) and the STORAGE is relational - if it ever outgrows this,
-callers do not change.
-
-**Every edge names its source.** `put_edges` refuses a row without one.
-The graph can always explain itself.
-
-**The mapping service is the reason it joins at all.** Filings spell one
-institution three ways. Normalisation handles form ("Ltd", "Through its
-various schemes"); a curated CANONICAL list handles genuine synonymy
-("LIC OF INDIA" = "LIFE INSURANCE CORPORATION OF INDIA"), written down as
-auditable data rather than guessed by a fuzzy matcher that would also
-merge things that are truly different. That merge alone recovered 20
-positions LIC had split across spellings - the reverse map had been
-undercounting.
-
-**Self-contained.** The container cannot see `~/Projects` at all; it
-serves ownership, funds and the graph from its own store. The
-sibling projects are import sources, not runtime dependencies.
-
-## Mutual funds: the flow layer (2026-08-24)
-
-A sibling project on this machine already solved a problem Shunkan was
-about to re-solve, so the terminal imports its output into its own store
-rather than duplicating its pipeline.
-
-**Funds.** SEBI's shareholding pattern names the AMC ("SBI Mutual Fund,
-6.96%") - the legal owner. The economic owner is a SCHEME, with a mandate
-and a manager, and it is the scheme that trades. `data/funds.py` imports
-the mfresearch pipeline's stores: 1,095 schemes, 1,087 disclosed
-portfolios, 76,417 holding rows, of which 71,815 (94%) resolve to NSE
-symbols through AMFI's own cap-classification list. The 4,602 that do not
-are Treps, net receivables and repo - cash, not stocks - and they stay in
-the store with a null symbol rather than being dropped, because a join
-that hides its misses cannot be trusted. The payoff is the reverse
-question: RELIANCE is held by 452 schemes worth Rs 1.35 lakh crore (index
-ETFs on top, correctly); BALRAMCHIN by 68 worth Rs 2,967 crore (small-cap
-funds, correctly). Company pages carry it beside the SEBI registry.
-
-The importer reads from the sibling project on the HOST; the container
-sees the result through the shared store, and says exactly that when run
-where the sources are not mounted.
-
-## Ownership registry, and the reverse map (2026-08-24)
-
-The first cut of the ownership panel had a real arithmetic bug, caught by
-the owner reading it: promoter + institutions + public summed to 119.5%.
-SEBI's tree does not work that way - PUBLIC ALREADY CONTAINS the
-institutions. It now renders as filed: promoter + public = 100 (Reliance
-50.48 + 49.52), with domestic / foreign / non-institutional nested inside
-public. The list was also capped at 30 while Reliance files 57; the cap
-is gone and the table is tabbed by bucket.
-
-The "who are these anonymous LLPs" question is answered by the filing
-itself: Companies Act s.90 Significant Beneficial Owner declarations sit
-in the same XBRL and name the humans behind the shells (Srichakra
-Commercials LLP -> Mukesh, Nita, Isha, Akash and Anant Ambani). 36 of
-Reliance's 57 holders carry a control chain. Entity kind (LLP / company /
-trust / HUF / fund / individual) is read off the legal suffix, because
-the filing's PAN field is masked and nothing should be inferred from it.
-
-Every scan persists to `store/ownership/holders.parquet`, which makes the
-REVERSE question answerable without a new source: 60 companies scanned
-gives 2,249 distinct holders and 4,386 positions, and LIC turns up in 45
-of them (ITC 16.3%, L&T 12.4%). Coverage always travels with the answer -
-a partial scan must never read as a holder's full book.
-
-## Company intelligence and the SPLC map (2026-08-24)
-
-What a paid terminal sells here, answered with what Indian disclosure
-actually forces into the open.
-
-**Ownership is no longer a refusal.** SEBI LODR Reg 31 publishes the
-quarterly shareholding pattern as XBRL on nsearchives, not as a PDF, so
-the promoter group is nameable entity by entity - individuals, family
-trusts, holding companies - with public holders above 1% alongside.
-Balrampur renders 30 named holders (Saraogi Family Trust 24.83%, SBI MF
-6.96%...). The earlier "no free structured source" refusal was honest
-when written and is retired now that the source is real.
-
-**The SPLC map is evidence retrieval, not inference.** Annual reports
-(LODR Reg 34) are on nsearchives back a decade; 400 pages parse in ~13s.
-Every node on the map - input, output, customer, facility, family member
-- carries the verbatim sentence it came from, and a node whose quote is
-page furniture is dropped rather than shown. Nothing is summarised from
-model knowledge: if the report does not say it, the map does not show it.
-Verified on two unlike businesses (sugar and refining/telecom): the
-Balrampur map finds ethanol going to oil marketing companies, industrial
-alcohol to institutional buyers, and cogenerated power to UPPCL via the
-State Electricity Grid; the Reliance map finds crude oil and natural gas
-inputs, Jamnagar/Dahej/Hazira, and the Jio/Meta corporate family.
-
-Known limits, stated on the page: third-party supplier NAMES with cost
-shares are genuinely absent from Indian disclosure, so no supplier node
-appears unless the report names one; and the extractor reads text, so an
-image-only scanned report yields a named miss rather than a blank map.
 
 ## Research findings
 

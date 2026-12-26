@@ -36,7 +36,7 @@ def load_credentials() -> dict:
     creds: dict = {}
     if CREDENTIALS_FILE.exists():
         try:
-            creds = json.loads(CREDENTIALS_FILE.read_text())
+            creds = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             creds = {}
     z = creds.setdefault("zerodha", {})
@@ -55,7 +55,7 @@ def save_credentials(section: str, **fields: str) -> None:
     creds: dict = {}
     if CREDENTIALS_FILE.exists():
         try:
-            creds = json.loads(CREDENTIALS_FILE.read_text())
+            creds = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             creds = {}
     creds.setdefault(section, {}).update({k: v for k, v in fields.items() if v})
@@ -169,7 +169,7 @@ def _catcher_bind() -> str:
     if Path("/.dockerenv").exists():
         return "0.0.0.0"
     try:
-        cg = Path("/proc/1/cgroup").read_text()
+        cg = Path("/proc/1/cgroup").read_text(encoding="utf-8")
         return "0.0.0.0" if any(k in cg for k in ("docker", "containerd", "kubepods")) else "127.0.0.1"
     except OSError:
         return "127.0.0.1"

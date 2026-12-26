@@ -1,0 +1,5 @@
+# hypothesis: Holding only while the trailing three-month return is positive sidesteps the long falls and earns more per unit of risk than buy-and-hold
+# preset: momentum from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: window = 63 range 21..252 step 21
+long_when(momentum(close, window) > 0)
+exit_when(momentum(close, window) <= 0)

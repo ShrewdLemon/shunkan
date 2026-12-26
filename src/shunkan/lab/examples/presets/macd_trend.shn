@@ -1,0 +1,8 @@
+# hypothesis: Holding only while the MACD line is above its signal line rides the trends and earns more per unit of risk than buy-and-hold
+# preset: macd_trend from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: fast = 12 range 8..16 step 2
+# setting: slow = 26 range 20..34 step 2
+# setting: signal = 9 range 5..13 step 2
+m = macd_line(close, fast, slow)
+long_when(m > ema(m, signal))
+exit_when(m <= ema(m, signal))

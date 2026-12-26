@@ -16,7 +16,7 @@ import json
 import math
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -25,18 +25,20 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from shunkan import __version__
+from shunkan._paths import history_file
 from shunkan.alerts import AlertBook, desktop_notify, parse_alert
-from shunkan.config import load_watchlist, save_watchlist
+from shunkan.config import APP_DIR, load_watchlist, save_watchlist
 from shunkan.data.contract_specs import (ORDER_IN_LOTS_VENUES,
                                           economic_lot_size)
-from shunkan.data.provider import DataError, get_provider, is_offline
+from shunkan.data.provider import DataError, get_provider, history_source, is_offline
 from shunkan.markets import (
     GLOBAL_PULSE,
     INDIA_PULSE,
     IST,
+    default_symbols,
     denormalize_symbol,
     session_phase,
 )
@@ -46,8 +48,14 @@ from shunkan.provenance import prov
 STATIC_DIR = Path(__file__).parent / "static"
 
 
+class _Column(list):
+    """A list that is already JSON-safe (numbers and None): _clean passes it whole."""
+
+
 def _clean(obj):
     """JSON-safe: numpy scalars -> python, NaN/inf -> None, arrays -> lists."""
+    if isinstance(obj, _Column):
+        return obj
     if isinstance(obj, dict):
         return {k: _clean(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
@@ -70,6 +78,7 @@ def _quote_dict(q) -> dict:
             "change_pct": q.change_pct, "volume": q.volume,
             "prev_close": q.prev_close, "day_high": q.day_high,
             "day_low": q.day_low, "market_cap": q.market_cap, "name": q.name,
+            "as_of": q.as_of.isoformat() if q.as_of else None,
             # What the terminal should route on when this row is clicked. The
             # frontend used to derive it by truncating `name` at the first
             # space, which sent BANK NIFTY to "BANK" and S&P 500 to "S&P":
@@ -109,12 +118,107 @@ harvest_status: dict = {"runs": 0, "failed": 0}
 participant_status: dict = {"failed": 0}
 news_status: dict = {"failed": 0}
 journal_status: dict = {"written": 0}
-graph_status: dict = {"failed": 0}
 keepalive_status: dict = {"active": False}
+HISTORY_SYNC_S = 6 * 3600.0
+FACTS_REFRESH_S = 20 * 60.0
+facts_status: dict = {"runs": 0, "failed": 0, "skipped": 0}
 
 
 def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+
+
+def history_sync_sleep(now: datetime) -> float:
+    now = now.astimezone(IST)
+    target = now.replace(hour=15, minute=50, second=0, microsecond=0)
+    while target <= now or target.weekday() >= 5:
+        target += timedelta(days=1)
+    return min(HISTORY_SYNC_S, (target - now).total_seconds())
+
+
+def facts_refresh_skip(now: datetime, offline: bool) -> str | None:
+    if offline:
+        return "offline"
+    if now.weekday() >= 5:
+        return "weekend"
+    if not 17 <= now.hour < 22:
+        return "outside 17:00-22:00 IST"
+    return None
+
+
+def _backfill_counts(r: dict) -> dict:
+    return {k if k.startswith("days_") else f"days_{k}": v for k, v in r.items()}
+
+
+def _chain_fallback_reason(c, exc) -> str | None:
+    if exc is not None:
+        return "no live chain: " + ("; ".join(getattr(exc, "source_trail", [])) or str(exc)[:200])
+    if c.is_model:
+        return f"live chain is modelled ({c.source})"
+    if c.session is not None:
+        return "no live chain: " + ("; ".join(c.source_trail) or c.source)
+    if "Kite" not in (c.source or ""):
+        return f"live chain is from {c.source}, not Kite"
+    return None
+
+
+def _cached_hols(root, now) -> list:
+    from shunkan.data import events_calendar as cal
+
+    try:
+        return cal.holidays(root=root, now=now, fetch=False)
+    except Exception:
+        return []
+
+
+def _bhav_positioning(sym: str, reason: str, root, now: datetime, hols, chart: dict,
+                      as_of: str | None) -> tuple[dict | None, str | None]:
+    from shunkan.analytics import facts
+    from shunkan.data import events_calendar as cal
+    from shunkan.data import fo_bhav
+
+    try:
+        days = fo_bhav.sessions(end=now.date(), root=root)
+        if not days:
+            return None, "no F&O bhavcopy on disk"
+        day = days[-1]
+        spot = chart.get("close") if as_of == day.isoformat() else None
+        pos = facts.eod_positioning(sym, day, cal.next_session(day, hols), root=root, spot=spot)
+    except Exception as exc:
+        msg = str(exc) if isinstance(exc, DataError) else f"{type(exc).__name__}: {exc}"
+        return None, msg[:200]
+    pos["fallback_reason"] = reason
+    if day < now.date() and facts.phase_of(now, hols) == "post_close":
+        pos["session_warning"] = facts.POST_CLOSE_WARNING.format(now.date())
+    return pos, None
+
+
+def _plugin_status(fn) -> dict:
+    try:
+        return dict(fn())
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"[:160]}
+
+
+async def _supervised(factory, st: dict, retry: float = 60.0) -> None:
+    while True:
+        st["running"] = True
+        try:
+            await factory()
+            st["last_ok"] = _now_iso()
+            return
+        except Exception as exc:
+            st["failed"] += 1
+            st["last_error"] = f"{type(exc).__name__}: {exc}"[:160]
+            if asyncio.current_task().cancelling():
+                return
+        finally:
+            st["running"] = False
+        await asyncio.sleep(retry)
+
+
+def _basis(c) -> str:
+    return "model" if c.is_model else "eod" if c.session else "live"
 
 
 def _chain_error(symbol: str, exc: Exception) -> HTTPException:
@@ -209,7 +313,7 @@ class BuilderRequest(BaseModel):
     interval: str = "1d"
     period: str = "1y"
     spec: dict  # RuleSpec.from_dict shape
-    initial_cash: float = 10_000.0
+    initial_cash: float = 1_000_000.0
     commission: float = 0.0005
     slippage: float = 0.0005
     sl_mode: str = "none"
@@ -247,6 +351,55 @@ class ScriptRequest(BaseModel):
     interval: str = "1d"
 
 
+class LabModelRequest(BaseModel):
+    code: str
+
+
+class LabRunRequest(BaseModel):
+    model: str
+    symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
+    split: str = "2020-01-01"
+    costs: str = "market"
+    cost_settings: dict | None = None
+    bars: str | None = None
+
+
+_MINUTE_BARS = re.compile(r"^\s*#\s*bars\s*:\s*(\d+m)\b", re.IGNORECASE | re.MULTILINE)
+
+
+def _minute_refusal(name: str, code: str | None) -> str | None:
+    """A model whose header writes '# bars: 1m' is a minute-bar model; the daily path ignores
+    that header, so a daily run would score it as something else and count the trial."""
+    m = _MINUTE_BARS.search(code or "")
+    if not m:
+        return None
+    b = m.group(1).lower()
+    return (f"{name} writes '# bars: {b}': a minute-bar model, run on {b} bars "
+            f"(LAB <SYM> {name} --bars {b}), not as a daily run")
+
+
+class LabRunAllRequest(BaseModel):
+    symbols: list[str] = Field(default_factory=default_symbols, min_length=1, max_length=4)
+    split: str = "2020-01-01"
+    costs: str = "market"
+    cost_settings: dict | None = None
+
+
+class LabRobustRequest(BaseModel):
+    model: str
+    symbol: str
+    x: str | None = None
+    y: str | None = None
+    split: str = "2020-01-01"
+    cross: str | None = None
+    costs: str = "market"
+    cost_settings: dict | None = None
+
+
+class HomeMarketRequest(BaseModel):
+    market: str
+
+
 class MLTrainRequest(BaseModel):
     symbol: str
     features: list[str]
@@ -259,43 +412,46 @@ class MLTrainRequest(BaseModel):
 
 
 
-_MONTH_NAMES = ["January", "February", "March", "April", "May", "June",
-                "July", "August", "September", "October", "November",
-                "December"]
-# both the abbreviation BSE files and the full name, nothing in between
-_MONTHS = {name[:3]: i for i, name in enumerate(_MONTH_NAMES, 1)}
-_MONTHS.update({name: i for i, name in enumerate(_MONTH_NAMES, 1)})
-_MONTHS["Sept"] = 9
+HEAT_UNIVERSES = {
+    "core":     ("NIFTY50", "BANKNIFTY"),
+    "next50":   ("NIFTYNEXT50",),
+    "n100":     ("NIFTY100",),
+    "n200":     ("NIFTY200",),
+    "n500":     ("NIFTY500",),
+    "mid150":   ("MIDCAP150",),
+    "small250": ("SMALLCAP250",),
+}
 
-def _period_key(label: str):
-    """Sort "Mar 2022" / "Sep 2024" by DATE, not alphabetically.
 
-    Plain sorted() put every March before every September, so Reliance's
-    six half-years read Mar 2022, Mar 2023, Mar 2024, Sep 2022, Sep 2023,
-    Sep 2024. The bar chart drew them in that order, and worse, the
-    counterparty SPARKLINES plot against this list - so every "trend" was
-    three March readings followed by three September readings. A line
-    through points that are not in time order is not a trend, it is a
-    shape, and it looked exactly like one.
+def _bulk_day_change(ns_symbols: list[str], progress=None) -> dict:
+    """Last close vs previous close for MANY symbols, chunked at 80 per
+    Yahoo call - one 500-ticker call hangs on throttling (measured 3min+),
+    chunks run ~3s each. Returns {SYM: (price, chg_pct)}."""
+    import yfinance as yf
 
-    Unparseable labels sort last under their own text rather than raising:
-    a filer inventing a new period format must not take the endpoint down.
-    """
-    parts = str(label).split()
-    # Match the WHOLE month token, abbreviated or full. A three-character
-    # prefix test accepted "Marzo 2024" as March - a label this code has never
-    # seen, but the point of a fallback is that it holds for labels this code
-    # has never seen.
-    if len(parts) == 2:
-        mon = _MONTHS.get(parts[0].strip().title())
-        if mon:
+    out: dict = {}
+    for i in range(0, len(ns_symbols), 80):
+        chunk = ns_symbols[i:i + 80]
+        try:
+            data = yf.download(chunk, period="5d", interval="1d",
+                               group_by="ticker", threads=True,
+                               progress=False, auto_adjust=False)
+        except Exception:
+            continue
+        for sym in chunk:
             try:
-                return (0, int(parts[1]), mon, "")
-            except ValueError:
-                pass
-    return (1, 0, 0, str(label))
+                closes = data[sym]["Close"].dropna()
+                if len(closes) >= 2:
+                    last, prev = float(closes.iloc[-1]), float(closes.iloc[-2])
+                    out[sym.replace(".NS", "").upper()] = (last, (last / prev - 1) * 100)
+            except (KeyError, IndexError, TypeError):
+                continue
+        if progress:
+            progress(min(i + 80, len(ns_symbols)))
+    return out
 
-def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> FastAPI:
+
+def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = (), plugins=None) -> FastAPI:
     """Build the app.
 
     `access_token` and `allowed_hosts` are set by `shunkan serve` when it binds
@@ -306,7 +462,16 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
     provider = get_provider()
     portfolio = Portfolio.load()
     alert_book = AlertBook()
+    from shunkan.backtest.trials import TrialLedger, TrialLedgerError
+
+    trials = TrialLedger(None if is_offline() else APP_DIR / "trials.json")
     hub = TickHub()
+    from shunkan import plugins as _plugins
+
+    ext = _plugins.load(plugins, context={"provider": provider, "portfolio": portfolio,
+                                          "alert_book": alert_book, "hub": hub})
+    plugin_loops = {name: {"running": False, "failed": 0, "last_ok": None, "last_error": None}
+                    for name, _ in ext.loops}
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -410,7 +575,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                         [r["ticker"] for r in (_pulse_boards()["india"]
                                                + _pulse_boards()["global"])]
                         + load_watchlist() + constituent_syms))
-                    src = (getattr(provider, "broker_name", "") or "yahoo/nse")
+                    src = history_source(provider)
 
                     def _sync_all():
                         n = 0
@@ -427,7 +592,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                         await asyncio.to_thread(_sync_all)
                     except Exception:
                         pass
-                await asyncio.sleep(6 * 3600.0)
+                from shunkan.markets import now_ist
+
+                await asyncio.sleep(history_sync_sleep(now_ist()))
 
         async def harvest_loop():
             """Pull the full traded life of every listed option contract.
@@ -530,27 +697,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 except Exception as exc:
                     keepalive_status["last_error"] = str(exc)[:160]
                 await asyncio.sleep(60.0)
-
-        async def graph_loop():
-            """Keep the knowledge graph current with the parquet stores.
-
-            Cheap (seconds) and idempotent, so it runs on a slow cycle and
-            after startup - the terminal should never open a company page
-            against a graph that predates this morning's scans."""
-            from shunkan.data.ingest import rebuild
-
-            await asyncio.sleep(45.0)
-            while True:
-                try:
-                    r = await asyncio.to_thread(rebuild)
-                    graph_status.update({k: v for k, v in r.items() if k != "stats"})
-                    graph_status["nodes"] = r["stats"]["nodes"]
-                    graph_status["edges"] = r["stats"]["edges"]
-                    graph_status["last_ok"] = _now_iso()
-                except Exception as exc:
-                    graph_status["failed"] = graph_status.get("failed", 0) + 1
-                    graph_status["last_error"] = str(exc)[:160]
-                await asyncio.sleep(6 * 3600.0)
 
         async def analysis_journal_loop():
             """Record what the terminal said at each close, once per day.
@@ -655,7 +801,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                             days = 1500
                             participant_status["deep_backfill"] = "running"
                         r = await asyncio.to_thread(backfill, days)
-                        participant_status.update(r)
+                        participant_status.update(_backfill_counts(r))
                         participant_status["last_ok"] = _now_iso()
                         if days == 1500:
                             participant_status["deep_backfill"] = "done"
@@ -664,6 +810,29 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                             participant_status.get("failed", 0) + 1)
                         participant_status["last_error"] = str(exc)[:160]
                 await asyncio.sleep(6 * 3600.0)
+
+        async def facts_refresh_loop():
+            """The facts card's fetcher and the only scheduled caller of www.nseindia.in."""
+            from shunkan.analytics import facts
+            from shunkan.markets import now_ist
+
+            await asyncio.sleep(150.0)
+            while True:
+                skip = facts_refresh_skip(now_ist(), is_offline())
+                if skip:
+                    facts_status["skipped"] = facts_status.get("skipped", 0) + 1
+                    facts_status["last_skip_reason"] = skip
+                else:
+                    try:
+                        r = await asyncio.to_thread(facts.refresh)
+                        facts_status["runs"] = facts_status.get("runs", 0) + 1
+                        facts_status.update(session=r["session"], complete=r["complete"],
+                                            sources=r["sources"], last_ok=_now_iso())
+                    except Exception as exc:
+                        facts_status["failed"] = facts_status.get("failed", 0) + 1
+                        facts_status["last_error"] = str(exc)[:160]
+                        facts_status["last_error_at"] = _now_iso()
+                await asyncio.sleep(FACTS_REFRESH_S)
 
         async def instruments_archive_loop():
             """Keep each day's contract master.
@@ -691,7 +860,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                  (alert_loop, bar_flush_loop, chain_capture_loop, history_sync_loop,
                   instruments_archive_loop, harvest_loop, participant_loop,
                   news_archive_loop, feed_keepalive_loop, analysis_journal_loop,
-                  graph_loop)]
+                  facts_refresh_loop)]
+        tasks += [asyncio.create_task(_supervised(factory, plugin_loops[name]))
+                  for name, factory in ext.loops]
         yield
         for t in tasks:
             t.cancel()
@@ -701,6 +872,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
 
     app = FastAPI(title="Shunkan", version=__version__, lifespan=lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1500)
+
+    @app.exception_handler(TrialLedgerError)
+    async def _ledger_unreadable(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=503)
 
     @app.middleware("http")
     async def _guard(request, call_next):
@@ -875,7 +1050,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             "ticks": hub.stats(),
             "feed_keepalive": dict(keepalive_status),
             "analysis_journal": dict(journal_status),
-            "graph": dict(graph_status),
+            "facts": dict(facts_status),
+            "plugins": {"loaded": list(ext.loaded), "failed": dict(ext.failed),
+                        "loops": {k: dict(v) for k, v in plugin_loops.items()}},
+            **{k: _plugin_status(fn) for k, fn in ext.statuses.items()},
             "server_time": datetime.now(timezone.utc).isoformat(),
         }
 
@@ -887,7 +1065,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         path = APP_DIR / "pulse_boards.json"
         if path.exists():
             try:
-                saved = json.loads(path.read_text())
+                saved = json.loads(path.read_text(encoding="utf-8"))
                 if saved.get("india") and saved.get("global"):
                     return saved
             except (json.JSONDecodeError, OSError):
@@ -940,7 +1118,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             if is_offline() or not snap_path.exists():
                 raise HTTPException(404, "no snapshot yet")
             try:
-                return json.loads(snap_path.read_text())
+                return json.loads(snap_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise HTTPException(404, "snapshot unreadable") from exc
 
@@ -991,6 +1169,33 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         except DataError as exc:
             raise HTTPException(502, str(exc)) from exc
         return {k: _quote_dict(v) for k, v in out.items()}
+
+    @app.get("/api/eod/{symbol}")
+    def eod(symbol: str):
+        """Last settled daily close with its date and source, or a 502 naming
+        why there is none. The option screen's header reads this whenever no
+        live tick streams, so its price never renders without a date. Today's
+        bar counts from 16:00, once the 15-minute history cache can no longer
+        hold a pre-close fetch."""
+        from shunkan.analytics.facts import _provider_bars
+        from shunkan.markets import now_ist
+
+        now = now_ist()
+        try:
+            bars = _provider_bars(provider, symbol, None, now.date(), now - timedelta(minutes=30))
+        except DataError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        if len(bars) < 2:
+            raise HTTPException(502, f"fewer than two settled daily bars for {symbol.upper()}")
+        row, prev = bars.iloc[-1], bars.iloc[-2]
+        return _clean({
+            "symbol": symbol.upper(), "date": row["date"].date().isoformat(),
+            "open": float(row["open"]), "high": float(row["high"]),
+            "low": float(row["low"]), "close": float(row["close"]),
+            "prev_close": float(prev["close"]),
+            "change_pct": float(row["close"] / prev["close"] - 1),
+            "source": "Yahoo daily close" if not is_offline() else "synthetic (offline)",
+        })
 
     @app.get("/api/history/{symbol}")
     def history(symbol: str, period: str = "6mo", interval: str = "1d"):
@@ -1063,25 +1268,30 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
     # -- derivatives ---------------------------------------------------------
 
     @app.get("/api/chain/{symbol}")
-    def chain(symbol: str, expiry: str | None = None, strikes: int = 20):
+    def chain(symbol: str, expiry: str | None = None, strikes: int = 20, on: str | None = None):
         """`expiry` (YYYY-MM-DD) picks a listed expiry; `strikes` bounds the
-        table to ATM±N rows. Analytics always run on the full chain."""
+        table to ATM±N rows; `on` (YYYY-MM-DD) replays that stored bhavcopy
+        session. Analytics always run on the full chain."""
         from shunkan.data.chains import get_chain
         from shunkan.derivatives.chain import analyze_chain
         from shunkan.store import chain_delta_oi, straddle_series
 
-        want = None
-        if expiry:
+        def parse(name, text):
+            if not text:
+                return None
             try:
-                want = datetime.strptime(expiry, "%Y-%m-%d").date()
+                return datetime.strptime(text, "%Y-%m-%d").date()
             except ValueError as exc:
                 raise HTTPException(
-                    400, f"expiry must be YYYY-MM-DD, got {expiry!r}") from exc
+                    400, f"{name} must be YYYY-MM-DD, got {text!r}") from exc
+
+        want, day = parse("expiry", expiry), parse("on", on)
         try:
             # get_chain's TTL cache keys on the argument tuple, so the default
             # path must stay a one-arg call or it misses every other caller's
             # entry and re-fetches the same chain.
-            c = get_chain(symbol, want) if want else get_chain(symbol)
+            c = (get_chain(symbol, want, on=day) if day
+                 else get_chain(symbol, want) if want else get_chain(symbol))
             a = analyze_chain(c)
         except (DataError, ValueError) as exc:
             # A failed chain must say what it tried — the trail rides the error.
@@ -1089,8 +1299,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
 
         # ΔOI: prefer locally stored snapshot basis (real, timestamped).
         # Without a basis the UI shows "—", never a fabricated zero.
-        delta = None if c.is_model else chain_delta_oi(c)
-        if delta is None and not c.is_model:
+        delta = None if c.is_model or c.session else chain_delta_oi(c)
+        if delta is None and not c.is_model and not c.session:
             # No basis for this series yet. The exchange's own settled day
             # candles have one; fetching it costs ~19s of rate-limited calls,
             # so it runs off the request path and lands on a later refresh.
@@ -1121,6 +1331,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         delta_basis = (
             "model chain — ΔOI not computed" if c.is_model
             else delta["basis"] if delta is not None
+            else "NSE F&O bhavcopy, change from the previous session" if c.session
             else ("source-provided (NSE prev-day)" if has_native_delta
                   else "no stored snapshot yet — capturing from today")
         )
@@ -1144,13 +1355,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             # lot_size is null when no source could name the contract lot —
             # the UI shows a dash and lot_size_source says why.
             "lot_size": c.lot_size, "lot_size_source": c.lot_size_source,
-            "source": c.source,
+            "source": c.source, "basis": _basis(c),
             "is_model": c.is_model,
             "source_trail": c.source_trail, "rows": rows,
             "rows_total": rows_total, "strike_window": strikes,
             "delta_oi_basis": delta_basis,
             # snapshots are expiry-tagged; mixing expiries would fake the line
-            "straddle_today": straddle_series(c.symbol, str(c.expiry)),
+            "straddle_today": [] if c.session else straddle_series(c.symbol, str(c.expiry)),
             "analytics": {
                 "pcr_oi": a.pcr_oi, "pcr_volume": a.pcr_volume,
                 "max_pain": a.max_pain, "support": a.support,
@@ -1191,7 +1402,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                      "call IV": _clean(float(c.call_iv[c.atm_index])),
                      "put IV": _clean(float(c.put_iv[c.atm_index]))},
                     c.source,
-                    method="IVs solved from option prices via Black-Scholes (Newton + bisection)"
+                    method="IVs solved from the bhavcopy close via Black-76 on the "
+                    "put-call-parity forward (fo_iv)" if c.session
+                    else "IVs solved from option prices via Black-Scholes (Newton + bisection)"
                     if "Kite" in c.source else "IVs as provided by source",
                 ),
                 "bias": prov(
@@ -1232,7 +1445,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             # then every rupee figure below is per unit, and per_lot says so.
             "lot_size": a.lot_size, "per_lot": a.lot_size is not None,
             "expiry": str(c.expiry),
-            "source": c.source,
+            "source": c.source, "basis": _basis(c),
             "legs": [leg.describe() for leg in a.legs],
             "curve": [
                 {"x": float(a.grid[i]),
@@ -1290,6 +1503,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         hist_src = "Yahoo daily closes" if not is_offline() else "synthetic (offline)"
         return _clean({
             "symbol": r.symbol, "spot": r.spot, "expiry": str(c.expiry),
+            "source": c.source, "basis": _basis(c),
             # The chain's own exchange timestamp — the age the panel shows is
             # the age of the QUOTES, not of the render.
             "as_of": c.as_of.isoformat() if c.as_of else None,
@@ -1528,11 +1742,29 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         except (DataError, KeyError) as exc:
             raise HTTPException(400, str(exc)) from exc
         params = {k: (int(v) if float(v) == int(v) else float(v)) for k, v in req.params.items()}
+        unknown = sorted(set(params) - set(strat.defaults))
+        if unknown:
+            raise HTTPException(400, f"{strat.name} takes {', '.join(strat.defaults) or 'no parameters'}, "
+                                     f"not {', '.join(unknown)}")
+        tag = _data_tag(len(hist))
 
         if req.mode == "walkforward":
-            wf = walk_forward(hist, strat, symbol=req.symbol)
+            import itertools
+
+            from shunkan.backtest.optimize import _degenerate
+
+            try:
+                wf = walk_forward(hist, strat, symbol=req.symbol)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            grid = strat.param_grid or {}
+            for combo in itertools.product(*grid.values()):
+                p = {**strat.defaults, **dict(zip(grid, combo))}
+                if not _degenerate(p):
+                    trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
+                                               "params": p, "period": req.period})
             return _clean({
-                "mode": "walkforward",
+                "mode": "walkforward", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
                 "windows": [
                     {"test_start": str(w.test_start)[:10], "is_sharpe": w.is_sharpe,
                      "oos_sharpe": w.oos_sharpe, "oos_return": w.oos_return,
@@ -1540,6 +1772,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                     for w in wf.windows
                 ],
                 "oos_return": wf.oos_return, "oos_sharpe": wf.oos_sharpe,
+                "is_sharpe_mean": wf.is_sharpe_mean,
                 "oos_max_dd": wf.oos_max_dd, "efficiency": wf.efficiency,
                 "param_stability": wf.param_stability, "verdict": wf.verdict,
                 "equity": _series(wf.oos_equity / wf.oos_equity.iloc[0])
@@ -1549,16 +1782,18 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         bt = run_backtest(hist, strat.signal(hist, **params), BacktestConfig(),
                           symbol=req.symbol, strategy_name=strat.name,
                           params={**strat.defaults, **params})
+        trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
+                                   "params": {**strat.defaults, **params}, "period": req.period},
+                      bt.metrics().get("sharpe"))
         if req.mode == "validate":
-            # The gate. `search` is None here because this endpoint runs one
-            # named strategy with given parameters and did not search: that is
-            # the honest reading, and it is also the most generous one, so a
-            # rejection here is not an artefact of an inflated trial count.
+            # The gate deflates by every configuration run on this symbol in
+            # this app (presets, builder rules, scripts, walk-forward grids),
+            # not just the one being validated.
             from shunkan.backtest.validate import validate
 
-            v = validate(bt, search=None)
+            v = validate(bt, search=trials.trials(_tkey(req.symbol)))
             return _clean({
-                "mode": "validate",
+                "mode": "validate", **tag,
                 "passes": v.passes,
                 "verdict": v.verdict(),
                 "trials": {"n": v.trials.n_trials, "source": v.trials.source},
@@ -1596,7 +1831,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             n = mc.n_bars
             idx = bt.equity.index
             return _clean({
-                "mode": "montecarlo", "n_paths": mc.n_paths,
+                "mode": "montecarlo", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
+                "n_paths": mc.n_paths,
                 "terminal": {"p5": mc.terminal_p5, "p50": mc.terminal_p50,
                              "p95": mc.terminal_p95},
                 "prob_loss": mc.prob_loss, "max_dd_median": mc.max_dd_median,
@@ -1612,7 +1848,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         bench = run_backtest(hist, get_strategy("buy_hold").signal(hist),
                              BacktestConfig(), symbol=req.symbol)
         return _clean({
-            "mode": "backtest",
+            "mode": "backtest", **tag, "trials": _trials_out(trials, _tkey(req.symbol)),
             "metrics": bt.metrics(),
             "summary": bt.summary_rows(),
             "bench_return": bench.total_return,
@@ -1668,6 +1904,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         )
         sig = compile_spec(hist, spec)
         bt = simulate(hist, sig, cfg, symbol=req.symbol.upper())
+        trials.record(_tkey(req.symbol), {"kind": "builder",
+                                   **req.model_dump(exclude={"symbol", "initial_cash"})},
+                      bt.metrics().get("sharpe"))
 
         close = hist[[c for c in hist.columns if c.lower() == "close"][0]].astype(float)
         bench_curve = close / float(close.iloc[0])
@@ -1678,6 +1917,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             "interval": req.interval,
             "bars": len(hist),
             "offline": is_offline(),
+            **_data_tag(len(hist), req.interval),
+            "trials": _trials_out(trials, _tkey(req.symbol)),
             "rule": spec.describe(),
             "metrics": bt.metrics(),
             "summary": bt.summary_rows(),
@@ -1692,11 +1933,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 for t in bt.trades
             ],
             "exit_breakdown": _exit_breakdown(bt.trades),
-            "data_note": (
-                "Synthetic offline data — set SHUNKAN_OFFLINE=0 for real history."
-                if is_offline() else
-                f"{len(hist)} {req.interval} bars of real history."
-            ),
             "prov": {
                 "execution": prov(
                     "next-bar-open fills; intrabar stop/target from bar high/low; "
@@ -1720,6 +1956,234 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             },
         })
 
+    # -- lab ---------------------------------------------------------------------
+
+    import threading
+
+    lab_box: list = []
+    lab_lock = threading.Lock()
+
+    def _tkey(symbol: str) -> str:
+        """The ledger key for a look outside the Lab (chart script, ML fit,
+        builder, preset, swarm): the instrument id the Lab resolves the
+        symbol to, so a look at bare AAPL on the India home deflates the
+        Lab's US:AAPL. A symbol the Lab cannot read keeps its spelling."""
+        try:
+            return _lab().instrument(symbol).id
+        except Exception:
+            return symbol
+
+    def _lab():
+        """Online: APP_DIR/lab beside the real store and ledger. Offline: a
+        throwaway folder with an empty store, so synthetic runs never sit
+        beside real ones and real bars never carry the synthetic tag."""
+        with lab_lock:
+            if not lab_box:
+                from shunkan.lab import Lab
+                from shunkan.store import HistoryArchive
+
+                if is_offline():
+                    import atexit
+                    import shutil
+                    import tempfile
+
+                    tmp = Path(tempfile.mkdtemp(prefix="shunkan-lab-"))
+                    atexit.register(shutil.rmtree, tmp, True)
+                    lab_box.append(Lab(tmp / "lab", provider, trials, HistoryArchive(tmp)))
+                else:
+                    lab_box.append(Lab(APP_DIR / "lab", provider, trials, HistoryArchive()))
+            return lab_box[0]
+
+    def _lab_out(rows: list, symbols=(), how: dict | None = None, **body) -> dict:
+        from shunkan.lab.lab import CFG
+
+        if is_offline():
+            tag = _data_tag(0)
+        else:
+            notes = {r["symbol"]: r["data"]["note"] for r in rows if r.get("data")}
+            tag = {"synthetic": any(r.get("data", {}).get("synthetic") for r in rows),
+                   "data_note": "; ".join(f"{s} {n}" for s, n in notes.items())
+                   or "No Lab runs yet. Runs read the local daily store first."}
+        def shown(s):
+            try:
+                return _lab().instrument(s).label()
+            except ValueError:
+                return str(s).upper()
+
+        syms = sorted({shown(s) for s in (*symbols, *(r["symbol"] for r in rows))})
+        floor = ((body.get("board") or {}).get("symbols")
+                 or {k: {"trials": v} for k, v in (body.get("trials") or {}).items()})
+        inputs = {f"{s} trials": ((floor[s]["trials"]["n"], floor[s]["trials"]["source"]) if s in floor
+                                  else (trials.trials(s).n_trials, trials.trials(s).source))
+                  for s in syms}
+        tables = sorted({(r.get("costs") or {}).get("name") for r in rows} - {None})
+        inputs |= {"costs": "; ".join(tables) or f"{CFG.commission * 1e4:g} bps commission + "
+                                                 f"{CFG.slippage * 1e4:g} bps slippage a side",
+                   "positions": "long/flat, next-bar fills",
+                   "timing permutations": max((r.get("n_permutations") or 0 for r in rows), default=1000),
+                   "best-of-N permutations": 500}
+        how = {
+            "formula": "passes = timing p < 0.05 and DSR > 0.95 at today's trial count",
+            "method": "block permutation of the position series against the real bar returns, "
+                      "plus Bailey & Lopez de Prado deflated Sharpe recomputed against every "
+                      "configuration run on the instrument in this app under any spelling "
+                      "(RELIANCE and RELIANCE.NS are one count), never fewer than the distinct "
+                      "model versions in the Lab's runs file; both must pass. Sharpe is "
+                      "annualised by the market's bars a year: 252 on exchanges, 365 for "
+                      "crypto, 260 for currencies",
+            **(how or {})}
+        return _clean({**body, **tag, "prov": prov(
+            how["formula"], inputs, "Lab runs: built before the split, scored after it",
+            method=how["method"],
+            caveat="the starter models were written after a real-data run, so the test "
+                   "period is not unseen. The timing test cannot see how many models were "
+                   "tried; the DSR and best-of-N do.",
+        )})
+
+    def _lab_call(fn, *a, **k):
+        from shunkan.lab.lab import NoHypothesis, UnknownModel, UnknownRun
+
+        try:
+            return fn(*a, **k)
+        except NoHypothesis as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (UnknownModel, UnknownRun) as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, DataError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/lab/models")
+    def lab_models():
+        return _lab_out([], models=_lab_call(_lab().models))
+
+    @app.get("/api/lab/presets")
+    def lab_presets():
+        return _lab_out([], presets=_lab_call(_lab().presets))
+
+    @app.put("/api/lab/models/{name}")
+    def lab_save(name: str, req: LabModelRequest):
+        return _lab_out([], model=_lab_call(_lab().save, name, req.code))
+
+    def _daily_only(lab, name: str) -> None:
+        code = next((m["code"] for m in _lab_call(lab.models) if m["name"] == name), None)
+        why = _minute_refusal(name, code)
+        if why:
+            raise HTTPException(400, why)
+
+    @app.post("/api/lab/run")
+    def lab_run(req: LabRunRequest, curves: bool = False):
+        from shunkan.lab.lab import CURVES
+
+        if req.bars == "1d":
+            _daily_only(_lab(), req.model)
+        runs = _lab_call(_lab().run, req.model, tuple(req.symbols), req.split, req.costs,
+                         req.cost_settings, req.bars)
+        if not curves:
+            runs = [{k: v for k, v in r.items() if k not in CURVES} for r in runs]
+        board = _lab().board(curves=curves)
+        return _lab_out(board["rows"], req.symbols, runs=runs, board=board)
+
+    @app.post("/api/lab/run_all")
+    def lab_run_all(req: LabRunAllRequest | None = None, curves: bool = False):
+        lab = _lab()
+        req = req or LabRunAllRequest()
+        ran, skipped = [], []
+        for m in _lab_call(lab.models):
+            why = _minute_refusal(m["name"], m.get("code"))
+            if why:
+                skipped.append({"model": m["name"], "error": why})
+                continue
+            try:
+                _lab_call(lab.run, m["name"], tuple(req.symbols), req.split, req.costs,
+                          req.cost_settings, "1d")
+                ran.append(m["name"])
+            except HTTPException as exc:
+                skipped.append({"model": m["name"], "error": exc.detail})
+        board = lab.board(curves=curves)
+        return _lab_out(board["rows"], req.symbols, ran=ran, skipped=skipped, board=board)
+
+    @app.get("/api/lab/board")
+    def lab_board(curves: bool = False):
+        board = _lab().board(curves=curves)
+        return _lab_out(board["rows"], board=board)
+
+    @app.get("/api/lab/curves/{run_id}")
+    def lab_curves(run_id: str):
+        c = _lab_call(_lab().curves, run_id)
+        return _lab_out([c], (c["symbol"],), **c)
+
+    ROBUST_HOW = {
+        "formula": "survives = every check passes, in order; an unmeasured check ends survival",
+        "method": "settings searched on the build period only: a parameter map (each cell a "
+                  "trial) with its plateau and PBO by CSCV (Bailey, Borwein, Lopez de Prado & "
+                  "Zhu, S = 16); a walk-forward cluster over 2-4y in-sample x 6-12m out, rolling, "
+                  "plus anchored 3y/12m (each design one trial); 50 jitter draws at +-10% (each a "
+                  "trial); trade Monte Carlo and random entries on the default test run; the same "
+                  "model on the cross-check symbol (the user's pick, else the instrument's "
+                  "peer). The stage-1 DSR is deflated after the search is recorded.",
+    }
+
+    def _robust_out(lab, res: dict) -> dict:
+        syms = list(res["trials_added"])
+        return _lab_out([res], syms, how=ROBUST_HOW, robustness=res, trials=lab.trial_counts(syms))
+
+    @app.post("/api/lab/robustness")
+    def lab_robustness(req: LabRobustRequest):
+        lab = _lab()
+        _daily_only(lab, req.model)
+        res = _lab_call(lab.robustness, req.model, req.symbol, req.x, req.y, req.split, req.cross,
+                        req.costs, req.cost_settings)
+        return _robust_out(lab, res)
+
+    @app.get("/api/lab/robustness/{model}/{symbol}")
+    def lab_robustness_latest(model: str, symbol: str):
+        lab = _lab()
+        return _robust_out(lab, _lab_call(lab.robustness_latest, model, symbol))
+
+    @app.get("/api/lab/instrument/{symbol}")
+    def lab_instrument(symbol: str):
+        """What a typed symbol names: its id, market, currency, bars a year,
+        the cross-check the Lab suggests and what one would trade."""
+        return _clean(_lab_call(lambda: _lab().instrument(symbol).to_dict()))
+
+    @app.get("/api/lab/split/{symbol}")
+    def lab_split(symbol: str, split: str = "2020-01-01"):
+        """Build and test days either side of a split, and a split to offer
+        when the build side is too short to search on."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().split_info, symbol, split))
+
+    @app.get("/api/lab/audit/{symbol}")
+    def lab_audit(symbol: str):
+        """Gaps against the market's trading calendar, spikes, broken bars,
+        stale prints, rows on holidays, capture seams, source and fetch time."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().audit, symbol))
+
+    @app.get("/api/lab/costs/{symbol}")
+    def lab_costs(symbol: str, split: str = "2020-01-01", costs: str = "market"):
+        """The dated cost table a Lab run on the symbol is charged, period by period."""
+        return _lab_out([], (symbol,), **_lab_call(_lab().cost_table, symbol, split, costs))
+
+    @app.get("/api/markets")
+    def markets_list():
+        from shunkan import markets as mk
+
+        home = mk.home_market()
+        return {"home": home, "defaults": mk.default_symbols(home),
+                "markets": [{"code": m.code, "name": m.name, "currency": m.currency,
+                             "periods_per_year": m.periods_per_year,
+                             "flagship": mk.label(m.flagship, home), "home_ok": m.code in
+                             mk.HOME_MARKETS} for m in mk.MARKETS.values()]}
+
+    @app.put("/api/markets/home")
+    def markets_set_home(req: HomeMarketRequest):
+        from shunkan import markets as mk
+
+        try:
+            mk.set_home_market(req.market)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return markets_list()
+
     # -- quant lab 3d ------------------------------------------------------------
 
     @app.get("/api/viz/surface/{symbol}")
@@ -1733,7 +2197,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         except (DataError, ValueError) as exc:
             raise HTTPException(502, str(exc)) from exc
         return _clean({
-            "symbol": s.symbol, "spot": s.spot, "source": s.source,
+            "symbol": s.symbol, "spot": s.spot, "source": s.source, "basis": _basis(c),
             "strikes": s.strikes.tolist(), "days": s.days.tolist(),
             "iv": s.iv.tolist(), "atm_iv": s.atm_iv,
             "chain_days": s.chain_days, "market_row": s.market_row,
@@ -1769,12 +2233,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             raise HTTPException(400, str(exc)) from exc
         return _clean({
             "symbol": c.symbol, "greek": g.greek, "side": side,
-            "spot": g.spot, "sigma": g.sigma, "source": c.source,
+            "spot": g.spot, "sigma": g.sigma, "source": c.source, "basis": _basis(c),
             "strikes": g.strikes.tolist(), "days": g.days.tolist(),
             "values": g.values.tolist(), "elapsed_ms": g.elapsed_ms,
             "prov": {
                 "surface": prov(
-                    f"Black-Scholes {g.greek}(K, T) at live spot and ATM IV",
+                    f"Black-Scholes {g.greek}(K, T) at "
+                    f"{'end-of-day' if c.session else 'live'} spot and ATM IV",
                     {"spot": (g.spot, c.source),
                      "ATM IV": (f"{g.sigma:.1%}", c.source),
                      "r": "6.5% (Indian risk-free ballpark)"},
@@ -1990,31 +2455,33 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             vwap_today,
         )
         from shunkan.analytics.events import classify_today, event_study
+        from shunkan.analytics.facts import phase_of, settled_bars
+        from shunkan.data import events_calendar as cal
         from shunkan.data.participant import latest_with_change
-        from shunkan.markets import INDEX_ALIASES
+        from shunkan.markets import now_ist
         from shunkan.store.store import ChainStore, STORE_DIR
 
+        now = now_ist()
         out: dict = {"symbol": sym,
                      "served_from": "live" if on_date is None
                      else "reconstructed from archives"}
+        hols = _cached_hols(STORE_DIR, now)
+        if on_date is None:
+            out["session"] = {"today": now.date().isoformat(), "phase": phase_of(now, hols),
+                              "prev_session": cal.prev_session(now.date(), hols).isoformat()}
 
         # ---- root: the underlying, from the local archive -------------------
         def archive_frame():
-            cands = [sym]
-            alias = INDEX_ALIASES.get(sym)
-            if alias:
-                cands.append(alias.replace("^", "_").replace("=", "_").replace("/", "_"))
-            for c in cands:
-                f = STORE_DIR / "history" / f"{c}.parquet"
-                if f.exists():
-                    df = pd.read_parquet(f).sort_values("date")
-                    df["date"] = pd.to_datetime(df["date"])
-                    return df
-            raise DataError(f"no archived history for {sym} (tried {cands})")
+            from shunkan.analytics.facts import _archive
+
+            return _archive(sym, STORE_DIR)[0]
 
         try:
             hist = archive_frame()
-            if on_date is not None:
+            dropped = None
+            if on_date is None:
+                hist, dropped = settled_bars(hist, now)
+            else:
                 hist = hist[hist["date"] <= pd.Timestamp(on_date)]
                 if hist.empty or hist.iloc[-1]["date"].date() != on_date:
                     raise DataError(f"no {sym} session on {on_date} in the archive "
@@ -2046,6 +2513,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 "rv5": float(r.tail(5).std() * np.sqrt(252) * 100),
                 "rv21": float(r.tail(21).std() * np.sqrt(252) * 100),
             }
+            if dropped:
+                out["chart"]["unsettled_bar_dropped"] = dropped
             if on_date is None:
                 # day-structure read from the locally captured tape
                 vwap, vwap_note = vwap_today(sym)
@@ -2081,34 +2550,50 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
 
         # ---- derivatives positioning ---------------------------------------
         if on_date is None:
-            try:
-                from shunkan.data.chains import get_chain
-                from shunkan.derivatives.chain import analyze_chain
-                from shunkan.markets import today_ist
+            from shunkan.data.chains import get_chain
+            from shunkan.derivatives.chain import analyze_chain
+            from shunkan.markets import today_ist
 
+            c = chain_exc = None
+            try:
                 c = get_chain(sym)
-                a = analyze_chain(c)
-                out["positioning"] = {
-                    "expiry": str(c.expiry), "source": c.source, "is_model": c.is_model,
-                    "spot": c.spot, "pcr_oi": a.pcr_oi, "max_pain": a.max_pain,
-                    "dist_to_max_pain_pct": (a.max_pain / c.spot - 1) * 100 if c.spot else None,
-                    "support": a.support, "resistance": a.resistance,
-                    "atm_iv_pct": a.atm_iv * 100 if a.atm_iv else None,
-                    "straddle": a.straddle_price,
-                    "implied_move_pct": a.expected_move_pct * 100,
-                }
-                if str(c.expiry) == today_ist().isoformat():
-                    # Measured 2026-08-18: Monday's max pain 24,350 re-anchored
-                    # to 24,200 within the first hours and price never visited
-                    # the old level. Say it where the numbers are shown.
-                    out["positioning"]["expiry_today"] = True
-                    out["positioning"]["staleness_warning"] = (
-                        "expiry day: overnight OI maps expire at the open - "
-                        "walls re-form intraday; read the migration, not "
-                        "yesterday's levels")
             except (DataError, ValueError) as exc:
-                out["positioning"] = {"error": str(exc)[:200],
-                                      "source_trail": list(getattr(exc, "source_trail", []))}
+                chain_exc = exc
+            reason = _chain_fallback_reason(c, chain_exc)
+            eod, bhav_err = (_bhav_positioning(sym, reason, STORE_DIR, now, hols,
+                                               out.get("chart", {}), out.get("as_of"))
+                             if reason else (None, None))
+            if eod:
+                out["positioning"] = eod
+            elif chain_exc is not None:
+                out["positioning"] = {"error": str(chain_exc)[:200],
+                                      "source_trail": list(getattr(chain_exc, "source_trail", []))}
+            else:
+                try:
+                    a = analyze_chain(c)
+                    out["positioning"] = {
+                        "expiry": str(c.expiry), "source": c.source, "is_model": c.is_model,
+                        "spot": c.spot, "pcr_oi": a.pcr_oi, "max_pain": a.max_pain,
+                        "dist_to_max_pain_pct": (a.max_pain / c.spot - 1) * 100 if c.spot else None,
+                        "support": a.support, "resistance": a.resistance,
+                        "atm_iv_pct": a.atm_iv * 100 if a.atm_iv else None,
+                        "straddle": a.straddle_price,
+                        "implied_move_pct": a.expected_move_pct * 100,
+                    }
+                    if str(c.expiry) == today_ist().isoformat():
+                        # Measured 2026-08-18: Monday's max pain 24,350 re-anchored
+                        # to 24,200 within the first hours and price never visited
+                        # the old level. Say it where the numbers are shown.
+                        out["positioning"]["expiry_today"] = True
+                        out["positioning"]["staleness_warning"] = (
+                            "expiry day: overnight OI maps expire at the open - "
+                            "walls re-form intraday; read the migration, not "
+                            "yesterday's levels")
+                except (DataError, ValueError) as exc:
+                    out["positioning"] = {"error": str(exc)[:200],
+                                          "source_trail": list(getattr(exc, "source_trail", []))}
+            if bhav_err:
+                out["positioning"]["bhav_error"] = bhav_err
         else:
             try:
                 snap = ChainStore().last_snapshot_of_day(sym, on_date)
@@ -2207,6 +2692,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 return _clean(j)
         return _clean(_compose_daily(sym, on_date))
 
+    @app.get("/api/facts/{symbol}")
+    def facts_card(symbol: str):
+        from shunkan.analytics import facts
+
+        return _clean(facts.compose(symbol.upper()))
+
     @app.get("/api/participants")
     def participants_history(days: int = 250):
         """Participant-wise positioning through time, for the FII/DII view.
@@ -2249,25 +2740,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
 
     _scan_cache: dict = {}
 
-    def _disk_get(key: str, max_age_s: float):
-        """Read-through cache that survives restarts. The in-memory dict
-        only ever knew about this process; a terminal that forgets a
-        400-page annual report on restart is a terminal that refetches it."""
-        try:
-            from shunkan.store.graph import graph
-
-            return graph().cache_get(key, max_age_s)
-        except Exception:
-            return None
-
-    def _disk_put(key: str, payload, kind: str = "", ttl_s: float = 21600):
-        try:
-            from shunkan.store.graph import graph
-
-            graph().cache_put(key, payload, kind, ttl_s)
-        except Exception:
-            pass
-
     @app.get("/api/calendar")
     def calendar():
         """The expiry calendar, from the instruments dumps - real listings,
@@ -2302,464 +2774,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             "earnings": {"error": "no earnings-date source wired yet - "
                                   "refusing to guess dates money depends on"},
         })
-
-    _own_scan: dict = {"running": False}
-
-    @app.post("/api/ownership/scan")
-    def ownership_scan(universe: str = "core", limit: int = 60):
-        """Populate the ownership registry across a universe.
-
-        One shareholding filing per company, politely paced. This is what
-        turns 'which companies does LIC hold' from a two-company answer
-        into a real one - and the coverage number always travels with the
-        result, so a partial scan never reads as a full book."""
-        import threading
-        import time as _time
-
-        if _own_scan.get("running"):
-            return {"running": True, **_own_scan}
-        if universe not in HEAT_UNIVERSES:
-            raise HTTPException(400, f"universe must be one of {sorted(HEAT_UNIVERSES)}")
-        try:
-            from shunkan.data.constituents import universe as _uni
-
-            symbols = [c.symbol for c in _uni(HEAT_UNIVERSES[universe])][:limit]
-        except Exception as exc:
-            raise HTTPException(502, f"constituents unavailable: {str(exc)[:110]}") from exc
-
-        _own_scan.update({"running": True, "done": 0, "total": len(symbols),
-                          "ok": 0, "failed": 0, "universe": universe})
-
-        def run():
-            from shunkan.data.filings import latest_shareholding
-
-            for i, sym in enumerate(symbols, 1):
-                try:
-                    latest_shareholding(sym)      # persists as a side effect
-                    _own_scan["ok"] += 1
-                except Exception as exc:
-                    _own_scan["failed"] += 1
-                    _own_scan["last_error"] = f"{sym}: {str(exc)[:90]}"
-                _own_scan["done"] = i
-                _time.sleep(0.8)                  # polite to the exchange
-            _own_scan["running"] = False
-            _own_scan["finished_at"] = _now_iso()
-
-        threading.Thread(target=run, daemon=True).start()
-        return {"running": True, **_own_scan}
-
-    @app.get("/api/ownership/scan")
-    def ownership_scan_status():
-        from shunkan.data.filings import registry_stats
-
-        return _clean({**_own_scan, "registry": registry_stats()})
-
-    # -- knowledge graph ---------------------------------------------------
-
-    @app.get("/api/graph")
-    def graph_stats():
-        from shunkan.store.graph import graph
-
-        g = graph()
-        out = g.stats()
-        # Ship the health verdict WITH the counts, always. A truncated
-        # database still answers COUNT(*) with a plausible-looking number -
-        # 4,374 nodes where there had been 62,220 - so a stats block without a
-        # verdict is exactly the reassuring-but-wrong screen this codebase
-        # exists to avoid.
-        out["health"] = g.health()
-        return _clean(out)
-
-    @app.get("/api/graph/health")
-    def graph_health(deep: bool = False):
-        """Structural check. `deep=true` runs the full integrity_check.
-
-        Deliberately does NOT construct a GraphStore: opening one runs the
-        schema script, which raises on a file damaged badly enough to matter,
-        so routing this through the store would make the endpoint fail in the
-        one case it exists to report.
-        """
-        from shunkan.store.graph import check_health
-
-        return _clean(check_health(deep=deep))
-
-    @app.post("/api/graph/rebuild")
-    def graph_rebuild():
-        """Rebuild the graph from every parquet store. Seconds, idempotent."""
-        from shunkan.data.ingest import rebuild
-
-        return _clean(rebuild())
-
-    @app.get("/api/graph/resolve")
-    def graph_resolve(q: str, kind: str | None = None):
-        """The mapping service: any spelling of an entity, one canonical id."""
-        from shunkan.store.graph import graph
-
-        g = graph()
-        nid = g.resolve(q, kind)
-        return _clean({"query": q, "node_id": nid,
-                       "node": g.node(nid) if nid else None,
-                       "candidates": g.search(q, kind, 12) if not nid else []})
-
-    @app.get("/api/graph/node")
-    def graph_node(id: str, rel: str | None = None, limit: int = 200):
-        from shunkan.store.graph import graph
-
-        g = graph()
-        n = g.node(id)
-        if n is None:
-            raise HTTPException(404, f"no node {id}")
-        nb = g.neighbours(id, rel, "both", limit)
-        return _clean({"node": n, "neighbours": [vars(x) for x in nb]})
-
-    @app.get("/api/graph/coheld/{symbol}")
-    def graph_coheld(symbol: str, rel: str = "scheme_holds", limit: int = 25):
-        """What else do this stock's holders hold - crowding, in one hop."""
-        from shunkan.store.graph import graph
-
-        g = graph()
-        nid = g.resolve(symbol, "company")
-        if not nid:
-            raise HTTPException(404, f"{symbol} is not in the graph")
-        return _clean({"symbol": symbol.upper(), "rel": rel,
-                       "rows": g.co_held(nid, rel, limit)})
-
-    # -- MSCI index review -------------------------------------------------
-
-    @app.post("/api/msci/import")
-    def msci_import(source: str | None = None):
-        from shunkan.data.msci import import_msci
-
-        try:
-            return _clean(import_msci(source))
-        except DataError as exc:
-            raise HTTPException(400, str(exc)) from exc
-
-    @app.get("/api/msci/changes")
-    def msci_changes():
-        """Names the local rule engine expects to move at the next review -
-        forced passive flow, dated."""
-        from shunkan.data.msci import review_changes
-
-        try:
-            return _clean(review_changes())
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    # -- mutual funds ------------------------------------------------------
-
-    @app.post("/api/funds/import")
-    def funds_import(source: str | None = None):
-        """Pull the mfresearch pipeline's stores into Shunkan's own."""
-        from shunkan.data.funds import import_from_pipeline
-
-        try:
-            return _clean(import_from_pipeline(source))
-        except DataError as exc:
-            raise HTTPException(400, str(exc)) from exc
-
-    @app.get("/api/funds")
-    def funds_stats():
-        from shunkan.data.funds import store_stats
-
-        return _clean(store_stats())
-
-    @app.get("/api/funds/search")
-    def funds_search(q: str = "", limit: int = 40):
-        from shunkan.data.funds import search_schemes
-
-        try:
-            return {"rows": search_schemes(q, limit)}
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    @app.get("/api/funds/holders/{symbol}")
-    def funds_holders(symbol: str):
-        """Which SCHEMES hold this stock - the economic owner behind the
-        AMC name that appears in the SEBI shareholding pattern."""
-        from shunkan.data.funds import schemes_holding
-
-        try:
-            return _clean(schemes_holding(symbol))
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    @app.get("/api/funds/perf/{isin}")
-    def funds_perf(isin: str):
-        """Returns and risk computed from the fund's own NAV series, with
-        its benchmark beside it."""
-        from shunkan.data.funds import scheme_performance
-
-        try:
-            return _clean(scheme_performance(isin))
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    @app.get("/api/funds/category/{category}")
-    def funds_category(category: str, window: str = "1y"):
-        """A category ranked on one window - the quartile view."""
-        from shunkan.data.funds import category_table
-
-        try:
-            return _clean(category_table(category, window))
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    @app.get("/api/funds/{isin}")
-    def funds_detail(isin: str):
-        from shunkan.data.funds import scheme_detail
-
-        try:
-            return _clean(scheme_detail(isin))
-        except DataError as exc:
-            raise HTTPException(404, str(exc)) from exc
-
-    @app.get("/api/holder")
-    def holder_lookup(q: str):
-        """Reverse ownership: every company in the local registry this holder
-        appears in. Coverage is what has been scanned, and says so."""
-        from shunkan.data.filings import holder_positions
-
-        if len(q.strip()) < 3:
-            raise HTTPException(400, "query needs at least 3 characters")
-        return _clean(holder_positions(q.strip()))
-
-    def _split_sbo(text: str) -> list:
-        try:
-            from shunkan.store.graph import split_beneficial_owners
-
-            return split_beneficial_owners(text or "")
-        except Exception:
-            return []
-
-    _supply_builds: dict = {}
-
-    _warm: dict = {"running": False}
-
-    @app.post("/api/company/warm")
-    def warm_companies(universe: str = "core", segments: int = 1):
-        """Pre-build the structured layers for a whole universe.
-
-        Profile, filings, ownership and segments per company, written to the
-        disk cache and the graph, so every company page afterwards opens
-        from local storage. Annual reports are deliberately NOT included -
-        they are 15 MB each and change once a year, so they stay lazy."""
-        import threading
-        import time as _time
-
-        if _warm.get("running"):
-            return {"running": True, **_warm}
-        if universe not in HEAT_UNIVERSES:
-            raise HTTPException(400, f"universe must be one of {sorted(HEAT_UNIVERSES)}")
-        try:
-            from shunkan.data.constituents import universe as _uni
-
-            symbols = [c.symbol for c in _uni(HEAT_UNIVERSES[universe])]
-        except Exception as exc:
-            raise HTTPException(502, f"constituents unavailable: {str(exc)[:110]}") from exc
-
-        _warm.update({"running": True, "done": 0, "total": len(symbols),
-                      "ok": 0, "failed": 0, "universe": universe,
-                      "started": _now_iso()})
-
-        def run():
-            for i, sym in enumerate(symbols, 1):
-                try:
-                    company(sym)                     # profile + all filings
-                    if segments:
-                        company_segments(sym)        # Ind AS 108
-                    _warm["ok"] += 1
-                except Exception as exc:
-                    _warm["failed"] += 1
-                    _warm["last_error"] = f"{sym}: {str(exc)[:80]}"
-                _warm["done"] = i
-                _warm["current"] = sym
-                _time.sleep(0.4)
-            _warm["running"] = False
-            _warm["finished"] = _now_iso()
-            try:
-                from shunkan.data.ingest import rebuild
-
-                rebuild()
-            except Exception:
-                pass
-
-        threading.Thread(target=run, daemon=True).start()
-        return {"running": True, **_warm}
-
-    @app.get("/api/company/warm")
-    def warm_status():
-        return _clean(dict(_warm))
-
-    @app.get("/api/company/{symbol}/segments")
-    def company_segments(symbol: str):
-        """Ind AS 108 segment reporting from the newest quarterly filing -
-        revenue and profit by the businesses the company actually runs."""
-        import time as _time
-
-        sym = symbol.upper().replace(".NS", "")
-        ck = f"segments:{sym}"
-        disk = _disk_get(ck, 7 * 86400)
-        if disk is not None:
-            return disk
-        try:
-            from shunkan.data.indas import segments_for
-
-            out = _clean(segments_for(sym))
-        except DataError as exc:
-            out = {"error": str(exc)[:200], "symbol": sym}
-        _disk_put(ck, out, "segments", 7 * 86400)
-        return out
-
-    @app.get("/api/company/{symbol}/supply")
-    def company_supply(symbol: str, refresh: int = 0):
-        """The SPLC map, built from the company's own annual report.
-
-        Bloomberg draws this from licensed supplier/customer data. No such
-        feed exists for NSE names, so the map is EVIDENCE RETRIEVAL from
-        the filed report: every node carries the sentence it came from and
-        nothing is inferred. Downloads and parses a 200-400 page PDF, so it
-        builds in the background and the client polls."""
-        import time as _time
-        import threading
-
-        sym = symbol.upper().replace(".NS", "")
-        ck = f"supply:{sym}"
-        hit = _scan_cache.get(ck)
-        if hit and not refresh and _time.monotonic() - hit[0] < 86400:
-            return hit[1]
-        if not refresh:
-            disk = _disk_get(ck, 7 * 86400)
-            if disk is not None:
-                _scan_cache[ck] = (_time.monotonic(), disk)
-                return disk
-        b = _supply_builds.get(sym)
-        if b:
-            return {"building": True, "stage": b.get("stage", "starting"), "symbol": sym}
-        if is_offline():
-            raise HTTPException(502, "supply map needs the network")
-
-        _supply_builds[sym] = {"stage": "locating the annual report"}
-
-        def build():
-            try:
-                from shunkan.data.filings import latest_readable_report
-                from shunkan.data.supply_chain import build_supply_map
-
-                _supply_builds[sym]["stage"] = "downloading the annual report"
-                # newest READABLE, not newest: see latest_readable_report
-                ar, text, pages = latest_readable_report(sym)
-                _supply_builds[sym]["stage"] = (
-                    f"read FY{ar.get('to_year')} report ({ar.get('size')})")
-                _supply_builds[sym]["stage"] = f"reading {pages} pages"
-                name = ""
-                try:
-                    name = (_scan_cache.get(f"company:{sym}", (0, {}))[1]
-                            .get("profile", {}).get("name") or "")
-                except Exception:
-                    pass
-                m = build_supply_map(sym, text, ar["url"], pages, name)
-                out = _clean({**m.to_dict(),
-                              "report_year": f"{ar['from_year']}-{ar['to_year']}",
-                              "report_size": ar["size"],
-                              "filed": ar.get("filed"),
-                              "available_years": [f"{r['from_year']}-{r['to_year']}"
-                                                  for r in ars[:12]]})
-                _scan_cache[ck] = (_time.monotonic(), out)
-                _disk_put(ck, out, "supply", 7 * 86400)
-            except Exception as exc:
-                _scan_cache[ck] = (_time.monotonic(),
-                                   {"error": str(exc)[:200], "symbol": sym})
-            finally:
-                _supply_builds.pop(sym, None)
-
-        threading.Thread(target=build, daemon=True).start()
-        return {"building": True, "stage": "locating the annual report", "symbol": sym}
-
-    # ---- LLM extraction -------------------------------------------------
-    # Registered BEFORE /api/company/{symbol}: FastAPI matches in declaration
-    # order and the bare path would otherwise swallow /extract as a symbol.
-    # That exact bug already cost us /api/candles/scan once.
-
-    _extract_builds: dict = {}
-
-    @app.get("/api/company/{symbol}/extract")
-    def company_extract_get(symbol: str):
-        """The stored extraction for a symbol, or what it is currently doing."""
-        from shunkan.data.llm import load_extraction
-
-        sym = symbol.upper().replace(".NS", "")
-        b = _extract_builds.get(sym)
-        if b:
-            return {"building": True, "stage": b.get("stage", "starting"), "symbol": sym}
-        ex = load_extraction(sym)
-        if ex is None:
-            # "Run one from the ADMIN tab" is the right advice ONLY when a
-            # source document exists. For a company that listed weeks ago -
-            # Emmvee and PhysicsWallah both IPO'd into this index - no annual
-            # report has been filed on either exchange yet, and telling the
-            # reader to press a button that cannot succeed is worse than
-            # telling them nothing. Name which of the two cases it is.
-            reason = "no extraction stored - run one from the ADMIN tab"
-            runnable = True
-            try:
-                from shunkan.data.filings import annual_reports
-                annual_reports(sym)
-            except Exception:                                  # noqa: BLE001
-                try:
-                    from shunkan.data.bse import annual_reports as _bse_reports
-                    _bse_reports(sym)
-                except Exception:                              # noqa: BLE001
-                    runnable = False
-                    reason = ("neither NSE nor BSE lists an annual report for "
-                              f"{sym}. A company that has only just listed has "
-                              "not filed one yet, and there is nothing to "
-                              "extract from until it does.")
-            return {"symbol": sym, "extracted": False, "reason": reason,
-                    "runnable": runnable}
-        from dataclasses import asdict as _asdict
-
-        out = _asdict(ex)
-        out["extracted"] = True
-        out["counts"] = ex.counts()
-        return out
-
-    @app.post("/api/company/{symbol}/extract")
-    def company_extract_run(symbol: str):
-        """Run an extraction in the background; the client polls the GET.
-
-        Background because a 500-page download plus a medium-effort call runs
-        two to three minutes, which is well past any sane request timeout.
-        """
-        import threading
-
-        from shunkan.data.llm import extract_company, load_settings
-
-        sym = symbol.upper().replace(".NS", "")
-        if _extract_builds.get(sym):
-            return {"building": True, "stage": _extract_builds[sym].get("stage"),
-                    "symbol": sym}
-        s = load_settings()
-        if not s.enabled:
-            raise HTTPException(400, "LLM extraction is disabled - enable it in ADMIN")
-        if is_offline():
-            raise HTTPException(502, "extraction needs the network")
-        _extract_builds[sym] = {"stage": "queued"}
-
-        def run():
-            try:
-                extract_company(
-                    sym, settings=s,
-                    progress=lambda m: _extract_builds.setdefault(sym, {}).update(stage=m))
-            except Exception as exc:
-                _extract_builds[sym] = {"stage": f"failed: {str(exc)[:180]}"}
-                import time as _t
-                _t.sleep(20)   # leave the error visible to one poll cycle
-            finally:
-                _extract_builds.pop(sym, None)
-
-        threading.Thread(target=run, daemon=True).start()
-        return {"building": True, "stage": "queued", "symbol": sym}
 
     _sym_index: dict = {}
 
@@ -2808,27 +2822,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         if not term:
             return {"query": q, "matches": []}
         if not _sym_index:
-            # Tie-break by SIZE, not by ticker length. Ranking the shortest
-            # symbol first put ICICIGI above ICICIBANK - correct by string
-            # length and useless to a reader who typed "icici". BSE's scrip
-            # master carries a market cap per scrip, which is a real signal
-            # for which company someone probably meant.
-            caps: dict = {}
-            try:
-                from shunkan.data.bse import scrip_master
-
-                for row in scrip_master():
-                    sid = str(row.get("scrip_id") or "").upper().strip()
-                    try:
-                        caps[sid] = float(row.get("Mktcap") or 0)
-                    except (TypeError, ValueError):
-                        caps[sid] = 0.0
-            except Exception:                                  # noqa: BLE001
-                caps = {}          # ranking degrades to alphabetical, not broken
             for c in universe(("NIFTY500",)):
-                _sym_index[c.symbol] = (c, caps.get(c.symbol.upper(), 0.0))
+                _sym_index[c.symbol] = c
         out = []
-        for sym, (c, mcap) in _sym_index.items():
+        for sym, c in _sym_index.items():
             name = (c.name or "").upper()
             if sym == term:
                 rank = 0
@@ -2844,375 +2841,29 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 rank = 5
             else:
                 continue
-            out.append((rank, -mcap, sym, c))
-        out.sort(key=lambda r: (r[0], r[1], r[2]))
-        return {"query": q, "matches": [
-            {"symbol": sym, "name": c.name, "industry": c.industry}
-            for _, _, sym, c in out[:max(1, min(limit, 25))]]}
-
-    @app.get("/api/entity/{symbol}")
-    def entity_map(symbol: str, hops: int = 2, top: int = 20):
-        """Everything the graph knows about one entity, in one call.
-
-        The company page needs four things that used to be four round trips -
-        who it trades with, who it IS related to, what it makes and buys, and
-        who owns it. They come from different sources (BSE XBRL, an annual
-        report sentence, a mutual-fund disclosure) so each block states its
-        own provenance rather than presenting a single undifferentiated blob.
-        """
-        from shunkan.store.graph import GraphStore
-
-        g = GraphStore()
-        # Drilling from a counterparty passes the node id it was drawn with
-        # ("company:RELIANCE INTERNATIONAL") rather than a ticker, because a
-        # counterparty usually HAS no ticker. Accept both.
-        sym = symbol.replace(".NS", "")
-        nid = (sym if ":" in sym and g.node(sym)
-               else g.resolve(sym.upper(), kind="company")
-               or g.resolve(sym.upper()))
-        if not nid:
-            raise HTTPException(404, f"{sym} is not in the graph")
-        sym = sym.upper() if ":" not in sym else sym
-        node = g.node(nid) or {}
-
-        trade = g.trade_summary(nid, top=top)
-        # The cap is PER RELATION. Counts come from COUNT(*) rather than from
-        # len() of the capped list, so a truncated group reports as truncated
-        # instead of quietly redefining its own total.
-        STRUCT_CAP = 600
-        struct = g.structure(nid, limit=STRUCT_CAP)
-        true_counts = g.structure_counts(nid)
-        by_rel: dict = {}
-        for r in struct:
-            by_rel.setdefault(r["rel"], []).append(r)
-        capped = {rel: true_counts.get(rel, len(v))
-                  for rel, v in by_rel.items()
-                  if true_counts.get(rel, 0) > len(v)}
-
-        # The verbatim quote lives in edge.meta, which neighbours() drops.
-        # Query directly: a supply-chain claim without the sentence that
-        # supports it is exactly the kind of unsourced assertion this
-        # codebase refuses to render.
-        disclosed: dict = {}
-        rows = g._con.execute(
-            "SELECT e.rel, e.dst id, n.name, e.as_of, e.source, e.meta "
-            "FROM edge e JOIN node n ON n.id = e.dst "
-            "WHERE e.src = ? AND e.rel IN "
-            "('consumes','produces','sells_to','operates') "
-            "ORDER BY e.rel, n.name", (nid,)).fetchall()
-        for r in rows:
-            m = json.loads(r["meta"] or "{}")
-            disclosed.setdefault(r["rel"], []).append({
-                "id": r["id"], "name": r["name"], "quote": m.get("quote"),
-                "match": m.get("match"), "as_of": r["as_of"],
-                "source": r["source"]})
-
-        owners = [{"id": n.id, "name": n.name, "pct": n.weight, "as_of": n.as_of,
-                   "source": n.source}
-                  for n in g.neighbours(nid, rel="holds", direction="in", limit=60)]
-        schemes = [{"id": n.id, "name": n.name, "value": n.weight, "as_of": n.as_of}
-                   for n in g.neighbours(nid, rel="scheme_holds", direction="in",
-                                         limit=40)]
-
-        periods = sorted({p for side in trade.values() for r in side
-                          for p in r["periods"] if p and p != "?"},
-                         key=_period_key)
-        return {
-            "symbol": sym, "node": nid, "name": node.get("name", sym),
-            "trade": trade, "periods": periods,
-            "structure": by_rel,
-            "structure_counts": {k: true_counts.get(k, len(v))
-                                 for k, v in by_rel.items()},
-            "structure_capped": capped,
-            "structure_cap": STRUCT_CAP,
-            "disclosed": disclosed,
-            "owners": owners[:40], "schemes": schemes,
-            "sources": {
-                "trade": "BSE related-party XBRL (SEBI LODR Reg 23(9)) — "
-                         "half-yearly, frozen at Sep 2024",
-                "structure": "BSE related-party XBRL — relationship as filed",
-                "disclosed": "the company's own annual report,every node quoted",
-                "owners": "NSE shareholding XBRL / mutual-fund disclosures",
-            },
-        }
-
-    @app.get("/api/entity/{symbol}/trail")
-    def entity_trail(symbol: str, hops: int = 2, max_nodes: int = 300,
-                     rels: str = ""):
-        """The multi-hop walk, for drawing. Node cap is reported, not hidden."""
-        from shunkan.store.graph import GraphStore
-
-        g = GraphStore()
-        sym = symbol.replace(".NS", "")
-        nid = (sym if ":" in sym and g.node(sym)
-               else g.resolve(sym.upper(), kind="company")
-               or g.resolve(sym.upper()))
-        if not nid:
-            raise HTTPException(404, f"{sym} is not in the graph")
-        rel_t = tuple(r for r in rels.split(",") if r) or None
-        return g.trail(nid, hops=max(1, min(hops, 3)), rels=rel_t,
-                       max_nodes=max(20, min(max_nodes, 800)))
-
-    @app.get("/api/admin/llm")
-    def admin_llm_get():
-        """Settings, provider catalogue and spend. Never returns the key."""
-        from dataclasses import asdict as _asdict
-
-        from shunkan.data.llm import (EFFORTS, PROVIDERS, key_fingerprint,
-                                      ledger_stats, load_settings, stored_symbols)
-
-        s = load_settings()
-        return {
-            "settings": _asdict(s),
-            "key": key_fingerprint(s.provider),      # "…8e4c" or "" - never the key
-            "key_set": bool(key_fingerprint(s.provider)),
-            "providers": {k: {"models": v["models"], "env": v["env"],
-                              "base_url": v["base_url"]}
-                          for k, v in PROVIDERS.items()},
-            "efforts": EFFORTS,
-            "problems": s.validate(),
-            "usage": ledger_stats(),
-            "extracted": stored_symbols(),
-        }
-
-    @app.post("/api/admin/llm")
-    async def admin_llm_set(request: Request):
-        """Update settings and/or the API key. The key goes to credentials.json
-        at 0600 and never into llm.json, which is world-readable by design."""
-        from dataclasses import asdict as _asdict
-
-        from shunkan.data.llm import (key_fingerprint, load_settings,
-                                      save_settings, set_api_key)
-
-        body = await request.json()
-        key = (body.pop("api_key", "") or "").strip()
-        if key:
-            set_api_key(key, body.get("provider") or load_settings().provider)
-        try:
-            s = save_settings(**{k: v for k, v in body.items()})
-        except Exception as exc:
-            raise HTTPException(400, str(exc)) from exc
-        return {"ok": True, "settings": _asdict(s), "key": key_fingerprint(s.provider)}
-
-    @app.post("/api/admin/llm/test")
-    def admin_llm_test():
-        """Cheap round-trip, so a bad key fails in two seconds rather than
-        after a 500-page download."""
-        from shunkan.data.llm import test_connection
-
-        try:
-            return test_connection()
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)[:300]}
-
-    @app.get("/api/admin/llm/ledger")
-    def admin_llm_ledger(limit: int = 100):
-        from shunkan.data.llm import ledger, ledger_stats
-
-        return {"rows": ledger(limit), "stats": ledger_stats()}
-
-    @app.get("/api/company/{symbol}")
-    def company(symbol: str):
-        """Company intelligence, Bloomberg-DES style, honestly sourced.
-
-        Everything here names where it came from. The two things a
-        Bloomberg carries that no free source publishes structured - the
-        holder-level registry and the supplier/customer graph - come back
-        as REFUSALS with reasons, not as invented arrows. The business
-        summary is where the raw-material-to-end-user story lives for most
-        names, and it is quoted as the source text, not paraphrased into
-        false precision."""
-        import time as _time
-
-        sym = symbol.upper().replace(".NS", "")
-        ck = f"company:{sym}"
-        hit = _scan_cache.get(ck)
-        if hit and _time.monotonic() - hit[0] < 3600:
-            return hit[1]
-        disk = _disk_get(ck, 6 * 3600)
-        if disk is not None:
-            _scan_cache[ck] = (_time.monotonic(), disk)
-            return disk
-        if is_offline():
-            raise HTTPException(502, "company intelligence needs the network "
-                                     "(SHUNKAN_OFFLINE=1 is set)")
-        import yfinance as yf
-
-        out: dict = {"symbol": sym}
-        t = yf.Ticker(f"{sym}.NS")
-        try:
-            info = t.info or {}
-            if not info.get("longName"):
-                raise DataError(f"Yahoo has no profile for {sym}.NS")
-        except Exception as exc:
-            raise HTTPException(502, f"profile unavailable: {str(exc)[:120]}") from exc
-
-        out["profile"] = _clean({
-            "name": info.get("longName"),
-            "yahoo_sector": info.get("sector"),
-            "yahoo_industry": info.get("industry"),
-            "hq": ", ".join(x for x in (info.get("city"), info.get("state"),
-                                        info.get("country")) if x),
-            "employees": info.get("fullTimeEmployees"),
-            "website": info.get("website"),
-            "market_cap": info.get("marketCap"),
-            "trailing_pe": info.get("trailingPE"),
-            "price_to_book": info.get("priceToBook"),
-            "dividend_yield_pct": info.get("dividendYield"),
-            "beta": info.get("beta"),
-            "52w_low": info.get("fiftyTwoWeekLow"),
-            "52w_high": info.get("fiftyTwoWeekHigh"),
-            "source": "Yahoo Finance company profile",
-        })
-        out["business"] = {
-            "summary": info.get("longBusinessSummary")
-                       or "no business description published",
-            "source": "Yahoo Finance longBusinessSummary, quoted verbatim",
-        }
-        out["management"] = {
-            "officers": [{"name": o.get("name"), "title": o.get("title"),
-                          "age": o.get("age"),
-                          "pay": o.get("totalPay")}
-                         for o in (info.get("companyOfficers") or [])[:12]],
-            "source": "Yahoo Finance companyOfficers",
-        }
-        # The holder registry: SEBI's quarterly shareholding pattern, filed as
-        # XBRL. This view used to refuse a holder table for want of a source -
-        # the source turned out to be public all along, so the refusal is
-        # retired and the exchange filing is what renders. Yahoo's estimate
-        # stays only as the fallback when a filing cannot be read.
-        ins = info.get("heldPercentInsiders")
-        inst = info.get("heldPercentInstitutions")
-        try:
-            from shunkan.data.filings import latest_shareholding
-
-            sh = latest_shareholding(sym)
-            # NOT `t` - that is the yfinance Ticker this function still needs
-            # for the financials below. Shadowing it silently replaced every
-            # company's statements with an AttributeError.
-            tot = sh.totals
-            out["ownership"] = _clean({
-                # SEBI's tree: promoter + public = 100, and public CONTAINS
-                # the institutions. Serving them as three peers is what put
-                # this panel past 100% before.
-                "promoter_pct": tot.get("promoter"),
-                "public_pct": tot.get("public"),
-                "inst_domestic_pct": tot.get("inst_domestic"),
-                "inst_foreign_pct": tot.get("inst_foreign"),
-                "non_institutions_pct": tot.get("non_institutions"),
-                "non_promoter_non_public_pct": tot.get("non_promoter_non_public"),
-                "as_of": sh.as_of,
-                "total_shares": sh.total_shares,
-                "categories": sh.categories,
-                "holders": [{"name": h.name, "bucket": h.bucket,
-                             "category": h.category, "kind": h.kind,
-                             "shares": h.shares, "pct": h.pct,
-                             "pledged_pct": h.pledged_pct,
-                             "beneficial_owner": h.beneficial_owner,
-                             # split the same way the graph splits it, so a
-                             # family reads as people rather than one string
-                             "beneficial_owners": _split_sbo(h.beneficial_owner)}
-                            for h in sh.holders],
-                "source": f"NSE shareholding pattern XBRL, {sh.as_of}",
-                "source_url": sh.source_url,
-                "label_note": ("SEBI LODR Reg 31, filed quarterly. Promoter + "
-                               "public sum to 100; the institutional splits sit "
-                               "INSIDE public. Beneficial owners come from the "
-                               "filing's own SBO declarations (Companies Act s.90)."),
-            })
-        except Exception as exc:
-            out["ownership"] = _clean({
-                "promoter_pct": ins * 100 if ins is not None else None,
-                "public_pct": ((1 - ins) * 100 if ins is not None else None),
-                "inst_domestic_pct": None, "inst_foreign_pct": None,
-                "holders": [],
-                "source": "Yahoo Finance estimate (exchange filing unavailable)",
-                "label_note": f"NSE filing unreadable: {str(exc)[:110]}",
-            })
-        try:
-            fin = t.financials
-            rows = {}
-            for label, key in (("revenue", "Total Revenue"),
-                               ("operating_income", "Operating Income"),
-                               ("net_income", "Net Income"),
-                               ("ebitda", "EBITDA")):
-                if key in fin.index:
-                    rows[label] = {str(c.date()): _clean(float(v))
-                                   for c, v in fin.loc[key].items() if pd.notna(v)}
-            margins = {}
-            rev = rows.get("revenue", {})
-            for y, r in rev.items():
-                ni = rows.get("net_income", {}).get(y)
-                if r and ni is not None:
-                    margins[y] = round(ni / r * 100, 2)
-            out["financials"] = {
-                "annual": rows,
-                "net_margin_pct": margins,
-                "source": "Yahoo Finance annual statements",
-                "note": "net margin computed here from the two rows above",
-            }
-        except Exception as exc:
-            out["financials"] = {"error": f"statements unavailable: {str(exc)[:100]}"}
-
-        try:
-            from shunkan.data.constituents import universe as _uni
-
-            cons = _uni(("NIFTY500",))
-            mine = next((c for c in cons if c.symbol == sym), None)
-            if mine is None or not mine.industry:
-                raise DataError(f"{sym} not in NIFTY500 list - no NSE industry peers")
-            peer_syms = [c.symbol for c in cons
-                         if c.industry == mine.industry and c.symbol != sym][:24]
-            changes = _bulk_day_change([f"{x}.NS" for x in peer_syms]) if peer_syms else {}
-            out["peers"] = {
-                "nse_industry": mine.industry,
-                "rows": [{"symbol": x,
-                          "price": changes.get(x, (None, None))[0],
-                          "chg_pct": changes.get(x, (None, None))[1]}
-                         for x in peer_syms],
-                "source": "NSE NIFTY500 constituent taxonomy + bulk quotes",
-            }
-        except Exception as exc:
-            out["peers"] = {"error": str(exc)[:120]}
-
-        try:
-            from shunkan.data.msci import status_for
-
-            out["msci"] = status_for(sym)
-        except Exception:
-            out["msci"] = None
-
-        # The rest of the compelled record. Each block fails to a named
-        # reason on its own, so one dead endpoint cannot blank the page.
-        from shunkan.data import filings as _f
-
-        for key, fn in (("insider", lambda: _f.insider_trades(sym, 40)),
-                        ("board_meetings", lambda: _f.board_meetings(sym, 12)),
-                        ("corporate_actions", lambda: _f.corporate_actions(sym, 15)),
-                        ("credit_ratings", lambda: _f.credit_ratings(sym, 10)),
-                        ("pledge", lambda: _f.promoter_pledge(sym)),
-                        ("quarterly", lambda: _f.quarterly_results(sym, 8)),
-                        ("announcements", lambda: _f.announcements(sym, 25))):
+            out.append((rank, sym, c))
+        # A plugin row with a numeric `rank` breaks ties within its match
+        # tier (lower first); ticker order is the fallback.
+        matched = {sym for _, sym, _ in out}
+        tie: dict = {}
+        extra: list = []
+        seen = set(matched)
+        for fn in ext.symbol_sources:
             try:
-                out[key] = fn()
-            except Exception as exc:
-                out[key] = {"error": str(exc)[:140]}
-
-        out["supply_chain"] = {
-            "hint": "GET /api/company/{symbol}/supply — built from the filed "
-                    "annual report, every node quoting its sentence",
-        }
-        # The as-of every Yahoo figure on this page is stamped with. Without
-        # it the browser can only print its own clock, and this response is
-        # served from a 1-hour memory cache and a 6-hour disk cache - so a
-        # page painted at 16:00 could stamp "FETCHED 16:00" over numbers
-        # fetched at 10:00. Stamped BEFORE the caches are written, so a cache
-        # hit reports when the data was fetched and not when it was replayed.
-        out["fetched_at"] = datetime.now(timezone.utc).isoformat()
-        out = _clean(out)
-        _scan_cache[ck] = (_time.monotonic(), out)
-        _disk_put(ck, out, "company", 6 * 3600)
-        return out
+                for r in fn(q, limit):
+                    s, rk = r.get("symbol"), r.get("rank")
+                    if s in matched:
+                        if isinstance(rk, (int, float)):
+                            tie.setdefault(s, float(rk))
+                    elif s not in seen:
+                        extra.append({k: v for k, v in r.items() if k != "rank"})
+                        seen.add(s)
+            except Exception:
+                continue
+        out.sort(key=lambda x: (x[0], tie.get(x[1], 0.0), x[1]))
+        rows = [{"symbol": sym, "name": c.name, "industry": c.industry}
+                for _, sym, c in out] + extra
+        return {"query": q, "matches": rows[:max(1, min(limit, 25))]}
 
     def _maybe_holders_count(t) -> float | None:
         try:
@@ -3221,44 +2872,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         except Exception:
             return None
 
-    HEAT_UNIVERSES = {
-        "core":     ("NIFTY50", "BANKNIFTY"),
-        "next50":   ("NIFTYNEXT50",),
-        "n100":     ("NIFTY100",),
-        "n200":     ("NIFTY200",),
-        "n500":     ("NIFTY500",),
-        "mid150":   ("MIDCAP150",),
-        "small250": ("SMALLCAP250",),
-    }
-
     _heat_builds: dict = {}
-
-    def _bulk_day_change(ns_symbols: list[str], progress=None) -> dict:
-        """Last close vs previous close for MANY symbols, chunked at 80 per
-        Yahoo call - one 500-ticker call hangs on throttling (measured 3min+),
-        chunks run ~3s each. Returns {SYM: (price, chg_pct)}."""
-        import yfinance as yf
-
-        out: dict = {}
-        for i in range(0, len(ns_symbols), 80):
-            chunk = ns_symbols[i:i + 80]
-            try:
-                data = yf.download(chunk, period="5d", interval="1d",
-                                   group_by="ticker", threads=True,
-                                   progress=False, auto_adjust=False)
-            except Exception:
-                continue
-            for sym in chunk:
-                try:
-                    closes = data[sym]["Close"].dropna()
-                    if len(closes) >= 2:
-                        last, prev = float(closes.iloc[-1]), float(closes.iloc[-2])
-                        out[sym.replace(".NS", "").upper()] = (last, (last / prev - 1) * 100)
-                except (KeyError, IndexError, TypeError):
-                    continue
-            if progress:
-                progress(min(i + 80, len(ns_symbols)))
-        return out
 
     @app.get("/api/heatmap")
     def heatmap(universe: str = "core"):
@@ -3426,6 +3040,14 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
 
         return _clean(straddle_path(symbol.upper()))
 
+    @app.get("/api/oi_eod/{symbol}")
+    def oi_eod_endpoint(symbol: str, expiry: str | None = None):
+        """End-of-day OI by strike, a series' OI through its life, and the ATM
+        straddle by session - all from the bhavcopies on disk."""
+        from shunkan.analytics import oi_eod
+
+        return _clean(oi_eod.view(symbol, expiry))
+
     @app.get("/api/candles/scan")
     def candles_scan():
         """Today's patterns across the NIFTY50+BANKNIFTY universe plus the
@@ -3501,9 +3123,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         cands = [sym]
         alias = INDEX_ALIASES.get(sym)
         if alias:
-            cands.append(alias.replace("^", "_").replace("=", "_"))
+            cands.append(alias)
         for c in cands:
-            f = STORE_DIR / "history" / f"{c}.parquet"
+            f = history_file(STORE_DIR / "history", c)
             if f.exists():
                 df = pd.read_parquet(f).sort_values("date")
                 df["date"] = pd.to_datetime(df["date"])
@@ -3572,6 +3194,17 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             pass
         try:
             c = get_chain(sym)
+            if c.session is not None:
+                from shunkan.data import events_calendar as cal
+                from shunkan.markets import now_ist
+                from shunkan.store.store import STORE_DIR
+
+                now = now_ist()
+                last = cal.prev_session(now.date(), _cached_hols(STORE_DIR, now))
+                if c.session < last:
+                    raise DataError(f"the latest F&O bhavcopy on disk is {c.session:%d-%b-%Y} "
+                                    f"and the last session was {last:%d-%b-%Y}; no positioning "
+                                    "vote from a stale chain")
             a = analyze_chain(c)
             model_oi = c.is_model
             out["positioning"] = {
@@ -3583,8 +3216,6 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 "straddle": a.straddle_price,
                 "expected_move_pct": a.expected_move_pct,
             }
-            vote("positioning", a.bias, a.bias_reason,
-                 flag="MODEL OI — verify on the 09:20 live chain" if model_oi else "")
             if hist is not None:
                 v = analyze_vol(c, hist)
                 s1 = a.atm_iv / math.sqrt(252.0) if a.atm_iv else float("nan")
@@ -3597,8 +3228,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                     if not math.isnan(s1) else None,
                     "iv_source": c.source,
                 }
+            vote("positioning", a.bias, a.bias_reason,
+                 flag="MODEL OI — verify on the 09:20 live chain" if model_oi else
+                 f"end of day {c.session:%d-%b-%Y} bhavcopy, not live" if c.session else "")
         except (DataError, ValueError) as exc:
             out["positioning"] = {"error": str(exc)}
+            out.pop("vol", None)
 
         # -- quant reads (all real price history) ---------------------------
         if hist is not None:
@@ -3716,7 +3351,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         grid = np.linspace(f.strikes.min(), f.strikes.max(), 120)
         return _clean({
             "symbol": c.symbol, "expiry": str(c.expiry), "forward": f.forward,
-            "t_years": f.t_years, "source": c.source, "is_model": c.is_model,
+            "t_years": f.t_years, "source": c.source, "basis": _basis(c),
+            "is_model": c.is_model,
             "params": {"alpha": f.alpha, "beta": f.beta, "rho": f.rho, "nu": f.nu},
             "fit": {"rmse_vol_points": f.rmse_vol_points,
                     "max_error_vol_points": f.max_error_vol_points,
@@ -3760,8 +3396,9 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                            rho=max(-0.99, min(rho, 0.99)))
         except (DataError, ValueError) as exc:
             raise HTTPException(502, str(exc)) from exc
+        word = "end-of-day" if c.session else "live"
         return _clean({
-            "symbol": c.symbol, "spot": h.spot, "source": c.source,
+            "symbol": c.symbol, "spot": h.spot, "source": c.source, "basis": _basis(c),
             "v0": h.v0, "kappa": h.kappa, "theta": h.theta, "xi": h.xi,
             "rho": h.rho, "feller_ok": h.feller_ok,
             "horizon_days": h.horizon, "n_paths": h.n_paths,
@@ -3774,12 +3411,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             "prov": {
                 "fan": prov(
                     "dS = μS dt + √V S dW₁ ; dV = κ(θ−V)dt + ξ√V dW₂ ; corr(dW₁,dW₂)=ρ",
-                    {"v0 = ATM_IV²": (f"{h.v0:.4f}", f"live ATM IV {a.atm_iv:.1%} · {c.source}"),
+                    {"v0 = ATM_IV²": (f"{h.v0:.4f}", f"{word} ATM IV {a.atm_iv:.1%} · {c.source}"),
                      "κ / θ / ξ / ρ": f"{h.kappa} / {h.theta:.3f} / {h.xi} / {h.rho}",
                      "Feller 2κθ ≥ ξ²": "satisfied" if h.feller_ok else "VIOLATED"},
                     c.source,
-                    method="full-truncation Euler, 1/252 steps; v0 anchored to the "
-                    "live chain, other parameters are user-set model inputs",
+                    method=f"full-truncation Euler, 1/252 steps; v0 anchored to the "
+                    f"{word} chain, other parameters are user-set model inputs",
                     caveat="an uncalibrated Heston is a scenario machine, not a "
                     "forecast — fit κ/θ/ξ/ρ to the smile before quoting it",
                 ),
@@ -3866,8 +3503,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             raise HTTPException(400, "symbols required, comma-separated")
         if fmt not in ("csv", "parquet"):
             raise HTTPException(400, "fmt must be csv or parquet")
-        src_name = "synthetic-demo" if is_offline() else (
-            getattr(provider, "broker_name", "") or "yahoo/nse")
+        src_name = "synthetic-demo" if is_offline() else history_source(provider)
 
         frames, failed = [], []
         for s in syms:
@@ -3953,12 +3589,12 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                                failed=[], current="",
                                started_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                finished_at=None)
-        src = (getattr(provider, "broker_name", "") or "yahoo/nse")
+        src = history_source(provider)
         archive = HistoryArchive()
 
         def _pull(sym: str):
             h = provider.history(sym, period="max", interval="1d")
-            archive.upsert(sym, h, src)
+            archive.upsert(sym, h, src, full=True)
 
         async def job():
             for sym in symbols:
@@ -3998,7 +3634,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             return _clean({"ok": False, "error": str(exc), "line": exc.line})
 
         out = {
-            "ok": True, "symbol": req.symbol.upper(),
+            "ok": True, "symbol": req.symbol.upper(), **_data_tag(len(hist), req.interval),
             "plots": [{"title": p["title"], "color": p["color"], "panel": p["panel"],
                        "points": _series(p["values"].dropna())} for p in r.plots],
             "hlines": r.hlines, "variables": r.variables,
@@ -4007,8 +3643,15 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         if r.signal is not None:
             bt = run_backtest(hist, r.signal, BacktestConfig(),
                               symbol=req.symbol, strategy_name="shun-script")
+            trials.record(_tkey(req.symbol), {"kind": "script", "interval": req.interval,
+                                       "period": req.period,
+                                       "code": hashlib.sha256(req.code.encode()).hexdigest()},
+                          bt.metrics().get("sharpe"))
+            out["trials"] = _trials_out(trials, _tkey(req.symbol))
             pos = r.signal
-            flips = pos[pos.diff().fillna(0) != 0]
+            # Markers sit where the engine fills: the close after the signal bar.
+            fills = pos.shift(1).fillna(0.0)
+            flips = fills[fills.diff().fillna(0) != 0]
             out["markers"] = [
                 {"time": str(t)[:10], "dir": int(v)} for t, v in flips.items()
             ][-120:]
@@ -4042,9 +3685,17 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         except (DataError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
         edge = r.acc_test - r.baseline_test
+        sharpe = _ml_sharpe(r, req.symbol)
+        trials.record(_tkey(req.symbol), {"kind": "ml", "model": r.model, "features": sorted(r.features),
+                                   "horizon": r.horizon, "test_split": req.test_split,
+                                   "period": req.period, "start": req.start, "end": req.end},
+                      sharpe)
         return _clean({
+            **_data_tag(len(hist)),
+            "trials": _trials_out(trials, _tkey(req.symbol)), "test_sharpe": sharpe,
             "model": r.model, "symbol": req.symbol.upper(), "features": r.features,
             "horizon": r.horizon, "n_train": r.n_train, "n_test": r.n_test,
+            "purged": r.purged, "embargo": r.embargo,
             "acc_train": r.acc_train, "acc_test": r.acc_test,
             "baseline_test": r.baseline_test, "edge": edge,
             "up_ret_test": r.up_ret_test, "down_ret_test": r.down_ret_test,
@@ -4055,8 +3706,10 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             "elapsed_ms": r.elapsed_ms,
             "prov": {
                 "accuracy": prov(
-                    "direction accuracy on a strictly chronological test split",
+                    "direction accuracy on a strictly chronological test split, "
+                    "train labels that reach into the test window purged",
                     {"train rows": r.n_train, "test rows": r.n_test,
+                     "purged + embargo": f"{r.purged} + {r.embargo} rows",
                      "majority baseline": f"{r.baseline_test:.1%}",
                      "horizon": f"{r.horizon} sessions"},
                     f"{req.period} daily history via the active provider",
@@ -4089,7 +3742,11 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         from shunkan.backtest.validate import trials_of
 
         t = trials_of(res)
+        for p, sharpe in res.evaluations:
+            trials.record(_tkey(req.symbol), {"kind": "preset", "strategy": strat.name,
+                                       "params": p, "period": req.period}, sharpe)
         return _clean({
+            **_data_tag(len(hist)),
             "symbol": res.symbol, "strategy": res.strategy,
             "trials": {"n": t.n_trials, "sharpe_std": t.sharpe_std,
                        "source": t.source},
@@ -4200,7 +3857,8 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
                 continue
             i = int(np.argmin(np.abs(c.strikes - inst.strike)))
             if abs(float(c.strikes[i]) - inst.strike) < 1e-6:
-                prices[key] = float(c.call_ltp[i] if inst.kind == "CE" else c.put_ltp[i])
+                px = float(c.call_ltp[i] if inst.kind == "CE" else c.put_ltp[i])
+                prices[key] = px if px > 0 else float("nan")
 
         risk = book_greeks(portfolio.positions.values(), chains)
         risk["summary"] = describe(risk["net"])
@@ -4491,13 +4149,13 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         path = _layouts_path()
         if path.exists():
             try:
-                return json.loads(path.read_text())
+                return json.loads(path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, OSError):
                 return {}
         legacy = APP_DIR / "layout.json"
         if legacy.exists():
             try:
-                return {"main": json.loads(legacy.text() if False else legacy.read_text())}
+                return {"main": json.loads(legacy.text() if False else legacy.read_text(encoding="utf-8"))}
             except (json.JSONDecodeError, OSError):
                 pass
         return {}
@@ -4510,14 +4168,59 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
     def get_layout(name: str = "main"):
         return _load_layouts().get(name) or {"widgets": None}
 
-    @app.post("/api/layout")
-    def save_layout(body: dict, name: str = "main"):
+    layouts_lock = threading.Lock()
+
+    def _layouts_for_write() -> dict:
+        """Every layout, or a 409: a file that cannot be read is never written
+        over, so the layouts in it are not lost to the next save."""
+        path = _layouts_path()
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as exc:
+                raise HTTPException(409, f"{path.name} could not be read ({exc}); nothing was "
+                                         "saved, so the layouts in it are kept") from exc
+            if not isinstance(data, dict):
+                raise HTTPException(409, f"{path.name} is not a name -> layout map; nothing was saved")
+            return data
+        return _load_layouts()
+
+    def _write_layouts(all_: dict) -> None:
         from shunkan.config import ensure_dirs
 
         ensure_dirs()
-        all_ = _load_layouts()
-        all_[name] = body
-        _layouts_path().write_text(json.dumps(all_, indent=2))
+        path = _layouts_path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(all_, indent=2))
+        tmp.replace(path)
+
+    @app.post("/api/layout")
+    def save_layout(body: dict, name: str = "main"):
+        """The workspace's layout. The Lab's panes are saved apart
+        (/api/layout/lab), so a body without them keeps the stored ones."""
+        with layouts_lock:
+            all_ = _layouts_for_write()
+            prev = all_.get(name)
+            if "lab" not in body and isinstance(prev, dict) and "lab" in prev:
+                body = {**body, "lab": prev["lab"]}
+            all_[name] = body
+            _write_layouts(all_)
+        return {"ok": True, "name": name}
+
+    @app.post("/api/layout/lab")
+    def save_layout_lab(body: dict, name: str = "main"):
+        """The Lab's pane sizes, collapsed panels and pins, merged into the
+        named layout: the widgets, channels and models stay as stored."""
+        lab = {"sizes": {str(k): v for k, v in (body.get("sizes") or {}).items()
+                         if isinstance(v, (int, float)) and not isinstance(v, bool)},
+               "collapsed": {str(k): bool(v) for k, v in (body.get("collapsed") or {}).items()},
+               "pins": ([p for p in body["pins"] if isinstance(p, str)][:24]
+                        if isinstance(body.get("pins"), list) else None)}
+        with layouts_lock:
+            all_ = _layouts_for_write()
+            cur = all_.get(name) if isinstance(all_.get(name), dict) else {"widgets": None}
+            all_[name] = {**cur, "lab": lab}
+            _write_layouts(all_)
         return {"ok": True, "name": name}
 
     @app.delete("/api/layout")
@@ -4549,7 +4252,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         if not path.exists():
             return {}
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError) as exc:
             # Returning {} here made every saved view VANISH with no stated
             # cause, and the next save silently overwrote whatever survived.
@@ -4802,6 +4505,22 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
         finally:
             hub.detach(ws)
 
+    for r in ext.routers:
+        app.include_router(r)
+    from shunkan.server import routes_options
+
+    app.include_router(routes_options.router(trials, None if is_offline() else APP_DIR / "lab" / "options"))
+    from shunkan.server import routes_intraday
+    app.include_router(routes_intraday.router(_lab))
+    from shunkan.server import routes_forward
+    app.include_router(routes_forward.build(_lab))
+    for name, directory in ext.statics:
+        app.mount(f"/plugins/{name}", StaticFiles(directory=directory), name=f"plugin-{name}")
+
+    @app.get("/api/plugins")
+    def plugin_views():
+        return [v.as_dict() for v in ext.views]
+
     # -- static frontend --------------------------------------------------------
 
     if STATIC_DIR.exists():
@@ -4825,7 +4544,7 @@ def create_app(access_token: str = "", allowed_hosts: tuple[str, ...] = ()) -> F
             changes exactly when the bytes do - and never otherwise, which
             keeps the caching that the version parameter was there to buy.
             """
-            html = (STATIC_DIR / "index.html").read_text()
+            html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
             for asset in ("app.js", "styles.css", "viz3d.js"):
                 path = STATIC_DIR / asset
                 if not path.exists():
@@ -4852,10 +4571,44 @@ def _load_chart_configs() -> dict:
     path = APP_DIR / "chart_configs.json"
     if path.exists():
         try:
-            return json.loads(path.read_text())
+            return json.loads(path.read_text(encoding="utf-8"))
         except (json.JSONDecodeError, OSError):
             pass
     return {}
+
+
+def _data_tag(bars: int, interval: str = "1d") -> dict:
+    if is_offline():
+        return {"synthetic": True,
+                "data_note": "Synthetic prices: offline mode generates random-walk data, "
+                             "so these results say nothing about any market. "
+                             "Set SHUNKAN_OFFLINE=0 for real history."}
+    return {"synthetic": False, "data_note": f"{bars:,} {interval} bars of real history."}
+
+
+def _ml_sharpe(r, symbol: str) -> float | None:
+    """A fit's test-segment Sharpe, the number the trial ledger keeps for it:
+    one return per `horizon` bars, annualised at the market's bars a year
+    divided by the horizon. A fit is a look at the data, so it is counted."""
+    import numpy as np
+
+    from shunkan.analytics.stats import sharpe
+    from shunkan.markets import resolve
+
+    eq = np.asarray(r.equity_model, dtype=float)
+    if eq.size < 2:
+        return None
+    try:
+        ppy = resolve(symbol).periods_per_year
+    except ValueError:
+        ppy = 252
+    prev = np.concatenate([[1.0], eq[:-1]])
+    return sharpe(pd.Series(eq / prev - 1.0), periods_per_year=ppy / max(r.horizon, 1))
+
+
+def _trials_out(ledger, symbol: str) -> dict:
+    t = ledger.trials(symbol)
+    return {"n": t.n_trials, "source": t.source}
 
 
 def _pip_size(symbol: str) -> float:
@@ -4893,15 +4646,31 @@ def _exit_breakdown(trades) -> dict:
     return out
 
 
-def _series(series) -> list[dict]:
-    ts = [int(t.timestamp()) for t in series.index]
-    vals = series.tolist()
-    return [{"time": ts[i], "value": _clean(float(vals[i]))} for i in range(len(ts))]
+def _epoch_seconds(index) -> _Column:
+    """int(Timestamp.timestamp()) of every stamp (naive stamps read as UTC),
+    without building a Timestamp per bar."""
+    ns = pd.DatetimeIndex(index).as_unit("ns").asi8
+    sec = ns // 1_000_000_000
+    return _Column(np.where((ns < 0) & (ns % 1_000_000_000 != 0), sec + 1, sec).tolist())
 
 
-def _band(index, values) -> list[dict]:
-    ts = [int(t.timestamp()) for t in index]
-    return [{"time": ts[i], "value": _clean(float(values[i]))} for i in range(len(values))]
+def _line(index, values) -> dict:
+    """A chart line as columns, {"time": [...], "value": [...]}, NaN and inf
+    as None. One dict per point made a 450k-bar curve 900k Python objects to
+    build and encode; the front end zips the columns back (app.js linePts)."""
+    v = np.asarray(values, dtype=np.float64)
+    vals = v.tolist()
+    for i in np.flatnonzero(~np.isfinite(v)):
+        vals[i] = None
+    return {"time": _epoch_seconds(index), "value": _Column(vals)}
+
+
+def _series(series) -> dict:
+    return _line(series.index, series.to_numpy(dtype=np.float64))
+
+
+def _band(index, values) -> dict:
+    return _line(index, values)
 
 
 class TickHub:
@@ -4954,6 +4723,8 @@ class TickHub:
         client.push({
             "type": "hello",
             "live": self.feed.live,
+            "feed": self.feed.kind,
+            "reason": self.feed.reason,
             "symbols": subscribed,
         })
         self._senders[ws] = (client, asyncio.create_task(self._drain(ws, client)))

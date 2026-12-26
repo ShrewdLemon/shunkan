@@ -280,8 +280,20 @@ def calibrate_chain(chain, beta: float = 0.5, rate: float = 0.065) -> SABRFit:
             "the generator's parameters and render them as market structure"
         )
 
-    chain.ensure_iv(rate)
     strikes = np.asarray(chain.strikes, dtype=np.float64)
+    if chain.session is not None:
+        if chain.forward is None or not np.isfinite(chain.forward):
+            raise ValueError(f"the {chain.session:%d-%b-%Y} bhavcopy gives no forward for "
+                             f"{chain.symbol} {chain.expiry:%d-%b-%Y}, so no IV was solved")
+        forward = float(chain.forward)
+        otm_is_call = strikes >= forward
+        oi = np.where(otm_is_call, chain.call_oi, chain.put_oi)
+        iv = np.where(otm_is_call, chain.call_iv, chain.put_iv).astype(np.float64)
+        return calibrate_sabr(forward=forward, strikes=strikes, market_iv=iv,
+                              t_years=float(chain.t_years), beta=beta,
+                              weights=np.maximum(oi, 0.0), n_available=len(strikes))
+
+    chain.ensure_iv(rate)
     # Forward, not spot: the smile is quoted against what the underlying is
     # worth at expiry, and on a 7% rate a weekly is already a few points away.
     forward = float(chain.spot) * float(np.exp(rate * max(chain.t_years, 0.0)))

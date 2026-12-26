@@ -103,7 +103,8 @@ const cls = (v) => (v == null || isNaN(v) ? "" : v >= 0 ? "up" : "down");
 const dp = (v) => (Math.abs(v) < 100 ? 2 : Math.abs(v) < 1000 ? 1 : 0);
 
 function toast(msg, kind = "") {
-  const t = elv("div", `toast ${kind}`, msg);
+  const t = elv("div", `toast ${kind}`);
+  t.textContent = msg;
   $("#toasts").appendChild(t);
   setTimeout(() => { t.style.opacity = "0"; t.style.transition = "opacity .4s"; }, 5200);
   setTimeout(() => t.remove(), 5700);
@@ -321,12 +322,12 @@ const state = {
   view: "pulse", symbol: "NIFTY", chartPeriod: "6mo",
   chartType: "candles", chartInterval: "1d", chartIndicators: [],
   timers: new Map(), tickStore: new Map(),
-  // `feedClaim` is what the server said the feed IS (kite | demo | null).
+  // `feedClaim` is what the server said the feed IS (kite | demo | none | null).
   // `lastTickAt` is what we have actually SEEN. The badge is derived from both,
   // because the server stamps live=true when the ticker constructs, not when a
   // tick arrives: a dead token used to show a pulsing green LIVE all session
   // next to a tick counter stuck on zero.
-  feedClaim: null, tickCount: 0, lastTickAt: null,
+  feedClaim: null, feedReason: "", eod: null, tickCount: 0, lastTickAt: null,
   // Declared, not implied. It is read in three places but was only ever
   // assigned by ws.onopen/onclose, so before the first socket event it was
   // undefined and worked purely because undefined is falsy.
@@ -392,6 +393,9 @@ const VIEWS = [
   { id: "tape",      code: "TPE", label: "Tape" },
   { id: "portfolio", code: "PRT", label: "Folio" },
   { id: "alerts",    code: "ALR", label: "Alerts" },
+  { id: "lab",       code: "LAB", label: "Lab" },
+  { id: "optlab",    code: "OPTL", label: "Options lab" },
+  { id: "forward",   code: "FWD", label: "Forward runs" },
   { id: "datastore", code: "DTA", label: "Store" },
 ];
 
@@ -428,13 +432,13 @@ function buildRail() {
 
 // Exchange tickers, not free text: M&M, BAJAJ-AUTO and ^NSEI must pass, and a
 // hash someone typed by hand must not reach state.symbol unchecked.
-const SYM_RE = /^[\^A-Z0-9][A-Z0-9._&^-]{0,23}$/;
+const SYM_RE = /^[\^A-Z0-9][A-Z0-9._&^=:-]{0,23}$/;
 
 // Views that take a symbol. The rest refuse one, so #/tape/RELIANCE does not
 // quietly set the global symbol as a side effect of a malformed link.
 const SYMBOL_VIEWS = new Set([
   "chart", "chain", "payoff", "iv", "volume", "news", "backtest",
-  "viz", "mlstudio", "brief", "oicharts", "company", "network",
+  "viz", "mlstudio", "brief", "oicharts", "oieod", "lab", "optlab",
 ]);
 
 let _routing = false;   // true while show() is being driven BY the hash
@@ -471,7 +475,7 @@ function syncHash() {
    on reconnect: the server forgot us, so equality with viewSub proves
    nothing about what the new connection carries. */
 function syncViewSub(force = false) {
-  const want = SYMBOL_VIEWS.has(state.view) && state.symbol
+  const want = state.feedClaim !== "none" && SYMBOL_VIEWS.has(state.view) && state.symbol
     && !state.autoSubs.has(state.symbol) ? state.symbol : null;
   if (!force && want === state.viewSub) return;
   if (ws && ws.readyState === 1) {
@@ -503,6 +507,10 @@ function show(viewId, params = {}) {
   const view = elv("div", "view");
   main.appendChild(view);
   if (!_routing) syncHash();
+  if (!Object.hasOwn(RENDER, viewId)) {
+    view.innerHTML = `<div class="empty" style="padding:24px">${esc(String(viewId).toUpperCase())} is not in this edition.</div>`;
+    return;
+  }
   RENDER[viewId](view, params);
 }
 
@@ -1003,7 +1011,7 @@ async function cvPersist(menu, table, name) {
    .panel-body sets overflow-x:auto (styles.css:957) and CSS computes an
    overflow-y of visible to auto alongside it, so a menu parented inside a
    panel is clipped by that panel's own scroll box — which is invisible until
-   you open the picker on the funds or company page and get a sliver. */
+   you open the picker on a panel-hosted table and get a sliver. */
 function cvToggleMenu(btn, table) {
   const already = document.querySelector(`.cv-menu[data-cv="${table}"]`);
   document.querySelectorAll(".cv-menu").forEach((m) => m.remove());
@@ -1384,8 +1392,10 @@ async function renderChart(view) {
             <option value="overlay_only">Overlays only (no strategy)</option>
           </select>
           <button class="viz-mini run" id="shn-run">RUN ▶</button>
-          <span class="faint" id="shn-note">safe DSL · vectorized · backtests on the same engine</span>
+          <button class="viz-mini" id="shn-lab" title="Save this script as a Lab model and score it there, gate and all">OPEN IN LAB ▸</button>
+          <span class="faint" id="shn-note">a preview on the chart's bars, not gated: score it in the Lab · each run is counted as a look</span>
         </div>
+        <div class="shn-ask" id="shn-ask" hidden></div>
         <textarea id="shn-code" class="shn-code" rows="7" spellcheck="false"
           placeholder="fast = ema(close, 12)&#10;slow = ema(close, 26)&#10;plot(fast, color='amber')&#10;plot(slow, color='blue')&#10;long_when(cross_above(fast, slow))&#10;short_when(cross_below(fast, slow))"></textarea>
         <div id="shn-out"></div>
@@ -1416,9 +1426,41 @@ function wireShnDrawer() {
     }
   };
   $("#shn-run").onclick = runShnScript;
+  $("#shn-lab").onclick = shnToLab;
   code.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") runShnScript();
   });
+}
+
+const SHN_HYP = /^\s*#\s*hypothesis\s*:\s*\S/im;
+
+function shnToLab() {
+  const code = $("#shn-code").value.trim(), ask = $("#shn-ask");
+  if (!code) { $("#shn-out").innerHTML = `<div class="empty">Write a script or pick a template first.</div>`; return; }
+  const sym = state.symbol, has = SHN_HYP.test(code);
+  const base = `chart_${String(sym).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "")}`.slice(0, 36);
+  const notes = [state.chartInterval !== "1d" ? `the Lab is daily-only: it scores this on daily bars, not ${esc(state.chartInterval)}` : "",
+    /short_when\s*\(/.test(code) ? "the Lab is long/flat: short entries are not taken" : ""].filter(Boolean);
+  ask.hidden = false;
+  ask.innerHTML = `<span class="faint">MODEL</span><input class="in" id="shn-ask-name" value="${esc(base)}" size="18" spellcheck="false">
+    ${has ? "" : `<span class="faint">HYPOTHESIS</span><input class="in" id="shn-ask-hyp" size="52" spellcheck="false" placeholder="what should happen on ${esc(sym)}, written before the run">`}
+    <button class="viz-mini run" id="shn-ask-go">SAVE TO LAB ▸</button><button class="viz-mini" id="shn-ask-no">CANCEL</button>
+    <span class="faint" id="shn-ask-msg">${has ? "" : "the Lab refuses a model without a written hypothesis"}${notes.length ? `${has ? "" : " · "}${notes.join(" · ")}` : ""}</span>`;
+  const go = async () => {
+    const name = $("#shn-ask-name").value.trim(), hyp = has ? "" : ($("#shn-ask-hyp").value || "").trim(), msg = $("#shn-ask-msg");
+    if (!/^[a-z0-9_]{1,40}$/.test(name)) { msg.textContent = "model name: 1 to 40 lowercase letters, digits or _"; return; }
+    if (!has && !hyp) { msg.textContent = "write the hypothesis first: what should happen, before you see the result"; return; }
+    try {
+      const have = (await getJSON("/api/lab/models")).models || [];
+      if (have.some((m) => m.name === name)) { msg.textContent = `models/${name}.shn exists; pick another name`; return; }
+      await postJSON(`/api/lab/models/${encodeURIComponent(name)}`, { code: has ? code : `# hypothesis: ${hyp}\n${code}\n` }, "PUT");
+    } catch (e) { msg.textContent = `not saved: ${e.message}`; return; }
+    show("lab", { symbol: sym, model: name });
+  };
+  $("#shn-ask-go").onclick = go;
+  $("#shn-ask-no").onclick = () => { ask.hidden = true; ask.innerHTML = ""; };
+  ask.querySelectorAll("input").forEach((i) => i.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") go(); }));
+  ($("#shn-ask-hyp") || $("#shn-ask-name")).focus();
 }
 
 async function runShnScript() {
@@ -1444,7 +1486,7 @@ async function runShnScript() {
         const s = _chartObj.addSeries(LWC.LineSeries, {
           color: p.color, lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false,
         });
-        s.setData(p.points.map((x) => ({ time: x.time, value: x.value })));
+        s.setData(linePts(p.points));
         _shnSeries.push(s);
       }
       if (d.markers && _mainSeries && typeof LWC.createSeriesMarkers === "function") {
@@ -1457,7 +1499,7 @@ async function runShnScript() {
       }
     }
     const bt = d.backtest;
-    out.innerHTML = `
+    out.innerHTML = `${synthBanner(d)}
       <div class="shn-metrics">
         <span>${d.plots.length} plot${d.plots.length === 1 ? "" : "s"} · ${d.bars} bars · ${d.elapsed_ms.toFixed(1)}ms</span>
         ${bt ? `
@@ -1465,6 +1507,7 @@ async function runShnScript() {
           <span>SHARPE ${bt.metrics.sharpe.toFixed(2)}</span>
           <span class="down">MAXDD ${fmt.pct(bt.metrics.max_drawdown)}</span>
           <span>TRADES ${fmt.i(bt.metrics.num_trades)}</span>
+          <span class="faint">RUN ${fmt.i((d.trials || {}).n || 1)} ON ${esc(d.symbol)}${ledgerRestart(d.trials) ? " · " + ledgerRestart(d.trials).toUpperCase() : ""} · NOT GATED: OPEN IN LAB TO SCORE IT</span>
           ${iM(bt.prov, "SCRIPT BACKTEST")}` : `<span class="faint">no strategy verbs — overlays only</span>`}
       </div>`;
   } catch (e) {
@@ -1514,6 +1557,7 @@ function chartControls(sym) {
         `<option value="${t}" ${t === state.chartType ? "selected" : ""}>${t.toUpperCase()}</option>`).join("")}
     </select>
     <button class="btn ghost" id="chart-ind-btn">+ INDICATOR</button>
+    <button class="btn ghost" id="chart-lab" title="Open the Lab on this symbol with a new model draft">TEST A MODEL</button>
     <button class="btn" id="chart-go">LOAD</button></span>`;
 }
 
@@ -1538,6 +1582,10 @@ function wireChartControls() {
     state.chartType = $("#chart-type").value; saveChartConfig(); loadChart();
   };
   $("#chart-ind-btn").onclick = (e) => { e.stopPropagation(); toggleIndMenu(); };
+  $("#chart-lab").onclick = () => {
+    if (state.chartInterval !== "1d") toast(`The Lab is daily-only: it tests ${$("#chart-sym").value.toUpperCase()} on daily bars, not ${state.chartInterval}`);
+    show("lab", { symbol: $("#chart-sym").value, draft: true });
+  };
 }
 
 function toggleIndMenu() {
@@ -1868,8 +1916,9 @@ function createDrawingLayer(wrap, chart, series) {
    invented flow are suppressed, not merely labelled. */
 const isModelledChain = (source) => /^(synthetic|model)/i.test(source || "");
 
-function renderChain(view) {
+function renderChain(view, params = {}) {
   const sym = state.symbol;
+  const on = params.on || "";  // a stored bhavcopy session to replay
   let expiry = "";      // "" = let the server pick the front month
   let expiryKey = "";   // rebuild the <select> only when the ladder changes
   let strikeKey = "";   // re-centre the ATM row only when the strikes change
@@ -1929,7 +1978,7 @@ function renderChain(view) {
         ${panel({ title: "BOOK RISK — NET", id: "dk-risk", flush: true,
           meta: `<span id="dk-risk-meta">—</span>`, body: `
           <div class="risk-grid" id="dk-risk-grid">${loading("book")}</div>` })}
-        ${panel({ title: "TAPE — LIVE FEED", id: "dk-tape", flush: true,
+        ${panel({ title: "TAPE", id: "dk-tape", flush: true,
           meta: `<span class="faint">UPTICK / DOWNTICK · NEWEST FIRST</span>`, body: `
           <div class="tape-mini" id="dk-tape-rows">${loading("ticks")}</div>` })}
       </div>
@@ -1939,22 +1988,34 @@ function renderChain(view) {
   $("#chain-go").onclick = () => show("chain", { symbol: symIn.value });
   symIn.onkeydown = (e) => { if (e.key === "Enter") $("#chain-go").click(); };
 
-  // Symbol band: price/chg/day-range from the quote API, live ticks override.
+  // Symbol band: a live tick while the feed is LIVE, otherwise the last
+  // settled daily close with its date and source, otherwise a dash and why.
   const paintBand = async () => {
-    try {
-      const alias = TICK_TO_PULSE[sym] || `${sym}.NS`;
-      const q = (await getJSON(`/api/quotes?symbols=${encodeURIComponent(alias)}`))[alias];
-      if (!q || !document.body.contains(view)) return;
-      const live = state.tickStore.get(sym);
-      const px = live ? live.ltp : q.price;
-      const chg = live ? live.change_pct : q.change_pct;
-      $("#sb-px").textContent = fmt.n(px);
-      const el = $("#sb-chg");
-      el.textContent = `${chg >= 0 ? "+" : ""}${fmt.n(px * chg / 100)} ${fmt.pct(chg / 100)}`;
-      el.className = `sb-chg ${cls(chg)}`;
-      $("#sb-ohlc").textContent = q.day_low
-        ? `O ${fmt.n(q.open ?? q.day_low)} H ${fmt.n(q.day_high)} L ${fmt.n(q.day_low)}` : "";
-    } catch { /* band waits for the next pass */ }
+    const tick = feedState() === "LIVE" ? state.tickStore.get(sym) : null;
+    const live = tick && tick.prev_close ? tick : null;
+    let d = null, why = "";
+    if (!live) {
+      try {
+        d = await getJSON(`/api/eod/${encodeURIComponent(TICK_TO_PULSE[sym] || `${sym}.NS`)}`);
+      } catch (e) { why = e.message; }
+      if (!document.body.contains(view)) return;
+    }
+    const el = $("#sb-chg");
+    if (!live && !d) {
+      $("#sb-px").textContent = "—";
+      el.textContent = "—";
+      el.className = "sb-chg";
+      $("#sb-ohlc").textContent = `no end-of-day close: ${why}`;
+      return;
+    }
+    const px = live ? live.ltp : d.close;
+    const { chg, text } = dayMove(px, live ? live.prev_close : d.prev_close);
+    $("#sb-px").textContent = fmt.n(px);
+    el.textContent = text;
+    el.className = `sb-chg ${cls(chg)}`;
+    $("#sb-ohlc").textContent = live
+      ? `LIVE TICK ${fmt.ist(live._at).slice(0, 8)}`
+      : `CLOSE ${d.date} · O ${fmt.n(d.open)} H ${fmt.n(d.high)} L ${fmt.n(d.low)} · ${d.source}`;
   };
   paintBand();
   addTimer("chain:band", paintBand, 15000);
@@ -1998,7 +2059,8 @@ function renderChain(view) {
     const host = $("#dk-tape-rows");
     if (!host) return;
     if (!state.tape.length) {
-      host.innerHTML = `<div class="empty" style="padding:6px 10px">no ticks yet on this connection</div>`;
+      host.innerHTML = `<div class="empty" style="padding:6px 10px">${esc(state.feedClaim === "none"
+        ? noTicks() : "no ticks yet on this connection")}</div>`;
       return;
     }
     host.innerHTML = state.tape.slice(0, 16).map((t) => `
@@ -2075,7 +2137,8 @@ function renderChain(view) {
     const dteOf = (d) => Math.round((Date.parse(d) - Date.parse(istToday)) / 86400000);
 
     const src = $("#chain-src");
-    src.textContent = modelled ? `MODELLED · ${c.source.toUpperCase()}` : c.source.toUpperCase();
+    src.textContent = modelled ? `MODELLED · ${c.source.toUpperCase()}`
+      : c.basis === "eod" ? `${c.source.toUpperCase()} · NOT LIVE` : c.source.toUpperCase();
     src.className = modelled ? "badge amb" : "badge bull";
     src.title = (c.source_trail || []).join("\n") || c.source;
     const dte = dteOf(c.expiry);
@@ -2237,7 +2300,8 @@ function renderChain(view) {
       // colviewReady() never rejects, so it cannot turn a live chain into
       // the refusal below.
       await colviewReady();
-      const c = await getJSON(`/api/chain/${sym}${expiry ? `?expiry=${expiry}` : ""}`);
+      const q = [expiry && `expiry=${expiry}`, on && `on=${on}`].filter(Boolean).join("&");
+      const c = await getJSON(`/api/chain/${sym}${q ? `?${q}` : ""}`);
       if (!document.body.contains(view)) return;  // view switched mid-flight
       paint(c);
       last = c;
@@ -2248,7 +2312,7 @@ function renderChain(view) {
       const trail = (e.detail && e.detail.source_trail) || [];
       $("#chain-rows").innerHTML = `<tr><td colspan="${TABLE_COLS.chain.cols.length}">
         <div class="refusal">
-          <div class="refusal-head">NO LIVE OPTION CHAIN</div>
+          <div class="refusal-head">NO OPTION CHAIN</div>
           <p>Shunkan will not show a modelled book in place of one it could not
              source — every number below the chain would inherit the label.</p>
           ${trail.length ? `<ul class="refusal-trail">${
@@ -2351,7 +2415,7 @@ async function loadPayoff(sym, strat, legs) {
         { what: `Breakevens ${p.breakevens.map((b) => fmt.i(b)).join(" / ")}`,
           why: `spot ${fmt.i(p.spot)} must stay ${p.net_premium_lot >= 0 ? "inside" : "outside"} this band by ${p.expiry}` },
       ])}
-      <div class="faint" style="padding:6px 12px;font-size:10px">${p.source} · POP is model-based, not market-implied · excludes margin, fees, slippage · not advice</div>`;
+      <div class="faint" style="padding:6px 12px;font-size:10px">${p.source}${p.basis === "eod" ? " · NOT LIVE" : ""} · POP is model-based, not market-implied · excludes margin, fees, slippage · not advice</div>`;
     $("#pay-panel .panel-meta").innerHTML = stamp(`LOT ${p.lot_size ?? "—"} · EXP ${p.expiry}`) +
       ` <span class="controls" style="display:inline-flex;margin-left:8px">
         <input class="in" id="pay-sym" value="${sym}" size="7">
@@ -2393,7 +2457,8 @@ async function renderIV(view) {
     const rankCell = rank.available
       ? `<div class="v amber">${(rank.rank * 100).toFixed(0)}%</div>`
       : `<div class="v sm faint">${rank.days_captured ?? 0}d/${rank.days_required ?? 20}d</div>`;
-    $("#iv-panel .panel-meta").innerHTML = stamp(`EXP ${r.expiry}`) + " " + ageStamp(r.as_of);
+    $("#iv-panel .panel-meta").innerHTML = stamp(`EXP ${r.expiry}${
+      r.basis === "eod" ? ` · ${r.source.toUpperCase()} · NOT LIVE` : ""}`) + " " + ageStamp(r.as_of);
     $("#iv-panel .panel-body").innerHTML = `
       <div class="kv-strip">
         <div class="kv"><div class="k">ATM IV</div><div class="v">${(r.atm_iv * 100).toFixed(1)}%</div></div>
@@ -2588,10 +2653,10 @@ function newsRow(it) {
 async function renderBacktest(view) {
   const sym = state.symbol;
   view.innerHTML = panel({
-    title: `STRATEGY LAB — <span class="hl">${sym}</span>`, id: "bt-panel", flush: true,
+    title: `RULE BUILDER — <span class="hl">${sym}</span>`, id: "bt-panel", flush: true,
     meta: `<span class="controls">
-      <button class="tbtn active" id="bt-tab-preset">PRESET</button>
-      <button class="tbtn" id="bt-tab-builder">BUILDER</button></span>`,
+      <button class="tbtn" id="bt-tab-preset" title="The presets are Lab models now">PRESETS → LAB</button>
+      <button class="tbtn active" id="bt-tab-builder">BUILDER</button></span>`,
     body: `<div id="bt-content"></div>`,
   });
   const tabs = { preset: showPresetTab, builder: showBuilderTab };
@@ -2602,57 +2667,47 @@ async function renderBacktest(view) {
       tabs[k]();
     };
   }
-  showPresetTab();
+  showBuilderTab();
 }
 
 async function showPresetTab() {
   const sym = state.symbol;
-  $("#bt-content").innerHTML = `
-    <div class="controls" style="padding:9px 12px">
-      <input class="in" id="bt-sym" value="${sym}" size="7">
-      <select class="in" id="bt-strat"></select>
-      <input class="in" id="bt-params" placeholder="fast=20 slow=50" size="13">
-      <select class="in" id="bt-period">${["1y","2y","5y","10y"].map((p) =>
-        `<option ${p === "5y" ? "selected" : ""}>${p}</option>`).join("")}</select>
-      <select class="in" id="bt-mode">
-        <option value="backtest">BACKTEST</option>
-        <option value="walkforward">WALK-FWD</option>
-        <option value="montecarlo">MONTE CARLO</option>
-      </select>
-      <button class="btn" id="bt-go">RUN</button>
-    </div>
-    <div id="bt-result"><div class="empty">Backtest, then validate: walk-forward asks "do optimized params survive out-of-sample?", Monte Carlo asks "is the equity curve luck?"</div></div>`;
-  try {
-    const strats = await getJSON("/api/strategies");
-    $("#bt-strat").innerHTML = Object.keys(strats).filter((s) => s !== "buy_hold")
-      .map((s) => `<option>${s}</option>`).join("");
-  } catch {}
-  $("#bt-go").onclick = runBacktest;
+  const box = $("#bt-content");
+  box.innerHTML = loading("reading the presets");
+  let presets = [];
+  try { presets = (await getJSON("/api/lab/presets")).presets || []; } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (!$("#bt-content")) return;
+  box.innerHTML = `<div class="empty" style="text-align:left;padding:12px 14px;line-height:1.6">The six presets moved to the Lab as long/flat models with declared settings.
+      There a run is gated (timing test and deflated Sharpe at the trial count), and ROBUST does what WALK-FWD, MONTE CARLO and VALIDATE did here,
+      plus the settings map, jitter, random entries and a cross-check. Opening one saves it as a Lab model; its runs count from then.</div>
+    <table class="tbl"><thead><tr><th>PRESET</th><th>HYPOTHESIS</th><th>SETTINGS</th><th></th></tr></thead><tbody>
+    ${presets.map((p) => `<tr><td class="txt sym">${esc(p.name)}</td><td class="txt" style="white-space:normal">${esc(p.hypothesis)}</td>
+      <td class="txt">${esc((p.settings || []).map((x) => `${x.name} ${x.default}`).join(" · "))}</td>
+      <td><button class="btn ghost" data-preset="${esc(p.name)}">OPEN IN LAB ▸</button></td></tr>`).join("")}</tbody></table>`;
+  box.querySelectorAll("[data-preset]").forEach((b) => { b.onclick = () => show("lab", { symbol: sym, model: b.dataset.preset }); });
 }
 
-async function runBacktest() {
-  const body = $("#bt-result");
-  const mode = $("#bt-mode").value;
-  body.innerHTML = loading(mode === "montecarlo" ? "bootstrapping 2,000 histories" :
-    mode === "walkforward" ? "optimizing in-sample / testing out-of-sample" : "vectorized backtest");
-  const params = {};
-  $("#bt-params").value.split(/\s+/).filter(Boolean).forEach((kv) => {
-    const [k, v] = kv.split("=");
-    if (k && v && !isNaN(parseFloat(v))) params[k] = parseFloat(v);
-  });
-  try {
-    const r = await postJSON("/api/backtest", {
-      symbol: $("#bt-sym").value, strategy: $("#bt-strat").value,
-      params, period: $("#bt-period").value, mode,
-    });
-    state.symbol = $("#bt-sym").value.toUpperCase();
-    $("#bt-panel .panel-meta") && ($("#bt-panel .panel-head .panel-meta") || {});
-    if (r.mode === "backtest") drawBacktest(body, r);
-    else if (r.mode === "walkforward") drawWalkforward(body, r);
-    else drawMonteCarlo(body, r);
-  } catch (e) {
-    body.innerHTML = `<div class="empty">${e.message}</div>`;
-  }
+// Offline mode backtests random-walk prices; every result says so first.
+function synthBanner(r) {
+  return r && r.synthetic
+    ? `<div style="padding:9px 12px 0"><div class="verdict bad">${esc(r.data_note)}</div></div>` : "";
+}
+
+function ledgerRestart(t) {
+  const m = /ledger restarted [0-9-]+/.exec((t || {}).source || "");
+  return m ? m[0] : "";
+}
+
+function trialsInsight(r, sym) {
+  const n = (r.trials || {}).n || 1;
+  return { what: `${n} configuration${n === 1 ? "" : "s"} run on ${esc(sym)} so far`,
+           why: ledgerRestart(r.trials) ? esc(r.trials.source)
+             : "each one is another look at the same history; VALIDATE deflates the Sharpe by all of them" };
+}
+
+// Chart lines arrive as columns {time: [...], value: [...]}; the chart takes points.
+function linePts(c) {
+  return c.time.map((t, i) => ({ time: t, value: c.value[i] }));
 }
 
 function metricsStrip(pairs) {
@@ -2662,7 +2717,7 @@ function metricsStrip(pairs) {
 
 function drawBacktest(body, r) {
   const alpha = r.metrics.total_return - r.bench_return;
-  body.innerHTML = `
+  body.innerHTML = `${synthBanner(r)}
     ${metricsStrip([
       ["TOTAL RET", fmt.pct(r.metrics.total_return), cls(r.metrics.total_return)],
       ["VS B&H", fmt.pct(alpha), cls(alpha)],
@@ -2679,16 +2734,17 @@ function drawBacktest(body, r) {
         why: `strategy ${fmt.pct(r.metrics.total_return)} vs benchmark ${fmt.pct(r.bench_return)} — before validating, run WALK-FWD and MONTE CARLO` },
       { what: `Drawdown ${fmt.pct(r.metrics.max_drawdown)} with Sharpe ${r.metrics.sharpe.toFixed(2)}`,
         why: r.metrics.sharpe > 1 ? "decent risk-adjusted ratio, but single-history — validate" : "weak risk-adjusted return; edge may be noise" },
+      trialsInsight(r, $("#bt-sym").value.toUpperCase()),
     ])}`;
   const chart = mkChart($("#bt-chart"));
-  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
-  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(r.bench_equity);
+  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
+  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(linePts(r.bench_equity));
   chart.timeScale().fitContent();
 }
 
 function drawWalkforward(body, r) {
   const vCls = r.verdict.includes("robust") ? "good" : r.verdict.includes("fragile") ? "warn" : "bad";
-  body.innerHTML = `
+  body.innerHTML = `${synthBanner(r)}
     ${metricsStrip([
       ["OOS RETURN", fmt.pct(r.oos_return), cls(r.oos_return)],
       ["OOS SHARPE", r.oos_sharpe.toFixed(2)],
@@ -2712,9 +2768,9 @@ function drawWalkforward(body, r) {
       { what: `Parameters ${r.param_stability >= 0.75 ? "stable" : "unstable"} across windows (${(r.param_stability * 100).toFixed(0)}%)`,
         why: "if each era picks different parameters, there is no single tradable configuration" },
     ])}`;
-  if (r.equity.length) {
+  if (r.equity.time.length) {
     const chart = mkChart($("#wf-chart"));
-    chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
+    chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
     chart.timeScale().fitContent();
   }
 }
@@ -2722,7 +2778,7 @@ function drawWalkforward(body, r) {
 function drawMonteCarlo(body, r) {
   const vCls = r.verdict.includes("favorable") && !r.verdict.includes("un") ? "good" :
     r.verdict.includes("coin") ? "warn" : "bad";
-  body.innerHTML = `
+  body.innerHTML = `${synthBanner(r)}
     ${metricsStrip([
       ["P(LOSS)", (r.prob_loss * 100).toFixed(0) + "%", r.prob_loss > 0.4 ? "down" : "up"],
       ["TERM P5", fmt.pct(r.terminal.p5 - 1), "down"],
@@ -2744,7 +2800,7 @@ function drawMonteCarlo(body, r) {
   [["p95", "rgba(46,189,133,0.6)", 1], ["p50", "#f0a826", 2],
    ["p5", "rgba(241,86,75,0.6)", 1], ["actual", "rgba(88,166,255,0.8)", 1]]
     .forEach(([key, color, width]) => {
-      chart.addSeries(LWC.LineSeries, { color, lineWidth: width }).setData(r.bands[key]);
+      chart.addSeries(LWC.LineSeries, { color, lineWidth: width }).setData(linePts(r.bands[key]));
     });
   chart.timeScale().fitContent();
 }
@@ -2770,7 +2826,7 @@ function _opOptions(selected) {
 }
 
 function _modeOptions(selected) {
-  const labels = { none: "off", percent: "%", pips: "pips", atr: "× ATR" };
+  const labels = { none: "off", percent: "%", pips: "points", atr: "× ATR" };
   return BUILDER_CAT.sl_tp_modes.map((m) =>
     `<option value="${m}" ${m === selected ? "selected" : ""}>${labels[m]}</option>`).join("");
 }
@@ -2936,7 +2992,7 @@ function drawBuilderResult(body, r) {
   const ex = r.exit_breakdown || {};
   const exChips = Object.entries(ex).map(([k, v]) =>
     `<span class="chip">${k} ${v}</span>`).join("") || "<span class='faint'>no trades</span>";
-  body.innerHTML = `
+  body.innerHTML = `${synthBanner(r)}
     ${metricsStrip([
       ["TOTAL RET", fmt.pct(m.total_return), cls(m.total_return)],
       ["VS B&H", fmt.pct(alpha), cls(alpha)],
@@ -2950,7 +3006,7 @@ function drawBuilderResult(body, r) {
     <div class="chart-host short" id="bld-chart" style="margin-top:2px"></div>
     <div class="bld-meta">${r.bars} ${r.interval} bars · exits → ${exChips}
       ${iM(r.prov.execution, "execution model")}${iM(r.prov.metrics, "metrics")}
-      <div class="faint" style="margin-top:3px">${r.data_note}</div></div>
+      ${r.synthetic ? "" : `<div class="faint" style="margin-top:3px">${esc(r.data_note)}</div>`}</div>
     ${tradesTable(r.trades)}
     ${insightBlock([
       { what: alpha >= 0 ? `Beat buy & hold by ${fmt.pct(alpha)}` : `Lost to buy & hold by ${fmt.pct(-alpha)}`,
@@ -2958,10 +3014,11 @@ function drawBuilderResult(body, r) {
       { what: `${m.num_trades} trades, ${Object.keys(ex).includes("stop") ? (ex.stop || 0) : 0} stopped out`,
         why: m.num_trades < 20 ? "few trades — results are sample-thin, treat the metrics as indicative not significant"
           : "stops/targets are filled intrabar from bar high/low; same-bar SL+TP assumes the stop hit first" },
+      trialsInsight(r, r.symbol),
     ])}`;
   const chart = mkChart($("#bld-chart"));
-  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(r.equity);
-  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(r.bench_equity);
+  chart.addSeries(LWC.LineSeries, { color: "#f0a826", lineWidth: 2 }).setData(linePts(r.equity));
+  chart.addSeries(LWC.LineSeries, { color: "rgba(88,166,255,0.65)", lineWidth: 1 }).setData(linePts(r.bench_equity));
   chart.timeScale().fitContent();
 }
 
@@ -3090,1406 +3147,10 @@ function drawTape() {
       <td>${t.volume ? fmt.compact(t.volume) : "—"}</td>
       <td>${t.oi ? fmt.compact(t.oi) : "—"}</td>
       <td class="faint">${t._at ? fmt.ist(t._at) : "—"}</td></tr>`).join("") ||
-    `<tr><td colspan="7" class="empty">waiting for ticks…</td></tr>`;
+    `<tr><td colspan="7" class="empty">${esc(noTicks())}</td></tr>`;
 }
 
 /* ---------- SCREENER ---------- */
-
-/* ---------- ENTITY GRAPH (GPH) ----------
-   One screen over the whole knowledge graph: resolve any spelling to an
-   entity, see everything it connects to, and walk. Every edge shows the
-   source it came from, because an edge that cannot say where it came from
-   was never written. */
-
-const GPH_KIND_COLOUR = {
-  company: "var(--amber, #ffa62b)", holder: "var(--blue, #5fa8dc)",
-  scheme: "var(--up, #23d18b)", amc: "var(--up, #23d18b)",
-  person: "var(--down, #ff5c5c)", sector: "var(--text-dim, #9b968c)",
-  index: "var(--text, #e6e1d6)",
-};
-
-async function renderGraph(view, params = {}) {
-  view.innerHTML = panel({
-    title: "ENTITY GRAPH", id: "gph-panel", flush: true,
-    meta: `<span class="controls">
-        <input class="in" id="gph-q" size="30" spellcheck="false"
-               placeholder="any entity: RELIANCE · LIC · Mukesh Ambani · SBI Small Cap"
-               value="${esc(params.q || "")}">
-        <button class="btn" id="gph-go">RESOLVE</button></span> <span id="gph-upd">—</span>`,
-    body: loading("reading the graph"),
-  });
-  const body = () => $("#gph-panel .panel-body");
-
-  const fail = (b, what, err, retry) => {
-    b.innerHTML = `<div class="empty" style="padding:12px 14px">
-      <b class="bad">${esc(what)} failed</b>
-      <div style="margin-top:5px;font-size:11px">${esc(err.message || String(err))}</div>
-      <button class="chip" id="gph-retry" style="margin-top:8px;color:var(--amber);cursor:pointer">RETRY</button></div>`;
-    const r = $("#gph-retry");
-    if (r) r.onclick = retry;
-  };
-
-  const openNode = async (id) => {
-    const b = body(); if (!b) return;
-    b.innerHTML = loading("walking the graph");
-    let d;
-    try {
-      d = await getJSON(`/api/graph/node?id=${encodeURIComponent(id)}&limit=400`);
-    } catch (e) {
-      fail(b, "reading the entity", e, () => openNode(id));
-      return;
-    }
-    const n = d.node;
-    const groups = new Map();
-    for (const e of d.neighbours) {
-      const key = `${e.rel}·${e.direction}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(e);
-    }
-    const meta = n.meta || {};
-    b.innerHTML = `
-      <div class="kv-strip">
-        <div class="kv"><div class="k">ENTITY</div><div class="v sm"
-          style="color:${GPH_KIND_COLOUR[n.kind] || "inherit"}">${esc(n.name)}</div></div>
-        <div class="kv"><div class="k">KIND</div><div class="v sm">${esc(n.kind)}</div></div>
-        <div class="kv"><div class="k">EDGES</div><div class="v">${d.neighbours.length}</div></div>
-        ${Object.entries(meta).slice(0, 3).map(([k, v]) =>
-          `<div class="kv"><div class="k">${esc(k.toUpperCase())}</div><div class="v sm">${esc(String(v).slice(0, 24))}</div></div>`).join("")}
-      </div>
-      ${[...groups.entries()].sort((a, b2) => b2[1].length - a[1].length).map(([key, rows]) => {
-        const [rel, dir] = key.split("·");
-        return `<div class="news-sect">${esc(rel.replace(/_/g, " ").toUpperCase())}
-          <span class="faint">· ${dir === "out" ? "outbound" : "inbound"} · ${rows.length}</span></div>
-        <table class="tbl"><thead><tr><th class="txt">ENTITY</th><th class="txt">KIND</th>
-          <th>WEIGHT</th><th class="txt">AS OF</th><th class="txt">SOURCE</th></tr></thead><tbody>
-          ${rows.slice(0, 40).map((e) => `<tr data-id="${esc(e.id)}" style="cursor:pointer">
-            <td class="txt sym" style="color:${GPH_KIND_COLOUR[e.kind] || "inherit"}">${esc(e.name)}</td>
-            <td class="txt faint">${esc(e.kind)}</td>
-            <td>${e.weight != null ? e.weight.toFixed(2) + (e.unit === "pct" ? "%" : "") : "—"}</td>
-            <td class="txt faint">${esc(e.as_of || "")}</td>
-            <td class="txt faint" style="font-size:10px">${esc(e.source)}</td>
-          </tr>`).join("")}
-          ${rows.length > 40 ? `<tr><td colspan="5" class="faint">…and ${rows.length - 40} more</td></tr>` : ""}
-        </tbody></table>`;
-      }).join("")}
-      ${n.kind === "company" ? `<div class="news-sect">CROWDING — WHAT THIS STOCK'S SCHEMES ALSO HOLD</div>
-        <div id="gph-co">${loading("two hops")}</div>` : ""}`;
-    b.querySelectorAll("[data-id]").forEach((tr) => tr.onclick = () => openNode(tr.dataset.id));
-    if (n.kind === "company") {
-      try {
-        const sym = n.id.split(":")[1];
-        const co = await getJSON(`/api/graph/coheld/${encodeURIComponent(sym)}`);
-        const host = $("#gph-co");
-        if (host) host.innerHTML = `<div class="map-grid">
-          ${co.rows.map((r) => `<div class="map-tile" data-id="${esc(r.id)}">
-            <div class="mt-sym">${esc(r.name.slice(0, 20))}</div>
-            <div class="mt-chg faint">${r.shared} schemes</div></div>`).join("")}</div>`;
-        host?.querySelectorAll("[data-id]").forEach((el) => el.onclick = () => openNode(el.dataset.id));
-      } catch { /* crowding is a bonus */ }
-    }
-  };
-
-  const resolve = async (q) => {
-    const b = body(); if (!b) return;
-    if (!q) { b.innerHTML = `<div class="empty" style="padding:12px 14px">type an entity — any spelling; the mapping service resolves it</div>`; return; }
-    b.innerHTML = loading(`resolving “${esc(q)}”`);
-    let d;
-    try {
-      d = await getJSON(`/api/graph/resolve?q=${encodeURIComponent(q)}`);
-    } catch (e) {
-      fail(b, `resolving “${q}”`, e, () => resolve(q));
-      return;
-    }
-    if (d.node_id) { openNode(d.node_id); return; }
-    b.innerHTML = d.candidates.length ? `
-      <div class="empty" style="padding:8px 14px">no exact match for “${esc(q)}” — closest entities:</div>
-      <table class="tbl"><tbody>${d.candidates.map((c) => `<tr data-id="${esc(c.id)}" style="cursor:pointer">
-        <td class="txt sym" style="color:${GPH_KIND_COLOUR[c.kind] || "inherit"}">${esc(c.name)}</td>
-        <td class="txt faint">${esc(c.kind)}</td></tr>`).join("")}</tbody></table>`
-      : `<div class="empty" style="padding:12px 14px">nothing in the graph matches “${esc(q)}”</div>`;
-    b.querySelectorAll("[data-id]").forEach((tr) => tr.onclick = () => openNode(tr.dataset.id));
-  };
-
-  $("#gph-go").onclick = () => resolve($("#gph-q").value.trim());
-  attachSuggest($("#gph-q"), (sym) => resolve(sym));
-  $("#gph-q").onkeydown = (e) => { if (e.key === "Enter") $("#gph-go").click(); };
-  try {
-    const st = await getJSON("/api/graph");
-    $("#gph-upd").innerHTML = stamp(`${fmt.compact(st.nodes)} NODES · ${fmt.compact(st.edges)} EDGES · ${(st.db_bytes / 1e6).toFixed(0)} MB`)
-      + " " + ageStamp(null);
-    body().innerHTML = `
-      <div class="feed-note">every edge carries its source · ${Object.entries(st.by_kind).map(([k, v]) =>
-        `<span style="color:${GPH_KIND_COLOUR[k] || "inherit"}">${esc(k)} ${v}</span>`).join(" · ")}</div>
-      <div class="empty" style="padding:10px 14px">resolve an entity above — try
-        <b class="hl">RELIANCE</b>, <b class="hl">LIC</b>, <b class="hl">Mukesh Ambani</b>,
-        or an AMC like <b class="hl">SBI</b></div>`;
-  } catch (e) {
-    body().innerHTML = `<div class="empty" style="padding:12px 14px">${esc(e.message)}</div>`;
-  }
-  if (params.q) resolve(params.q);
-}
-
-/* ---------- MSCI INDEX REVIEW (MSC) ----------
-   Index membership is a flow event first: an addition forces every tracking
-   fund to buy on one date at one price. These are the local rule engine's
-   calls, each carrying the rule that decided it. MSCI's own announcement is
-   the only authority; this is not it. */
-
-async function renderMSCI(view) {
-  view.innerHTML = panel({
-    title: "MSCI INDEX REVIEW — PREDICTED MOVES", id: "msc-panel", flush: true,
-    meta: `<span id="msc-upd">—</span>`, body: loading("reading the rule engine"),
-  });
-  try {
-    const d = await getJSON("/api/msci/changes");
-    const b = $("#msc-panel .panel-body");
-    if (!b) return;
-    $("#msc-upd").innerHTML = stamp(`${d.n_calls} MOVES OF ${d.n_universe} SCREENED`) + " " + ageStamp(null);
-    const tone = (c) => /ADDITION|MIGRATION/i.test(c) ? "up" : /DELETION/i.test(c) ? "down" : "warn";
-    b.innerHTML = `
-      <div class="feed-note">${esc(d.note)}</div>
-      <table class="tbl"><thead><tr>
-        <th class="txt">SYMBOL</th><th class="txt">CALL</th><th class="txt">NOW</th>
-        <th>p(IN)</th><th>MCAP $bn</th><th>× CUTOFF</th><th>ATVR 12M</th>
-        <th class="txt">DECISIVE RULE</th>
-      </tr></thead><tbody>
-        ${d.rows.map((r) => `<tr data-sym="${esc(r.symbol)}" style="cursor:pointer">
-          <td class="txt sym">${esc(r.symbol)}</td>
-          <td class="txt ${tone(r.call || "")}">${esc(r.call || "")}</td>
-          <td class="txt faint">${esc(r.current_index || "—")}</td>
-          <td>${r.p_in_index != null ? r.p_in_index.toFixed(2) : "—"}</td>
-          <td>${r.full_mcap_usd_bn != null ? r.full_mcap_usd_bn.toFixed(2) : "—"}</td>
-          <td>${r.x_cutoff != null ? r.x_cutoff.toFixed(2) + "×" : "—"}</td>
-          <td class="faint">${r.atvr_12m_pct != null ? r.atvr_12m_pct.toFixed(0) + "%" : "—"}</td>
-          <td class="txt faint" style="font-size:10px">${esc(String(r.reason || "").slice(0, 90))}</td>
-        </tr>`).join("")}
-      </tbody></table>`;
-    b.querySelectorAll("[data-sym]").forEach((tr) => {
-      tr.onclick = () => show("company", { symbol: tr.dataset.sym });
-    });
-  } catch (e) {
-    const b = $("#msc-panel .panel-body");
-    if (b) b.innerHTML = `<div class="empty" style="padding:10px 14px">${esc(e.message)}
-      <br><span class="faint">POST /api/msci/import to load the rule engine's output</span></div>`;
-  }
-}
-
-/* ---------- MUTUAL FUNDS (MFD) ----------
-   The scheme layer under the AMC names that appear in shareholding
-   patterns. Search schemes, open one for its disclosed portfolio, or ask
-   which schemes hold a given stock. */
-
-let mfdMode = "schemes";
-
-async function renderFunds(view, params = {}) {
-  const q0 = params.q || "";
-  view.innerHTML = panel({
-    title: "MUTUAL FUNDS — SCHEMES & DISCLOSED PORTFOLIOS",
-    id: "mfd-panel", flush: true,
-    meta: `<span class="controls">
-      <input class="in" id="mfd-q" placeholder="scheme, AMC, or stock symbol" size="26" value="${esc(q0)}">
-      <button class="btn" id="mfd-go">SEARCH</button>
-      <button class="btn ghost" id="mfd-stock">WHO HOLDS ▸ STOCK</button>
-      <button class="btn ghost" id="mfd-cat">RANK CATEGORY</button>
-      </span> <span id="mfd-upd">—</span>`,
-    body: loading("reading the fund store"),
-  });
-  const body = () => $("#mfd-panel .panel-body");
-
-  const searchSchemes = async (q) => {
-    const d = await getJSON(`/api/funds/search?q=${encodeURIComponent(q)}`);
-    const b = body(); if (!b) return;
-    b.innerHTML = d.rows.length ? `
-      <table class="tbl"><thead><tr>
-        <th class="txt">SCHEME</th><th class="txt">AMC</th><th class="txt">CATEGORY</th>
-        <th>AUM ₹Cr</th><th class="txt">BENCHMARK</th>
-      </tr></thead><tbody>
-        ${d.rows.map((r) => `<tr data-isin="${esc(r.isin)}" style="cursor:pointer">
-          <td class="txt sym">${esc(r.name)}</td>
-          <td class="txt">${esc(r.amc || "")}</td>
-          <td class="txt faint">${esc(r.category || "")}</td>
-          <td>${r.aum_cr ? fmt.n(r.aum_cr, 0) : "—"}</td>
-          <td class="txt faint" style="font-size:10px">${esc(r.benchmark || "")}</td>
-        </tr>`).join("")}
-      </tbody></table>`
-      : `<div class="empty" style="padding:10px 14px">no scheme matches “${esc(q)}”</div>`;
-    b.querySelectorAll("[data-isin]").forEach((tr) => {
-      tr.onclick = () => openScheme(tr.dataset.isin);
-    });
-  };
-
-  const openScheme = async (isin) => {
-    const b = body(); if (!b) return;
-    b.innerHTML = loading("opening the scheme");
-    const d = await getJSON(`/api/funds/${encodeURIComponent(isin)}`);
-    await colviewReady();   // never rejects; see colviewLoad
-    const bar = (label, v, colour) => v == null ? "" : `
-      <div class="own-row"><span>${label}</span>
-        <div class="own-track"><div class="own-fill" style="width:${Math.min(v, 100)}%;background:${colour}"></div></div>
-        <b>${v.toFixed(1)}%</b></div>`;
-    b.innerHTML = `
-      <div class="kv-strip">
-        <div class="kv"><div class="k">AMC</div><div class="v sm">${esc(d.amc || "—")}</div></div>
-        <div class="kv"><div class="k">CATEGORY</div><div class="v sm">${esc(d.category || "—")}</div></div>
-        <div class="kv"><div class="k">AUM</div><div class="v sm">₹${d.aum ? fmt.n(d.aum, 0) : "—"} Cr</div></div>
-        <div class="kv"><div class="k">HOLDINGS</div><div class="v sm">${d.n_holdings ?? "—"}</div></div>
-        <div class="kv"><div class="k">TOP 10</div><div class="v sm">${d.top10_pct ? d.top10_pct.toFixed(1) + "%" : "—"}</div></div>
-        <div class="kv"><div class="k">AS OF</div><div class="v sm">${esc(d.fetched || "—")}</div></div>
-      </div>
-      <div class="empty" style="padding:4px 14px"><b class="hl">${esc(d.name || d.scheme_name || "")}</b>
-        ${d.managers ? ` · managers: ${esc(d.managers)}` : ""} · benchmark ${esc(d.benchmark || "—")}</div>
-      <div style="padding:6px 14px;max-width:60ch">
-        ${bar("EQUITY", d.equity_pct, "var(--up, #23d18b)")}
-        ${bar("DEBT", d.debt_pct, "var(--blue, #5fa8dc)")}
-        ${bar("CASH", d.cash_pct, "var(--text-faint, #63605a)")}
-        <div class="own-sub">market-cap mix:</div>
-        ${bar("LARGE", d.largecap_pct, "var(--amber, #ffa62b)")}
-        ${bar("MID", d.midcap_pct, "var(--blue, #5fa8dc)")}
-        ${bar("SMALL", d.smallcap_pct, "var(--up, #23d18b)")}
-      </div>
-      <div id="mfd-perf"></div>
-      ${(d.sectors || []).length ? `<div class="news-sect">SECTOR MIX</div>
-        <div class="map-grid">${d.sectors.map((x) => `<div class="map-tile">
-          <div class="mt-sym">${esc(x.sector.slice(0, 18))}</div>
-          <div class="mt-chg">${x.weight_pct.toFixed(1)}%</div></div>`).join("")}</div>` : ""}
-      <div class="news-sect">HOLDINGS <span class="faint">${
-        (() => {
-          // The feed caps the rows it returns but still reports the true
-          // count. Printing the row count as the holding count told a reader
-          // a 1,004-stock index fund held 120 - a silent truncation wearing a
-          // total's clothing, which house rule 4 forbids.
-          const shown = (d.holdings || []).length;
-          const total = d.n_holdings != null ? Math.round(d.n_holdings) : null;
-          return (total != null && total > shown)
-            ? `${shown} of ${fmt.i(total)} shown · the feed caps this list`
-            : `${shown}`;
-        })()}</span>
-        ${colviewSlot("fund_holdings")}</div>
-      <div id="mfd-hold-tbl">${colTable("fund_holdings", d.holdings || [])}</div>`;
-    // Re-wired after every repaint: the rows are replaced, so handlers bound
-    // to the old ones go with them.
-    const wireHold = () => {
-      b.querySelectorAll("#mfd-hold-tbl [data-sym]").forEach((el) => {
-        el.onclick = () => show("company", { symbol: el.dataset.sym });
-      });
-    };
-    wireHold();
-    colviewMount(b, "fund_holdings", () => {
-      const host = $("#mfd-hold-tbl");
-      if (!host) return;
-      host.innerHTML = colTable("fund_holdings", d.holdings || []);
-      wireHold();
-    });
-    drawPerf(isin);
-  };
-
-  const drawPerf = async (isin) => {
-    const host = $("#mfd-perf");
-    if (!host) return;
-    try {
-      const p = await getJSON(`/api/funds/perf/${encodeURIComponent(isin)}`);
-      if (p.error) {
-        host.innerHTML = `<div class="empty" style="padding:6px 14px">${esc(p.error)}</div>`;
-        return;
-      }
-      const W = ["1m", "3m", "6m", "1y", "3y", "5y"];
-      const cell = (v) => v == null ? `<td class="faint">—</td>`
-        : `<td class="${cls(v)}">${v >= 0 ? "+" : ""}${v.toFixed(1)}%</td>`;
-      host.innerHTML = `
-        <div class="news-sect">PERFORMANCE <span class="faint">· ${p.points} NAV points · ${esc(p.first)} → ${esc(p.last)}</span></div>
-        <div class="kv-strip">
-          <div class="kv"><div class="k">NAV</div><div class="v sm">${fmt.n(p.nav)}</div></div>
-          <div class="kv"><div class="k">VOL 1Y</div><div class="v sm">${p.vol_1y_pct != null ? p.vol_1y_pct.toFixed(1) + "%" : "—"}</div></div>
-          <div class="kv"><div class="k">MAX DRAWDOWN</div><div class="v sm down">${p.max_drawdown_pct}%</div></div>
-          <div class="kv"><div class="k">BENCHMARK</div><div class="v sm">${esc(p.benchmark || "—")}</div></div>
-        </div>
-        <table class="tbl"><thead><tr><th class="txt">SERIES</th>${W.map((w) => `<th>${w.toUpperCase()}</th>`).join("")}</tr></thead>
-        <tbody>
-          <tr><td class="txt sym">FUND</td>${W.map((w) => cell(p.returns_pct[w])).join("")}</tr>
-          ${p.benchmark_returns_pct ? `<tr><td class="txt faint">BENCHMARK</td>${W.map((w) => cell(p.benchmark_returns_pct[w])).join("")}</tr>
-          <tr><td class="txt amber">EXCESS</td>${W.map((w) => cell(p.excess_pct ? p.excess_pct[w] : null)).join("")}</tr>` : ""}
-        </tbody></table>
-        <div style="padding:6px 12px"><canvas class="plot" id="mfd-nav" style="height:150px"></canvas></div>
-        <div class="empty" style="padding:0 14px 6px"><span class="faint">${esc(p.note)}</span></div>`;
-      if ((p.series || []).length > 2) {
-        linePlot($("#mfd-nav"), [{ points: p.series.map((x) => ({ x: Date.parse(x.date), y: x.nav })),
-                                   color: "#ffa62b", width: 1.4 }],
-          { height: 150, fmtY: (v) => fmt.n(v, 0), fmtX: (v) => new Date(v).getFullYear() });
-      }
-    } catch (e) {
-      host.innerHTML = `<div class="empty" style="padding:6px 14px">${esc(e.message)}</div>`;
-    }
-  };
-
-  const showCategory = async (cat) => {
-    const b = body(); if (!b) return;
-    b.innerHTML = loading(`ranking ${esc(cat)}`);
-    try {
-      const d = await getJSON(`/api/funds/category/${encodeURIComponent(cat)}?window=1y`);
-      b.innerHTML = `
-        <div class="feed-note">${esc(d.note)}</div>
-        <table class="tbl"><thead><tr><th>#</th><th>Q</th><th class="txt">SCHEME</th>
-          <th class="txt">AMC</th><th>AUM ₹Cr</th><th>1Y</th></tr></thead><tbody>
-          ${d.rows.map((r) => `<tr data-isin="${esc(r.isin)}" style="cursor:pointer">
-            <td class="faint">${r.rank}</td>
-            <td class="${r.quartile === 1 ? "up" : r.quartile === 4 ? "down" : "faint"}">Q${r.quartile}</td>
-            <td class="txt sym">${esc(r.name)}</td><td class="txt faint">${esc(r.amc || "")}</td>
-            <td>${r.aum_cr != null ? fmt.n(r.aum_cr, 0) : "—"}</td>
-            <td class="${cls(r.return_pct)}">${r.return_pct >= 0 ? "+" : ""}${r.return_pct.toFixed(1)}%</td>
-          </tr>`).join("")}</tbody></table>`;
-      b.querySelectorAll("[data-isin]").forEach((tr) => tr.onclick = () => openScheme(tr.dataset.isin));
-    } catch (e) {
-      b.innerHTML = `<div class="empty" style="padding:10px 14px">${esc(e.message)}</div>`;
-    }
-  };
-
-  const whoHolds = async (sym) => {
-    const b = body(); if (!b) return;
-    b.innerHTML = loading(`schemes holding ${esc(sym)}`);
-    try {
-      const d = await getJSON(`/api/funds/holders/${encodeURIComponent(sym)}`);
-      await colviewReady();   // never rejects; see colviewLoad
-      b.innerHTML = `
-        <div class="kv-strip">
-          <div class="kv"><div class="k">STOCK</div><div class="v sm">${esc(d.symbol)}</div></div>
-          <div class="kv"><div class="k">SCHEMES</div><div class="v">${d.n_schemes}</div></div>
-          <div class="kv"><div class="k">DISCLOSED VALUE</div><div class="v">₹${fmt.n(d.total_value_cr, 0)} Cr</div></div>
-          <div class="kv"><div class="k">AS OF</div><div class="v sm">${esc(d.as_of || "—")}</div></div>
-        </div>
-        ${d.by_amc.length ? `<div class="news-sect">BY AMC</div><div class="map-grid">
-          ${d.by_amc.map((a) => `<div class="map-tile"><div class="mt-sym">${esc(a.amc)}</div>
-            <div class="mt-chg amber">₹${fmt.compact(a.value_cr * 1e7)}</div></div>`).join("")}</div>` : ""}
-        <div class="news-sect">SCHEMES ${colviewSlot("stock_holders")}</div>
-        <div id="mfd-holders-tbl">${colTable("stock_holders", d.schemes,
-          { tr: (x) => `data-isin="${esc(x.isin)}" style="cursor:pointer"` })}</div>
-        ${d.schemes.length < d.n_schemes ? `<div class="empty" style="padding:4px 14px">
-          <span class="amber">SHOWING ${d.schemes.length} OF ${d.n_schemes} SCHEMES</span>
-          <span class="faint">— funds.holders() caps the list at 150 by disclosed value;
-          the count and the ₹Cr total above are over all of them.</span></div>` : ""}
-        <div class="empty" style="padding:4px 14px"><span class="faint">${esc(d.note)}</span></div>`;
-      const wireHolders = () => {
-        b.querySelectorAll("#mfd-holders-tbl [data-isin]").forEach((tr) => {
-          tr.onclick = () => openScheme(tr.dataset.isin);
-        });
-      };
-      wireHolders();
-      colviewMount(b, "stock_holders", () => {
-        const host = $("#mfd-holders-tbl");
-        if (!host) return;
-        host.innerHTML = colTable("stock_holders", d.schemes,
-          { tr: (x) => `data-isin="${esc(x.isin)}" style="cursor:pointer"` });
-        wireHolders();
-      });
-    } catch (e) {
-      b.innerHTML = `<div class="empty" style="padding:10px 14px">${esc(e.message)}</div>`;
-    }
-  };
-
-  $("#mfd-go").onclick = () => searchSchemes($("#mfd-q").value.trim());
-  $("#mfd-q").onkeydown = (e) => { if (e.key === "Enter") $("#mfd-go").click(); };
-  $("#mfd-stock").onclick = () => whoHolds($("#mfd-q").value.trim().toUpperCase());
-  $("#mfd-cat").onclick = () => showCategory($("#mfd-q").value.trim() || "Small Cap");
-
-  try {
-    const st = await getJSON("/api/funds");
-    $("#mfd-upd").innerHTML = stamp(`${fmt.n(st.schemes || 0, 0)} SCHEMES · ${fmt.compact(st.holdings || 0)} HOLDINGS · ${st.symbols_resolved || 0} STOCKS`)
-      + " " + ageStamp(null);
-    if (!st.schemes) {
-      body().innerHTML = `<div class="empty" style="padding:12px 14px">
-        fund store is empty — POST /api/funds/import to load it from the mfresearch pipeline</div>`;
-      return;
-    }
-  } catch { /* stats are a nicety */ }
-  if (q0) searchSchemes(q0); else searchSchemes("");
-}
-
-/* A collapsible section. Long tables (57 promoter entities, 120 holdings)
-   turned the company page into a mile of scroll where the interesting part
-   sat below the fold; each one now opens on demand and scrolls inside its
-   own box instead of pushing the page. `open` for the sections worth
-   reading first, closed for the reference tables. */
-function secBlock(title, count, bodyHtml, { open = false, scroll = true } = {}) {
-  return `<details class="sec"${open ? " open" : ""}>
-    <summary class="news-sect">${title}${count != null ? ` <span class="faint">· ${count}</span>` : ""}</summary>
-    <div class="sec-body${scroll ? " tbl-scroll" : ""}">${bodyHtml}</div>
-  </details>`;
-}
-
-/* ---------- COMPANY SNAPSHOT — the answer above the fold ----------
-   This page used to open on a stack of collapsed sections, so "what is this
-   company and how is it doing" cost four expansions and a scroll.
-
-   It adds NO request. Every figure is already in the /api/company payload
-   renderCompany awaits, and the one late-arriving line - who it sells to -
-   is filled by drawSupplyMap out of the /extract call the page already
-   fires in parallel, so a slow extraction cannot hold the strip up.
-
-   Three absences look identical on screen and mean different things. This
-   file keeps them apart, because collapsing them is exactly how the pledge
-   line further down shipped "0 shares" in green on a network error:
-       null            the source published no value for this company
-       {error: "..."}  the FEED failed - nothing is known either way
-       0               the filing says zero, which is a fact worth reading
-   A missing figure therefore renders a dash whose title names the cause AND
-   is collected into a visible NOT AVAILABLE line under the strips: a reason
-   that lives only in a tooltip is a reason nobody reads before "fixing" the
-   dash into a plausible number.
-
-   The functions are lifted whole by tests/snapshot_render_test.js between the
-   two markers below - editing them breaks that test instead of drifting away
-   from it. Nothing in here may reference anything outside esc, fmt and
-   metricsStrip, because the lift injects only those three. */
-const SNAP_LIFT_START = true;
-
-/* A finite number, or null. A string that sneaked out of a feed would throw
-   on .toFixed and replace this whole page with one error line - and the
-   snapshot is the first thing on screen, so it has to fail soft. */
-function snapNum(v) {
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-/* Crore formatter with netCr's discipline: no real amount may ever print as
-   "0". HDFC Bank's entire related-party book once rendered as "0 Cr" because
-   the formatter was fixed at zero decimals, and MCAP and REVENUE are the same
-   kind of number. Precision tracks magnitude; below a lakh it says "<0.01",
-   which is a statement about the display and not about the value. */
-function snapCr(v) {
-  const n = snapNum(v);
-  if (n === null) return null;
-  const c = n / 1e7;
-  const a = Math.abs(c);
-  if (a === 0) return "0";
-  if (a < 0.01) return (c < 0 ? "-" : "") + "<0.01";
-  const d = a >= 1000 ? 0 : a >= 10 ? 1 : 2;
-  return c.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
-}
-
-/* NSE spells its dates one way and the XBRL another. Parsing them matters
-   because this strip says NEXT RESULTS: calling a meeting that has already
-   happened "next" is a fabricated fact, and comparing these as TEXT is the
-   bug that turned six half-yearly periods into three Marches followed by
-   three Septembers.
-   Handled: "2026-08-05" (ISO, what the filings carry) and "05-Aug-2026" /
-   "05-Aug-2026 16:30:00" (what the NSE corporate feeds carry). An all-numeric
-   "05-08-2026" is REFUSED rather than guessed - day-month and month-day are
-   indistinguishable for the first twelve days of every month, and a silently
-   wrong earnings date is worse than a refusal that names itself. */
-const SNAP_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun",
-                     "jul", "aug", "sep", "oct", "nov", "dec"];
-function snapDate(s) {
-  const t = String(s == null ? "" : s).trim();
-  if (!t) return null;
-  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) {
-    const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    return Number.isFinite(dt.getTime()) ? dt : null;
-  }
-  m = t.match(/^(\d{1,2})[-/ ]([A-Za-z]{3})[A-Za-z]*[-/ ](\d{4})/);
-  if (m) {
-    const mo = SNAP_MONTHS.indexOf(m[2].toLowerCase());
-    if (mo < 0) return null;
-    return new Date(Date.UTC(+m[3], mo, +m[1]));
-  }
-  return null;
-}
-
-function snapDay(dt) {
-  return dt ? dt.toISOString().slice(0, 10) : null;
-}
-
-/* The IST calendar day. The browser's UTC day would call a meeting scheduled
-   for today "past" for the first five and a half hours of every Indian
-   trading day - which is precisely when someone checks it. */
-function snapToday(now) {
-  const ist = new Date(now.getTime() + 5.5 * 3600 * 1000);
-  return Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
-}
-
-function snapAge(ms) {
-  if (!Number.isFinite(ms)) return null;
-  const m = Math.max(0, Math.round(ms / 60000));
-  if (m < 60) return `${m}m`;
-  if (m < 1440) return `${Math.floor(m / 60)}h ${m % 60}m`;
-  return `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
-}
-
-/* When the Yahoo half of this payload was actually fetched. The browser clock
-   cannot stand in for it: the server answers from a 1-hour memory cache and a
-   6-hour disk cache, so a page painted at 16:00 may be carrying numbers
-   fetched at 10:00, and stamping it "FETCHED 16:00" is a freshness claim that
-   is wrong by six hours. A payload written before the server stamped
-   fetched_at says so rather than borrowing the render time. */
-function snapFetched(iso, now) {
-  const ms = iso ? now.getTime() - Date.parse(iso) : NaN;
-  if (!iso || !Number.isFinite(ms)) {
-    return {
-      text: "fetch time not recorded in this payload",
-      title: "this response came from a cache written before the server "
-           + "stamped fetched_at; the browser clock is not the fetch time",
-    };
-  }
-  return {
-    text: `fetched ${String(iso).slice(0, 16).replace("T", " ")}Z · ${snapAge(ms)} old`,
-    title: "server-side fetch time from the company payload; the server may "
-         + "serve this response from cache for up to 6 hours",
-  };
-}
-
-/* Every snapshot cell goes through here, so a cell cannot be written without
-   a reason for its absence - the label, the value and the why-not travel
-   together. Returns the [label, value, class] triple metricsStrip expects. */
-function snapCell(gaps, label, r) {
-  if (r.v == null) {
-    const why = r.reason
-      || "the snapshot recorded no reason for this gap, which is a defect in "
-       + "this build and not a fact about the company";
-    gaps.push([label, why]);
-    return [label, `<span class="faint" title="${esc(why)}">—</span>`, "faint"];
-  }
-  return [label, `<span title="${esc(r.title || "")}">${r.v}</span>`, r.k || ""];
-}
-
-/* The next results date, from the company's own LODR Reg 29 intimation.
-   Every branch that cannot name a future date returns the most useful true
-   thing it knows instead - the next non-results meeting, or the last results
-   meeting that has already happened - because "no data" on an earnings date
-   is what gets "fixed" into a guess. */
-function snapNextResults(bm, sym, now) {
-  if (bm && !Array.isArray(bm) && bm.error) {
-    return { v: null, reason: `the NSE board-meeting feed failed (${bm.error}) — `
-      + "no meeting is known either way, which is not the same as none notified" };
-  }
-  if (!Array.isArray(bm)) {
-    return { v: null, reason: `no board-meeting list in this payload for ${sym}` };
-  }
-  const today = snapToday(now);
-  const rows = bm.map((x) => ({ x, t: snapDate(x && x.date) }));
-  const unread = rows.filter((r) => !r.t).length;
-  const clip = unread
-    ? ` · ${unread} of ${rows.length} feed dates were unreadable and are excluded`
-    : "";
-  const fut = rows.filter((r) => r.t && r.t.getTime() >= today)
-                  .sort((a, b) => a.t - b.t);
-  const hit = fut.find((r) => r.x.is_results);
-  if (hit) {
-    const days = Math.round((hit.t.getTime() - today) / 86400000);
-    return {
-      v: `${esc(snapDay(hit.t))} <span class="faint">· in ${days}d</span>`,
-      title: `NSE board-meeting intimation (LODR Reg 29): ${String(hit.x.purpose
-        || hit.x.description || "results").slice(0, 90)}${clip}`,
-    };
-  }
-  if (fut.length) {
-    return { v: null, reason: `no RESULTS meeting notified; the next notified board `
-      + `meeting is ${snapDay(fut[0].t)} (${String(fut[0].x.purpose || "purpose not "
-      + "stated").slice(0, 60)})${clip}` };
-  }
-  const past = rows.filter((r) => r.t && r.x.is_results).sort((a, b) => b.t - a.t);
-  if (past.length) {
-    return { v: null, reason: `no upcoming results date notified — the last one `
-      + `intimated was ${snapDay(past[0].t)}${clip}` };
-  }
-  return { v: null, reason: `NSE lists no board-meeting intimation for ${sym}${clip}` };
-}
-
-/* The newest Ind AS quarterly filing on the exchange - how current the
-   fundamentals below actually are. Chosen by parsed date rather than by
-   trusting the feed's order, because "newest first" is a promise made in a
-   docstring and this cell is a claim made on screen. */
-function snapLastFiled(q, sym) {
-  if (q && !Array.isArray(q) && q.error) {
-    return { v: null, reason: `the Ind AS quarterly filing list failed (${q.error})` };
-  }
-  if (!Array.isArray(q) || !q.length) {
-    return { v: null, reason: `the exchange lists no Ind AS quarterly filing for ${sym}` };
-  }
-  const rows = q.map((x) => ({ x, t: snapDate(x && x.to) })).filter((r) => r.t)
-                .sort((a, b) => b.t - a.t);
-  if (!rows.length) {
-    return { v: null, reason: `${q.length} quarterly filings are listed and none `
-      + "carries a period-end date this build can read" };
-  }
-  const top = rows[0].x;
-  return {
-    v: esc(snapDay(rows[0].t)),
-    title: `newest Ind AS quarterly filing · period to ${top.to || "—"} · basis `
-         + `${top.basis || "not stated"} · filed ${String(top.filed || "—").slice(0, 11)} · NSE`,
-  };
-}
-
-/* The financial trend on one line: the filed revenue series in time order,
-   the year-on-year change, and the margin it converts to. Never a chart -
-   four numbers a reader can check against the table below beat a shape. */
-function snapTrend(fin, sym) {
-  const lbl = `<span style="color:var(--blue)">FINANCIALS</span> `;
-  if (!fin || fin.error) {
-    return lbl + `<span class="faint">${esc(fin && fin.error
-      ? fin.error : `no annual statements in this payload for ${sym}`)}</span>`;
-  }
-  const rev = (fin.annual || {}).revenue || {};
-  // ISO period keys ("2025-03-31") sort correctly as text. The labels that did
-  // NOT - "Mar 2024", "Sep 2023" - are what drew a trend through points that
-  // were not in time order, so anything unparseable is dropped and counted.
-  const years = Object.keys(rev).filter((y) => snapNum(rev[y]) !== null).sort();
-  if (!years.length) {
-    return lbl + `<span class="faint">${esc(fin.source || "the annual statements")}`
-      + ` carry no revenue row for ${esc(sym)}</span>`;
-  }
-  const shown = years.slice(-4);
-  const series = shown.map((y) =>
-    `<span class="faint">${esc(y.slice(0, 7))}</span> ${snapCr(rev[y])}`).join(" → ");
-  const last = years[years.length - 1], prev = years[years.length - 2];
-  let yoy;
-  if (!prev) {
-    yoy = `<span class="faint" title="a year-on-year change needs two filed years; `
-        + `this payload carries one (${esc(last)})">YoY —</span>`;
-  } else if (!(snapNum(rev[prev]) > 0)) {
-    yoy = `<span class="faint" title="the prior year (${esc(prev)}) filed revenue of `
-        + `${esc(String(rev[prev]))}; a percentage change off a zero or negative base `
-        + `is not a percentage">YoY —</span>`;
-  } else {
-    const p = (rev[last] / rev[prev] - 1) * 100;
-    yoy = `<span class="faint">YoY</span> <b class="${p >= 0 ? "up" : "down"}" `
-        + `title="computed here: revenue ${esc(last)} ÷ revenue ${esc(prev)} − 1 · `
-        + `${esc(fin.source || "")}">${p >= 0 ? "+" : ""}${p.toFixed(1)}%</b>`;
-  }
-  const marg = fin.net_margin_pct || {};
-  const mLast = snapNum(marg[last]), mFirst = snapNum(marg[shown[0]]);
-  let mg;
-  if (mLast === null) {
-    mg = `<span class="faint" title="net margin needs both a revenue and a net income `
-       + `row for ${esc(last)}; this payload carries only one">NET MARGIN —</span>`;
-  } else {
-    mg = `<span class="faint">NET MARGIN</span> `
-       + (shown.length > 1 && mFirst !== null && shown[0] !== last
-          ? `<span class="faint">${mFirst.toFixed(1)}% (${esc(shown[0].slice(0, 7))}) →</span> ` : "")
-       + `<b class="${mLast >= 0 ? "up" : "down"}">${mLast.toFixed(1)}%</b>`;
-  }
-  const more = years.length - shown.length;
-  return lbl + `<span class="faint">REVENUE ₹Cr</span> ${series} · ${yoy} · ${mg}`
-    + ` · <span class="faint">${esc(fin.source || "source not named")}`
-    + `${fin.note ? " · " + esc(fin.note) : ""}`
-    + `${more > 0 ? ` · ${more} earlier filed year${more > 1 ? "s" : ""} not shown here` : ""}`
-    + `</span>`;
-}
-
-/* What it makes, in one sentence, quoted rather than paraphrased. A summary
-   clipped without saying so reads as the whole story, so the clip is stated
-   and the full text stays in BUSINESS below. */
-const SNAP_ABBR = /(?:\b(?:Ltd|Inc|Co|Corp|Pvt|Pty|No|Nos|St|Mr|Mrs|Ms|Dr|Jr|Sr)\.)$/;
-function snapMakes(b) {
-  const s = String((b && b.summary) || "").trim();
-  const src = (b && b.source) || "the business-summary source";
-  if (!s || /^no business description published$/i.test(s)) {
-    return `<span class="faint">${esc(src)} carries no business description — `
-         + `nothing is inferred to fill the gap</span>`;
-  }
-  // Sentence-split, then keep joining while the piece ends on an abbreviation:
-  // "Reliance Industries Ltd. engages in..." is one sentence, not two.
-  const parts = s.split(/(?<=[.!?])\s+/);
-  let one = "";
-  for (const p of parts) {
-    one = one ? one + " " + p : p;
-    if (!SNAP_ABBR.test(one) && one.length >= 40) break;
-  }
-  let how = "first sentence";
-  if (one.length > 300) { one = one.slice(0, 300).trim(); how = "first 300 characters"; }
-  if (one.length >= s.length) return `${esc(s)} <span class="faint">· ${esc(src)}</span>`;
-  return `${esc(one)} <span class="faint">· ${how} of ${esc(src)} — full text in `
-       + `BUSINESS below</span>`;
-}
-
-/* Who it sells to, filled in late by drawSupplyMap from the /extract payload
-   that block already fetches - this issues no request of its own. Every
-   branch is terminal and named: {failed} is the fetch dying, building is the
-   extraction still running (it self-polls), !extracted is no stored
-   extraction, and an empty customer list is the ANSWER rather than a gap. */
-function snapSellsHtml(ex) {
-  if (!ex) {
-    return `<span class="faint">reading the filed annual report — no extra `
-         + `request, the SUPPLY CHAIN block below already fetches it</span>`;
-  }
-  if (ex.failed) {
-    return `<span class="faint">the annual-report extraction could not be read: `
-         + `${esc(ex.failed)}</span>`;
-  }
-  if (ex.building) {
-    return `<span class="faint">reading the filed annual report — `
-         + `${esc(ex.stage || "extracting")}</span>`;
-  }
-  if (!ex.extracted) {
-    return `<span class="faint">no named customer: ${esc(ex.reason || "no extraction stored")}`
-         + `${ex.runnable === false
-             ? " — a missing SOURCE, not a missing feature"
-             : " — EXTRACT NOW in SUPPLY CHAIN below"}</span>`;
-  }
-  const cs = (ex.customers || []).filter((c) => c && c.name);
-  if (!cs.length) {
-    return `<span class="faint">${esc(ex.document || "the filed annual report")} names `
-         + `no customer — zero named customers is the answer, not a gap</span>`;
-  }
-  const top = cs.slice(0, 4);
-  return top.map((c) => `<b>${esc(String(c.name).toUpperCase())}</b>`).join(" · ")
-    + (cs.length > top.length
-        ? ` <span class="faint">· ${cs.length - top.length} more in SUPPLY CHAIN below</span>` : "")
-    + ` <span class="faint">· quoted from ${esc(ex.document || "the filed annual report")},`
-    + ` each quote checked verbatim against the document</span>`;
-}
-
-function companySnapshot(d, sym, now) {
-  now = now || new Date();
-  d = d || {};
-  const pr = d.profile || {}, own = d.ownership || {}, fin = d.financials || {};
-  const gaps = [];
-  const psrc = pr.source || "the profile source";
-  const got = snapFetched(d.fetched_at, now);
-  const vsrc = `${psrc} · ${got.text}`;
-  const osrc = own.source || "no shareholding source named in this payload";
-  const oAs = own.as_of ? `as of ${own.as_of}` : "the filing carries no as-of date";
-  // The Yahoo fallback fires when the NSE filing cannot be read, and it looks
-  // exactly like the filing on screen. It gets a visible mark, not a silent
-  // substitution: an estimate and a filed figure are different claims.
-  const est = /estimate/i.test(osrc);
-  const estMark = est
-    ? ` <span class="faint" title="${esc(`estimate, not the filing — ${own.label_note
-        || osrc}`)}">≈</span>` : "";
-
-  const mcap = snapCr(pr.market_cap);
-  const pe = snapNum(pr.trailing_pe), pb = snapNum(pr.price_to_book);
-  const lo = snapNum(pr["52w_low"]), hi = snapNum(pr["52w_high"]);
-  const beta = snapNum(pr.beta), dy = snapNum(pr.dividend_yield_pct);
-  const revRows = (fin.annual || {}).revenue || {};
-  const niRows = (fin.annual || {}).net_income || {};
-  const lastY = Object.keys(revRows).sort().slice(-1)[0]
-             || Object.keys(niRows).sort().slice(-1)[0];
-  const lastNi = lastY ? snapNum(niRows[lastY]) : null;
-
-  const stripA = metricsStrip([
-    snapCell(gaps, "MCAP", mcap === null
-      ? { v: null, reason: `${psrc} carries no market capitalisation for ${sym}.NS` }
-      : { v: `₹${mcap} Cr`, title: `Yahoo Finance marketCap · ${vsrc}` }),
-    snapCell(gaps, "P/E", pe === null
-      ? { v: null, reason: lastNi !== null && lastNi < 0
-          ? `Yahoo publishes no trailing P/E for ${sym}.NS; the last filed year (to `
-            + `${lastY}) shows a net LOSS of ₹${snapCr(Math.abs(lastNi))} Cr`
-          : `Yahoo publishes no trailing P/E for ${sym}.NS — it needs four filed `
-            + `quarters of earnings` }
-      : { v: pe.toFixed(1), title: `Yahoo Finance trailingPE · ${vsrc}` }),
-    snapCell(gaps, "P/B", pb === null
-      ? { v: null, reason: `Yahoo publishes no priceToBook for ${sym}.NS` }
-      : { v: pb.toFixed(1), title: `Yahoo Finance priceToBook · ${vsrc}` }),
-    // Passed through EXACTLY as the old header printed it - deliberately not
-    // rescaled and not restated. Yahoo has published this field as a fraction
-    // in some API versions and as a percent in others, and the installed
-    // yfinance (1.4.1, grepped: the package never touches dividendYield)
-    // forwards it untransformed, so this build cannot establish the unit.
-    // Multiplying by 100 "to fix it" would be exactly the plausible-looking
-    // wrong number this file exists to prevent; the title names the raw field
-    // so a reader can check it against the source.
-    snapCell(gaps, "DIV YLD", dy === null
-      ? { v: null, reason: `${psrc} carries no dividend yield for ${sym}.NS` }
-      : { v: `${dy.toFixed(2)}%`, title: `Yahoo Finance dividendYield for ${sym}.NS, `
-          + `passed through unscaled · ${vsrc}` }),
-    snapCell(gaps, "BETA", beta === null
-      ? { v: null, reason: `Yahoo publishes no beta for ${sym}.NS — beta is computed `
-          + `from about five years of monthly returns` }
-      : { v: beta.toFixed(2), title: `Yahoo Finance beta · ${vsrc}` }),
-    snapCell(gaps, "52W RANGE", (lo === null || hi === null)
-      ? { v: null, reason: lo === null && hi === null
-          ? `${psrc} carries no 52-week range for ${sym}.NS`
-          : lo === null
-            ? "the profile carries a 52-week HIGH and no low; half a range is not a range"
-            : "the profile carries a 52-week LOW and no high; half a range is not a range" }
-      : { v: `${fmt.n(lo)}–${fmt.n(hi)}`, title: `Yahoo Finance fiftyTwoWeekLow/High · `
-          + `${vsrc}. This payload carries no last price, so the strip does not say `
-          + `where the stock sits inside the range.` }),
-  ]);
-
-  const idom = snapNum(own.inst_domestic_pct), ifgn = snapNum(own.inst_foreign_pct);
-  const prom = snapNum(own.promoter_pct);
-  const pl = d.pledge;
-  const plShares = pl && !pl.error ? snapNum(pl.pledged_shares) : null;
-
-  const stripB = metricsStrip([
-    // A null promoter stake beside 100% public is NOT missing data. HDFC Bank
-    // and ICICI Bank are professionally managed and file no promoter category
-    // at all - that is a fact about the company, and one a reader wants. The
-    // old branch pasted the filing's generic legend ("Promoter + public sum to
-    // 100...") in as the "reason", which explains the schema and says nothing
-    // about this company. Only a genuinely unreadable filing dashes.
-    snapCell(gaps, "PROMOTER", prom !== null
-      ? { v: `${prom.toFixed(1)}%${estMark}`, title: `${osrc} · ${oAs} · SEBI LODR Reg 31` }
-      : (snapNum(own.public_pct) !== null && Math.abs(own.public_pct - 100) < 0.05
-        ? { v: `none${estMark}`,
-            title: `the filing reports 100% public and no promoter category — `
-                 + `a professionally managed company. ${osrc} · ${oAs}` }
-        : { v: null, reason: own.label_note
-            ? `the shareholding filing was not read: ${
-                String(own.label_note).slice(0, 90)}`
-            : `${osrc} reports neither a promoter total nor a 100% public `
-              + `holding for ${sym}, so the split cannot be stated` })),
-    snapCell(gaps, "INSTITUTIONS", (idom === null || ifgn === null)
-      ? { v: null, reason: (idom === null && ifgn === null)
-          ? `no institutional split: ${String(own.label_note || osrc).slice(0, 100)}`
-          : `only the ${idom === null ? "FOREIGN" : "DOMESTIC"} institutional total is `
-            + `published here — adding a known number to an unknown one fabricates the total` }
-      : { v: `${(idom + ifgn).toFixed(1)}%${estMark}`,
-          title: `domestic ${idom.toFixed(2)}% + foreign ${ifgn.toFixed(2)}%, summed here `
-               + `· ${osrc} · ${oAs} · both sit INSIDE public in SEBI's tree` }),
-    snapCell(gaps, "PLEDGED", pl && pl.error
-      ? { v: null, reason: `the SAST Reg 31 encumbrance feed failed (${String(pl.error).slice(0, 80)})`
-          + ` — nothing is known either way, which is not zero` }
-      : !pl
-        ? { v: null, reason: `no SAST Reg 31 encumbrance filing on record for ${sym} — `
-            + `not the same as zero` }
-        : plShares === null
-          ? { v: null, reason: `the encumbrance filing for ${sym} carries no share count` }
-          : { v: `${fmt.compact(plShares)} sh`, k: plShares > 0 ? "down" : "up",
-              title: `SAST Reg 31 promoter encumbrance · as of `
-                   + `${String(pl.as_of || "").slice(0, 11) || "no date in the filing"} `
-                   + `· NSE corporate-pledgedata` }),
-    snapCell(gaps, "NEXT RESULTS", snapNextResults(d.board_meetings, sym, now)),
-    snapCell(gaps, "LAST FILED", snapLastFiled(d.quarterly, sym)),
-  ]);
-
-  const idBits = [
-    pr.yahoo_sector ? esc(pr.yahoo_sector) : `<span class="faint">no sector published</span>`,
-    pr.yahoo_industry ? esc(pr.yahoo_industry) : `<span class="faint">no industry published</span>`,
-    pr.hq ? esc(pr.hq) : `<span class="faint">no head office published</span>`,
-    snapNum(pr.employees) === null
-      ? `<span class="faint">employee count not published</span>`
-      : `${fmt.n(pr.employees, 0)} employees`,
-  ];
-  if (pr.website) {
-    idBits.push(`<a href="${esc(pr.website)}" target="_blank" rel="noopener">${esc(pr.website)}</a>`);
-  }
-
-  const line = "padding:4px 12px;text-align:left";
-  return `
-    <div class="kv-strip" style="display:block;${line}">
-      <b class="hl">${esc(pr.name || sym)}</b>
-      <span class="faint"> · ${idBits.join(" · ")}</span>
-    </div>
-    ${stripA}
-    ${stripB}
-    <div class="empty" style="${line}">${snapTrend(fin, sym)}</div>
-    <div class="empty" style="${line}">
-      <span style="color:var(--blue)">MAKES</span> ${snapMakes(d.business)}<br>
-      <span style="color:var(--blue)">SELLS TO</span> <span id="snap-sells">${snapSellsHtml(null)}</span>
-    </div>
-    ${gaps.length ? `<div class="empty" style="${line}"><span class="faint">
-      <b>NOT AVAILABLE</b> · ${gaps.map(([k, why]) => `${esc(k)}: ${esc(why)}`).join(" · ")}
-      </span></div>` : ""}
-    <div class="empty" style="${line};border-bottom:1px solid var(--stroke-soft)"><span class="faint">
-      SOURCES · valuation: ${esc(psrc)}, ${esc(got.text)}
-      <span title="${esc(got.title)}">(the server may serve this from cache for up to 6 h)</span>
-      · ownership: ${esc(osrc)}, ${esc(oAs)}
-      · financials: ${esc(fin.source || "not in this payload")}${fin.note ? ` (${esc(fin.note)})` : ""}
-      · calendar, encumbrance and quarterly filings: NSE corporate feeds, LODR Reg 29 · SAST Reg 31 · Ind AS
-      · this snapshot issues no request of its own — every figure above comes from the call this page already made
-      </span></div>`;
-}
-
-const SNAP_LIFT_END = true;
-
-/* ---------- COMPANY INTELLIGENCE (CMP) ----------
-   The DES page, honestly sourced: every section names where it came from,
-   and the two things only licensed data carries - the holder registry and
-   the supplier/customer graph - are refusals with reasons, not inventions. */
-
-async function renderCompany(view, params = {}) {
-  if (params.symbol) state.symbol = params.symbol.toUpperCase();
-  const sym = state.symbol;
-  view.innerHTML = panel({
-    title: `COMPANY — <span class="hl">${esc(sym)}</span>`,
-    id: "cmp-panel", flush: true,
-    meta: `<span class="controls"><input class="in" id="cmp-sym" value="${esc(sym)}" size="11">
-           <button class="btn" id="cmp-go">LOAD</button></span> <span id="cmp-upd">…</span>`,
-    body: loading("reading the company"),
-  });
-  $("#cmp-go").onclick = () => show("company", { symbol: $("#cmp-sym").value });
-  attachSuggest($("#cmp-sym"), () => $("#cmp-go").click());
-  $("#cmp-sym").onkeydown = (e) => { if (e.key === "Enter") $("#cmp-go").click(); };
-  try {
-    const d = await getJSON(`/api/company/${encodeURIComponent(sym)}`);
-    await colviewReady();   // never rejects; see colviewLoad
-    const host = $("#cmp-panel .panel-body");
-    if (!host) return;
-    const pr = d.profile, own = d.ownership, fin = d.financials, peers = d.peers;
-    // The payload's own fetch time, not the browser's clock. This response can
-    // come from a 1-hour memory cache or a 6-hour disk cache, and ageStamp(null)
-    // printed "FETCHED <now>" over numbers that could be six hours old. Not
-    // ageStamp(d.fetched_at) either: that branch says "AS OF" and titles itself
-    // "source timestamp", and this is when WE fetched, not when Yahoo published.
-    // The thresholds are the server's two cache TTLs, so amber means "past the
-    // memory cache" and red means "at the far end of the disk cache".
-    const fetchAge = ageOf(d.fetched_at);
-    // ageStamp(null) renders "FETCHED <now>" from the BROWSER clock. On a disk
-    // cache entry written before the server stamped fetched_at, that is a
-    // freshness claim about numbers which may be six hours old. Say the time
-    // is unknown instead - an unknown age is not a fresh one.
-    $("#cmp-upd").innerHTML = fetchAge === null
-      ? `<span class="age" title="this response came from a cache written before the server recorded a fetch time; its true age is unknown">FETCH TIME NOT RECORDED</span>`
-      : `<span class="age ${ageClass(fetchAge, 3600e3, 6 * 3600e3)}"
-           title="server-side fetch time carried in the payload; the server may serve it from cache for up to 6 hours"
-           >FETCHED ${fmt.ist(new Date(d.fetched_at))} · ${ageText(fetchAge)} OLD</span>`;
-    const cr = (v) => v == null ? "—" : v >= 1e7 ? `₹${fmt.n(v / 1e7, 0)} Cr` : fmt.n(v);
-    const ownBar = (label, pct, color) => pct == null ? "" : `
-      <div class="own-row"><span>${label}</span>
-        <div class="own-track"><div class="own-fill" style="width:${Math.min(pct, 100)}%;background:${color}"></div></div>
-        <b>${pct.toFixed(1)}%</b></div>`;
-    const years = fin.annual ? Object.keys(fin.annual.revenue || {}).sort().reverse().slice(0, 4) : [];
-    host.innerHTML = `
-      ${companySnapshot(d, sym)}
-      ${d.msci && d.msci.call && d.msci.call.toLowerCase() !== "hold" ? `
-        <div class="empty" style="padding:4px 12px"><span class="badge amb">MSCI · ${esc(String(d.msci.call).toUpperCase())}</span>
-          <span class="faint"> p=${d.msci.p_in_index ?? "—"} · mcap $${d.msci.full_mcap_usd_bn ?? "—"}bn · ${esc(String(d.msci.reason || "").slice(0, 130))}</span></div>` : ""}
-      <div class="empty" style="padding:2px 12px"><span class="faint">${esc(pr.yahoo_sector || "")} · ${esc(pr.yahoo_industry || "")} · ${pr.website ? `<a href="${esc(pr.website)}" target="_blank" rel="noopener">${esc(pr.website)}</a>` : ""} · ${esc(pr.source)}</span></div>
-
-      ${secBlock("BUSINESS — WHAT IT MAKES, FROM WHAT, FOR WHOM", null, `
-        <div style="padding:8px 14px;max-width:88ch;line-height:1.6;font-size:12px">${esc(d.business.summary)}</div>
-        <div class="empty" style="padding:0 14px 6px"><span class="faint">${esc(d.business.source)}</span></div>`,
-        { open: true, scroll: true })}
-
-      <div class="news-sect">OWNERSHIP${own.as_of ? ` <span class="faint">· AS OF ${esc(own.as_of)}</span>` : ""}</div>
-      <div style="padding:8px 14px;max-width:66ch">
-        ${ownBar("PROMOTERS", own.promoter_pct, "var(--amber, #ffa62b)")}
-        ${ownBar("PUBLIC", own.public_pct, "var(--text-faint, #63605a)")}
-        <div class="own-sub">within public:</div>
-        ${ownBar("· INST DOMESTIC", own.inst_domestic_pct, "var(--blue, #5fa8dc)")}
-        ${ownBar("· INST FOREIGN", own.inst_foreign_pct, "var(--up, #23d18b)")}
-        ${ownBar("· NON-INSTITUTIONAL", own.non_institutions_pct, "var(--text-dim, #9b968c)")}
-      </div>
-      ${(own.holders && own.holders.length) ? `
-        <details class="sec"><summary class="news-sect">HOLDERS <span class="faint">· ${own.holders.length} named — promoters, institutions, public</span></summary>
-        <div class="sec-body">
-        <div class="oi-tabs" id="own-tabs">
-          ${[["promoter", "PROMOTERS"], ["inst_domestic", "INST · DOMESTIC"],
-             ["inst_foreign", "INST · FOREIGN"], ["non_institutions", "NON-INSTITUTIONAL"],
-             ["all", "ALL"]].map(([k, label]) => {
-            const n = k === "all" ? own.holders.length
-                    : own.holders.filter((h) => h.bucket === k).length;
-            return `<button class="oi-tab own-tab${k === ownTab ? " on" : ""}" data-t="${k}">${label} <span class="faint">${n}</span></button>`;
-          }).join("")}
-        </div>
-        <div id="own-table" class="tbl-scroll"></div></div></details>` : ""}
-      <div class="empty" style="padding:2px 14px 8px"><span class="faint">${esc(own.source || "")} · ${esc(own.label_note || "")}</span></div>
-
-      ${secBlock("MANAGEMENT", (d.management.officers || []).length, `
-        <table class="tbl"><tbody>
-        ${(d.management.officers || []).map((o) => `<tr>
-          <td class="txt sym">${esc(o.name || "")}</td>
-          <td class="txt">${esc(o.title || "")}</td>
-          <td class="faint">${o.age ? o.age + "y" : ""}</td>
-          <td>${o.pay ? cr(o.pay) : ""}</td></tr>`).join("")}
-        </tbody></table>`)}
-
-      <div class="news-sect">FINANCIALS — ANNUAL</div>
-      ${fin.error ? `<div class="empty" style="padding:8px 14px">${esc(fin.error)}</div>` : `
-      <table class="tbl"><thead><tr><th class="txt">LINE</th>${years.map((y) => `<th>${y.slice(0, 4)}</th>`).join("")}</tr></thead><tbody>
-        ${["revenue", "operating_income", "net_income", "ebitda"].map((line) => fin.annual[line] ? `<tr>
-          <td class="txt">${line.replace("_", " ").toUpperCase()}</td>
-          ${years.map((y) => `<td>${cr(fin.annual[line][y])}</td>`).join("")}</tr>` : "").join("")}
-        <tr><td class="txt">NET MARGIN %</td>${years.map((y) => `<td class="${cls(fin.net_margin_pct[y])}">${fin.net_margin_pct[y] != null ? fin.net_margin_pct[y].toFixed(1) + "%" : "—"}</td>`).join("")}</tr>
-      </tbody></table>
-      <div class="empty" style="padding:2px 14px"><span class="faint">${esc(fin.source)} · ${esc(fin.note)}</span></div>`}
-
-      ${secBlock(`PEERS — SAME NSE INDUSTRY${peers.nse_industry ? ` · ${esc(peers.nse_industry.toUpperCase())}` : ""}`,
-        (peers.rows || []).length,
-      peers.error ? `<div class="empty" style="padding:8px 14px">${esc(peers.error)}</div>` : `
-      <div class="map-grid" style="padding-top:6px">
-        ${peers.rows.filter((r) => r.price != null).map((r) => {
-          const mag = r.chg_pct == null ? 0 : Math.min(Math.abs(r.chg_pct) / 2.5, 1);
-          const bg = r.chg_pct == null ? "transparent"
-            : r.chg_pct >= 0 ? `rgba(35,209,139,${0.08 + 0.3 * mag})` : `rgba(255,92,92,${0.08 + 0.3 * mag})`;
-          return `<div class="map-tile" data-sym="${esc(r.symbol)}" style="background:${bg}">
-            <div class="mt-sym">${esc(r.symbol)}</div>
-            <div class="mt-chg ${cls(r.chg_pct)}">${r.chg_pct == null ? "—" : fmt.pct(r.chg_pct / 100)}</div>
-          </div>`;
-        }).join("")}
-      </div>
-      <div class="empty" style="padding:2px 14px"><span class="faint">${esc(peers.source)} · click a tile for that company</span></div>`)}
-
-      ${secBlock("INSIDER DEALING — PIT REG 7", Array.isArray(d.insider) ? d.insider.length : null,
-        !Array.isArray(d.insider) || !d.insider.length
-          ? `<div class="empty" style="padding:8px 14px">no insider filing on record</div>`
-          : `<div class="cv-bar">${colviewSlot("insider")}</div>
-            <div class="x-scroll" id="cmp-insider-tbl">${colTable("insider", d.insider)}</div>
-            <div class="empty" style="padding:4px 14px 8px"><span class="faint">
-              SEBI (Prohibition of Insider Trading) Reg 7(2) via NSE /api/corporates-pit — a designated
-              person, promoter or immediate relative must file any trade above ₹10 lakh within two
-              trading days. Quantity is the filing's own secAcq. A stake shown as “—” means the feed
-              rounds that holding to 0%, not that the person holds nothing — read the share counts.
-            </span></div>`)}
-
-      ${secBlock("CALENDAR — BOARD MEETINGS & CORPORATE ACTIONS",
-        (Array.isArray(d.board_meetings) ? d.board_meetings.length : 0)
-        + (Array.isArray(d.corporate_actions) ? d.corporate_actions.length : 0), `
-        <table class="tbl"><thead><tr><th class="txt">DATE</th><th class="txt">EVENT</th><th class="txt">DETAIL</th></tr></thead><tbody>
-        ${(Array.isArray(d.board_meetings) ? d.board_meetings : []).map((x) => `<tr>
-          <td class="txt sym">${esc(x.date || "")}</td>
-          <td class="txt ${x.is_results ? "amber" : "faint"}">${x.is_results ? "RESULTS" : "BOARD MEETING"}</td>
-          <td class="txt faint" style="font-size:10px">${esc(String(x.description || x.purpose || "").slice(0, 120))}</td></tr>`).join("")}
-        ${(Array.isArray(d.corporate_actions) ? d.corporate_actions : []).map((x) => `<tr>
-          <td class="txt sym">${esc(x.ex_date || "")}</td>
-          <td class="txt up">EX-DATE</td>
-          <td class="txt">${esc(String(x.purpose || "").slice(0, 120))}</td></tr>`).join("")}
-        </tbody></table>`)}
-
-      ${secBlock("CREDIT & ENCUMBRANCE",
-        (Array.isArray(d.credit_ratings) ? d.credit_ratings.length : 0), `
-        ${(d.pledge && d.pledge.error)
-          // A FEED failure is not a filing that says zero. This branch used to
-          // fall through to the one below it, and because {error: "..."} is a
-          // truthy object with no pledged_shares, `|| 0` printed "promoter
-          // pledge: 0 shares" in green - a fabricated fact, in the direction
-          // colour that means "good", on a network error.
-          ? `<div class="empty" style="padding:6px 14px"><span class="faint">encumbrance unknown —
-             the SAST Reg 31 feed failed: ${esc(String(d.pledge.error).slice(0, 140))}.
-             Nothing is known either way, which is not zero.</span></div>`
-          : (d.pledge && d.pledge.pledged_shares != null)
-          ? `<div class="empty" style="padding:6px 14px">
-            promoter pledge: <b class="${d.pledge.pledged_shares ? "down" : "up"}">${fmt.n(d.pledge.pledged_shares, 0)}</b> shares
-            <span class="faint">· SAST Reg 31 · as of ${esc(String(d.pledge.as_of || "").slice(0, 11)) || "no date in the filing"}</span></div>`
-          : d.pledge
-          ? `<div class="empty" style="padding:6px 14px"><span class="faint">an encumbrance filing exists for this
-             company and carries no share count — the number is missing from the filing, not zero</span></div>`
-          : `<div class="empty" style="padding:6px 14px"><span class="faint">no encumbrance filing on record — not the same as zero</span></div>`}
-        ${(Array.isArray(d.credit_ratings) && d.credit_ratings.length) ? `<table class="tbl"><thead><tr>
-          <th class="txt">DATE</th><th class="txt">AGENCY</th><th class="txt">RATING</th><th class="txt">ACTION</th>
-        </tr></thead><tbody>${d.credit_ratings.map((x) => `<tr>
-          <td class="txt faint">${esc(String(x.date || "").slice(0, 11))}</td>
-          <td class="txt">${esc(x.agency || "")}</td>
-          <td class="txt sym">${esc(x.rating || "")}</td>
-          <td class="txt faint">${esc(x.action || "")}</td></tr>`).join("")}</tbody></table>` : ""}`)}
-
-      ${secBlock("QUARTERLY FILINGS — IND AS", Array.isArray(d.quarterly) ? d.quarterly.length : null,
-        !Array.isArray(d.quarterly) || !d.quarterly.length
-          ? `<div class="empty" style="padding:8px 14px">no quarterly filing listed</div>`
-          : `<table class="tbl"><thead><tr><th class="txt">PERIOD</th><th class="txt">BASIS</th>
-              <th class="txt">AUDITED</th><th class="txt">FILED</th><th class="txt">XBRL</th></tr></thead><tbody>
-            ${d.quarterly.map((x) => `<tr>
-              <td class="txt sym">${esc(x.to || "")}</td>
-              <td class="txt faint">${esc(x.basis || "")}</td>
-              <td class="txt faint">${esc(x.audited || "")}</td>
-              <td class="txt faint">${esc(String(x.filed || "").slice(0, 11))}</td>
-              <td class="txt">${x.xbrl ? `<a href="${esc(x.xbrl)}" target="_blank" rel="noopener">filing</a>` : "—"}</td>
-            </tr>`).join("")}</tbody></table>`)}
-
-      ${secBlock("ANNOUNCEMENTS — LODR REG 30", Array.isArray(d.announcements) ? d.announcements.length : null,
-        !Array.isArray(d.announcements) || !d.announcements.length
-          ? `<div class="empty" style="padding:8px 14px">no announcement on record</div>`
-          : `<table class="tbl"><tbody>${d.announcements.map((x) => `<tr>
-              <td class="txt faint" style="width:110px">${esc(String(x.date || "").slice(0, 11))}</td>
-              <td class="txt">${esc(x.subject || "")}
-                ${x.detail ? `<div class="faint" style="font-size:10px">${esc(x.detail.slice(0, 150))}</div>` : ""}</td>
-            </tr>`).join("")}</tbody></table>`)}
-
-      <details class="sec"><summary class="news-sect">MUTUAL FUND OWNERSHIP — SCHEME LEVEL <span class="faint" id="cmp-mf-count"></span></summary>
-        <div class="sec-body tbl-scroll" id="cmp-mf"><div class="empty" style="padding:8px 14px">checking the fund store…</div></div></details>
-      <details class="sec"><summary class="news-sect">SEGMENTS — IND AS 108 <span class="faint" id="cmp-seg-count"></span></summary>
-        <div class="sec-body" id="cmp-seg"><div class="empty" style="padding:8px 14px">reading the quarterly filing…</div></div></details>
-      <details class="sec"><summary class="news-sect">SUPPLY CHAIN — FROM THE FILED ANNUAL REPORT <span class="faint" id="cmp-splc-count"></span></summary>
-        <div class="sec-body" id="cmp-splc"><div class="empty" style="padding:8px 14px">loading the map…</div></div></details>
-
-      <details class="sec" open><summary class="news-sect">RELATED PARTIES — WHO IT ACTUALLY TRADES WITH <span class="faint" id="cmp-rpt-count"></span></summary>
-        <div class="sec-body" id="cmp-rpt"><div class="empty" style="padding:8px 14px">reading the related-party filings…</div></div></details>`;
-    drawSupplyMap(sym, view);
-    drawRelatedParties(sym, view);
-    drawFundOwnership(sym, view);
-    drawSegments(sym, view);
-    // Only the insider table is rebuilt on a column change — the rest of this
-    // page is a dozen other sections that a column choice says nothing about.
-    if (Array.isArray(d.insider) && d.insider.length) {
-      colviewMount(host, "insider", () => {
-        const box = $("#cmp-insider-tbl");
-        if (box) box.innerHTML = colTable("insider", d.insider);
-      });
-    }
-    host.querySelectorAll(".map-tile").forEach((el) => {
-      el.onclick = () => show("company", { symbol: el.dataset.sym });
-    });
-
-    // ---- ownership tabs -------------------------------------------------
-    const paintHolders = () => {
-      const box = $("#own-table");
-      if (!box) return;
-      const rows = ownTab === "all" ? own.holders
-        : own.holders.filter((h) => h.bucket === ownTab);
-      if (!rows.length) {
-        box.innerHTML = `<div class="empty" style="padding:8px 14px">the filing names no holder in this class</div>`;
-        return;
-      }
-      // One line per holder: who, and how much. Everything else - the
-      // beneficial owners, the category, the share count, and the other
-      // companies the same name holds - opens underneath on click, so the
-      // detail sits with the row it belongs to instead of beside it.
-      box.innerHTML = rows.map((h, i) => `
-        <details class="hold" data-i="${i}">
-          <summary>
-            <span class="hold-name">${esc(h.name)}</span>
-            <span class="hold-kind faint">${esc(h.kind || "")}</span>
-            <span class="hold-pct">${h.pct != null ? h.pct.toFixed(2) + "%" : "—"}</span>
-          </summary>
-          <div class="hold-body" id="hb-${i}"></div>
-        </details>`).join("");
-      box.querySelectorAll("details.hold").forEach((el) => {
-        el.addEventListener("toggle", () => {
-          if (!el.open) return;
-          const h = rows[+el.dataset.i];
-          const body = el.querySelector(".hold-body");
-          if (body.dataset.filled) return;
-          body.dataset.filled = "1";
-          const owners = (h.beneficial_owners && h.beneficial_owners.length)
-            ? h.beneficial_owners : (h.beneficial_owner ? [h.beneficial_owner] : []);
-          const row = (k, v) => v ? `<div class="hd-row"><span>${k}</span><b>${v}</b></div>` : "";
-          body.innerHTML = `
-            ${row("TYPE", esc(h.kind || ""))}
-            ${row("CATEGORY", esc(h.category || ""))}
-            ${row("SHARES", h.shares ? fmt.n(h.shares, 0) : "")}
-            ${row("HOLDING", h.pct != null ? h.pct.toFixed(2) + "% of the company" : "")}
-            ${h.pledged_pct ? row("PLEDGED", `<span class="down">${h.pledged_pct.toFixed(2)}%</span>`) : ""}
-            ${owners.length ? `<div class="hd-row"><span>BENEFICIAL OWNERS</span>
-              <b>${owners.map((o) => `<span class="hl">${esc(o)}</span>`).join(" · ")}</b></div>` : ""}
-            <div class="hd-row"><span>ALSO HOLDS</span><b id="hp-${el.dataset.i}" class="faint">looking up…</b></div>`;
-          getJSON(`/api/holder?q=${encodeURIComponent(h.name.slice(0, 28))}`)
-            .then((d) => {
-              const t = $(`#hp-${el.dataset.i}`);
-              if (!t) return;
-              const others = d.rows.filter((r) => r.symbol !== sym);
-              t.className = "";
-              t.innerHTML = others.length
-                ? others.slice(0, 12).map((r) => `<span class="hp-pos" data-sym="${esc(r.symbol)}">${esc(r.symbol)} ${r.pct != null ? r.pct.toFixed(2) + "%" : ""}</span>`).join(" ")
-                  + ` <span class="faint">· ${d.companies_scanned} companies scanned</span>`
-                : `<span class="faint">no other position among ${d.companies_scanned} scanned companies</span>`;
-              t.querySelectorAll("[data-sym]").forEach((x) =>
-                x.onclick = () => show("company", { symbol: x.dataset.sym }));
-            })
-            .catch(() => { const t = $(`#hp-${el.dataset.i}`); if (t) t.textContent = "—"; });
-        });
-      });
-    };
-
-    host.querySelectorAll(".own-tab").forEach((b) => {
-      b.onclick = () => {
-        ownTab = b.dataset.t;
-        host.querySelectorAll(".own-tab").forEach((x) => x.classList.toggle("on", x.dataset.t === ownTab));
-        paintHolders();
-      };
-    });
-    paintHolders();
-  } catch (e) {
-    const host = $("#cmp-panel .panel-body");
-    if (host) host.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-  }
-}
-
-let ownTab = "promoter";
-
-
-
-async function drawSegments(sym, view) {
-  const host = $("#cmp-seg");
-  if (!host) return;
-  try {
-    const d = await getJSON(`/api/company/${encodeURIComponent(sym)}/segments`);
-    if (!document.body.contains(view)) return;
-    if (d.error || !(d.segments || []).length) {
-      host.innerHTML = `<div class="empty" style="padding:8px 14px">${esc(d.error || "the filing carries no segment table")}</div>`;
-      return;
-    }
-    const cr = (v) => v == null ? "—" : `₹${fmt.n(v / 1e7, 0)} Cr`;
-    const total = d.segments.reduce((a, s2) => a + (s2.revenue || 0), 0);
-    const cnt = $("#cmp-seg-count");
-    if (cnt) cnt.textContent = `· ${d.segments.length} segments · quarter to ${d.period_to || ""}`;
-    host.innerHTML = `
-      <div class="empty" style="padding:6px 14px"><span class="faint">
-        ${esc(d.basis || "")} · quarter to ${esc(d.period_to || "")} · filed ${esc(String(d.filed || "").slice(0, 11))}
-        · headline revenue ${cr(d.headline && d.headline.RevenueFromOperations)}
-        ${d.reconciliation ? ` · segment/headline residual ${d.reconciliation.residual_pct}%` : ""}</span></div>
-      <table class="tbl"><thead><tr><th class="txt">SEGMENT</th><th>REVENUE</th><th>SHARE</th>
-        <th>PROFIT</th><th>MARGIN</th></tr></thead><tbody>
-        ${d.segments.map((x) => {
-          const rev = x.revenue || 0, pro = x.profit;
-          const share = total ? (rev / total * 100) : 0;
-          const margin = rev && pro != null ? (pro / rev * 100) : null;
-          return `<tr>
-            <td class="txt sym">${esc(x.segment)}</td>
-            <td>${cr(rev)}</td>
-            <td><div class="seg-bar"><div class="seg-fill" style="width:${share.toFixed(1)}%"></div></div>
-                <span class="faint">${share.toFixed(1)}%</span></td>
-            <td class="${cls(pro)}">${cr(pro)}</td>
-            <td class="${margin != null && margin < 0 ? "down" : ""}">${margin != null ? margin.toFixed(1) + "%" : "—"}</td>
-          </tr>`;
-        }).join("")}
-      </tbody></table>
-      <div class="empty" style="padding:4px 14px"><span class="faint">${esc(d.note)}
-        · <a href="${esc(d.source || "")}" target="_blank" rel="noopener">the filing</a></span></div>`;
-  } catch (e) {
-    host.innerHTML = `<div class="empty" style="padding:8px 14px">${esc(e.message)}</div>`;
-  }
-}
-
-async function drawFundOwnership(sym, view) {
-  const host = $("#cmp-mf");
-  if (!host) return;
-  try {
-    const d = await getJSON(`/api/funds/holders/${encodeURIComponent(sym)}`);
-    if (!document.body.contains(view)) return;
-    if (!d.n_schemes) {
-      host.innerHTML = `<div class="empty" style="padding:8px 14px">no disclosed scheme holds this name in the fund store</div>`;
-      return;
-    }
-    const cnt = $("#cmp-mf-count");
-    if (cnt) cnt.textContent = `· ${d.n_schemes} schemes · ₹${fmt.n(d.total_value_cr, 0)} Cr`;
-    host.innerHTML = `
-      <div class="empty" style="padding:6px 14px">
-        <b class="hl">${d.n_schemes} schemes</b> hold ${esc(sym)},
-        <b class="amber">₹${fmt.n(d.total_value_cr, 0)} Cr</b> disclosed
-        <span class="faint">· as of ${esc(d.as_of || "—")} · the economic owners behind the AMC names above</span>
-      </div>
-      <table class="tbl"><thead><tr><th class="txt">SCHEME</th><th class="txt">AMC</th>
-        <th>WEIGHT</th><th>₹Cr</th><th>Δ1M</th></tr></thead><tbody>
-        ${d.schemes.slice(0, 12).map((x) => `<tr>
-          <td class="txt sym">${esc(x.scheme || "")}</td>
-          <td class="txt faint">${esc(x.amc || "")}</td>
-          <td>${x.weight_pct != null ? x.weight_pct.toFixed(2) + "%" : "—"}</td>
-          <td>${x.value_cr != null ? fmt.n(x.value_cr, 0) : "—"}</td>
-          <td class="${cls(x.change_1m_pct)}">${x.change_1m_pct != null ? x.change_1m_pct.toFixed(2) : "—"}</td>
-        </tr>`).join("")}</tbody></table>
-      <div class="empty" style="padding:2px 14px"><span class="faint">top 12 of ${d.n_schemes} · full list in MFD</span></div>`;
-  } catch (e) {
-    host.innerHTML = `<div class="empty" style="padding:8px 14px">fund store: ${esc(e.message)}</div>`;
-  }
-}
-
-async function drawSupplyMap(sym, view) {
-  /* Reads the LLM extraction, NOT the old keyword extractor.
-     That extractor listed GOLD as a Reliance product because the word
-     appears in "IGMC Gold (IRIM)", an award; it put a share-capital table
-     under CUSTOMERS and emitted ", PLANT" as a facility. Every node here
-     instead carries a quote that was checked verbatim against the filed PDF,
-     and anything that failed that check is shown in its own section rather
-     than quietly dropped. */
-  const host = () => $("#cmp-splc");
-  // The snapshot's SELLS TO line is filled from THIS payload - the company
-  // page fires /extract once and both blocks read it, so the snapshot costs
-  // no extra request and a 2-minute extraction cannot hold the strip up.
-  // Every branch below calls it, including the catch: a line that says
-  // "reading the filed annual report" forever is a spinner with better
-  // manners, and this page has shipped one of those before.
-  const sells = (ex) => {
-    const slot = $("#snap-sells");
-    if (slot) slot.innerHTML = snapSellsHtml(ex);
-  };
-  const col = (title, nodes, cls_) => `
-    <div class="splc-col">
-      <div class="splc-head ${cls_}">${title} <span class="faint">${nodes.length}</span></div>
-      ${nodes.length ? nodes.map((n) => `
-        <div class="splc-node${(n.quote || "").length > 150 ? " clip" : ""}" tabindex="0" role="button"
-             aria-expanded="false">
-          <div class="splc-term">${esc(String(n.name || "").toUpperCase())}${
-            n.location ? ` <span class="faint">${esc(n.location)}</span>` : ""}${
-            n.match === "prefix" ? ` <span class="faint" title="verified on an 80-character verbatim prefix; the tail crosses a page break">≈</span>` : ""}</div>
-          <div class="splc-ev">${esc(n.quote || "")}</div>
-        </div>`).join("")
-        : `<div class="empty" style="padding:6px 8px">the report names none in this class</div>`}
-    </div>`;
-  try {
-    const d = await getJSON(`/api/company/${encodeURIComponent(sym)}/extract`);
-    const h = host();
-    if (!h) return;
-    // An extraction can take minutes (it downloads a 400-page PDF). If the
-    // reader typed another ticker meanwhile, this response belongs to the
-    // PREVIOUS company and must be dropped - otherwise company A's customers
-    // are written into company B's snapshot, sourced and confident.
-    if (state.symbol !== sym) return;
-    sells(d);
-    if (d.building) {
-      h.innerHTML = loading(esc(d.stage || "extracting"));
-      setTimeout(() => { if (document.body.contains(view)) drawSupplyMap(sym, view); }, 5000);
-      return;
-    }
-    if (!d.extracted) {
-      // Offer the button ONLY when there is a document to read. Emmvee and
-      // PhysicsWallah listed into this index weeks ago and have filed no
-      // annual report on either exchange, so an EXTRACT NOW there is a
-      // control that cannot succeed - which reads as a broken app rather than
-      // as a source that does not exist yet.
-      h.innerHTML = d.runnable === false
-        ? `<div class="empty" style="padding:10px 14px">${esc(d.reason)}
-           <div class="faint" style="margin-top:4px;font-size:11px">
-             This is a missing SOURCE, not a missing feature — nothing to run until
-             the company files.</div></div>`
-        : `<div class="empty" style="padding:10px 14px">
-        ${esc(d.reason || "no extraction stored")} —
-        <button id="splc-run" class="chip" style="color:var(--amber);cursor:pointer">EXTRACT NOW</button>
-        <div class="faint" style="margin-top:4px;font-size:11px">
-          reads the filed annual report whole and checks every quote against it. 2–3 minutes.</div></div>`;
-      const b = $("#splc-run");
-      if (b) b.onclick = async () => {
-        try { await postJSON(`/api/company/${sym}/extract`); drawSupplyMap(sym, view); }
-        catch (e) { h.innerHTML = `<div class="bad" style="padding:10px 14px">${esc(e.message)}</div>`; }
-      };
-      return;
-    }
-    const c = d.counts || {};
-    const sc = $("#cmp-splc-count");
-    if (sc) sc.textContent = `· ${c.inputs || 0} inputs · ${c.outputs || 0} outputs · ${c.customers || 0} customers · ${c.facilities || 0} facilities`;
-    h.innerHTML = `
-      <div class="splc-grid">
-        ${col("UPSTREAM · INPUTS", d.inputs || [], "up")}
-        ${col("OPERATIONS · FACILITIES", d.facilities || [], "hl")}
-        ${col("OUTPUTS · PRODUCTS", d.outputs || [], "amber")}
-        ${col("DOWNSTREAM · CUSTOMERS", d.customers || [], "down")}
-      </div>
-      ${(d.undisclosed || []).length ? `<div class="empty" style="padding:6px 14px">
-        <b class="hl">NOT DISCLOSED:</b> <span class="faint">${d.undisclosed.map(esc).join(" · ")}
-        — the report does not name these; nothing is inferred to fill the gap</span></div>` : ""}
-      ${(d.dropped || []).length ? secBlock("REJECTED — QUOTE NOT FOUND IN THE FILING", d.dropped.length,
-        `<table class="tbl fam-tbl" style="table-layout:fixed">
-          <colgroup><col style="width:11%"><col style="width:22%"><col></colgroup>
-          <tbody>${d.dropped.map((x) => `<tr class="fam-row${(x.quote || "").length > 150 ? " clip" : ""}"
-              tabindex="0" role="button" aria-expanded="false">
-            <td class="txt faint" style="text-align:left">${esc(x.category || "")}</td>
-            <td class="txt bad sym" style="text-align:left;word-break:break-word">${esc(x.name || "")}</td>
-            <td class="txt faint fam-ev" style="text-align:left;font-size:10px">${esc(x.reason || "")} — “${esc(x.quote || "")}”</td>
-          </tr>`).join("")}</tbody></table>
-         <div class="empty" style="padding:6px 10px"><span class="faint">
-           the model asserted these and could not support them from the document, so they are
-           not in the map. Shown rather than hidden: a silent drop is a quieter unaccountability.
-         </span></div>`) : ""}
-      <div class="empty" style="padding:4px 14px 10px"><span class="faint">
-        ${esc(d.document || "")} ·
-        <a href="${esc(d.document_url || "#")}" target="_blank" rel="noopener">source PDF</a> ·
-        ${d.pages} pages read · ${esc(d.model || "")} @ ${esc(d.effort || "")} ·
-        ${esc(String(d.extracted_at || "").slice(0, 16).replace("T", " "))}
-        · ${(d.notes || []).map(esc).join(" · ")}</span></div>`;
-    const toggle = (el) => {
-      if (!el) return;
-      const open = el.classList.toggle("open");
-      el.setAttribute("aria-expanded", open ? "true" : "false");
-    };
-    if (h.dataset.splcBound !== "1") {
-      h.dataset.splcBound = "1";
-      h.addEventListener("click", (e) => {
-        const t = e.target.closest(".splc-node, .fam-row");
-        if (t && !e.target.closest("a") && !e.target.closest("button")) toggle(t);
-      });
-      h.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        const t = e.target.closest(".splc-node, .fam-row");
-        if (!t) return;
-        e.preventDefault();
-        toggle(t);
-      });
-    }
-  } catch (e) {
-    sells({ failed: e.message });
-    const h = host();
-    if (h) h.innerHTML = `<div class="bad" style="padding:10px 14px">${esc(e.message)}</div>`;
-  }
-}
 
 /* ---------- HEATMAP (MAP) ----------
    Equal tiles grouped by NSE's sector taxonomy, coloured by the day move.
@@ -4502,77 +3163,6 @@ const MAP_UNIVERSES = [
   ["small250", "SMALLCAP 250"],
 ];
 let mapUniverse = "core";
-
-/* ---------- related parties ON THE COMPANY PAGE ----------
-   This lived only in NET, which was wrong. A reader who wants to know who
-   Reliance actually sells to is already on the company page, next to
-   ownership and the supply chain - making them learn a second screen exists,
-   and its three-letter code, is not a feature.
-
-   NET keeps the parts that need a whole screen: the multi-hop walk, the
-   canvas map, and drilling into a counterparty's own network. What belongs
-   here is the answer to "who does THIS company trade with, and who is it
-   related to" - so that is what renders, with a way through to the rest. */
-async function drawRelatedParties(sym, view) {
-  const host = () => $("#cmp-rpt");
-  try {
-    const d = await getJSON(`/api/entity/${encodeURIComponent(sym)}`);
-    const h = host();
-    if (!h) return;
-    // the expander rebuilds from NET.d, so the company page must publish it too
-    NET.d = d; NET.sym = sym;
-    NET_EXPAND.L = NET_EXPAND.R = false;
-    const sells = d.trade.sells_to || [], buys = d.trade.buys_from || [];
-    const nStruct = Object.values(d.structure_counts || {}).reduce((a, b) => a + b, 0);
-    const sT = sells.reduce((a, r) => a + r.total, 0);
-    const bT = buys.reduce((a, r) => a + r.total, 0);
-    const cnt = $("#cmp-rpt-count");
-    if (cnt) {
-      cnt.textContent = (sells.length || buys.length || nStruct)
-        ? `· ${sells.length + buys.length} counterparties · ${nStruct} related entities · ${d.periods.length} half-years`
-        : "· nothing filed";
-    }
-    if (!sells.length && !buys.length && !nStruct) {
-      h.innerHTML = `<div class="empty" style="padding:10px 14px">
-        no related-party filing in the graph for ${esc(sym)}
-        <div class="faint" style="margin-top:3px;font-size:11px">
-          BSE serves this XBRL only for companies listed on BSE, and only where the
-          filer submitted it. ${esc(d.sources.trade)}</div></div>`;
-      return;
-    }
-    h.innerHTML = `
-      <div class="kv-strip">
-        <div class="kv"><div class="k">SELLS TO</div><div class="v">${sells.length || "—"}</div></div>
-        <div class="kv"><div class="k">VALUE OUT</div><div class="v amber">${sT ? "₹" + netCr(sT) + " Cr" : "—"}</div></div>
-        <div class="kv"><div class="k">BUYS FROM</div><div class="v">${buys.length || "—"}</div></div>
-        <div class="kv"><div class="k">VALUE IN</div><div class="v amber">${bT ? "₹" + netCr(bT) + " Cr" : "—"}</div></div>
-        <div class="kv"><div class="k">RELATED ENTITIES</div><div class="v">${nStruct || "—"}</div></div>
-        <div class="kv"><div class="k">FILED</div><div class="v sm">${
-          d.periods.length ? esc(d.periods[0]) + " → " + esc(d.periods[d.periods.length - 1]) : "—"}</div></div>
-      </div>
-      ${(sells.length || buys.length) ? netFlowBlock(d, sells, buys) : ""}
-      ${d.periods.length > 1 && (sells.length || buys.length)
-        ? netPeriodBars(d, sells, buys) : ""}
-      ${(sells.length || buys.length) ? secBlock("COUNTERPARTIES",
-        `${sells.length + buys.length} · aggregated across periods`,
-        netTable(d, sells, buys), { open: false }) : ""}
-      ${nStruct ? secBlock("CORPORATE STRUCTURE", `${nStruct} · relationship as filed`,
-        netStructure(d), { open: false, scroll: false }) : ""}
-      <div class="cmp-rpt-more">
-        <button class="chip" id="cmp-rpt-net">OPEN FULL NETWORK (NET) ›</button>
-        <span class="faint">two-hop map, and walking into any counterparty's own network</span>
-      </div>`;
-    const b = $("#cmp-rpt-net");
-    if (b) b.onclick = () => show("network", { symbol: sym });
-    netWireExpand(h);
-    h.querySelectorAll(".net-node[data-id], .net-slab[data-id]").forEach((n) => {
-      n.onclick = () => show("network", { node: n.dataset.id });
-    });
-  } catch (e) {
-    const h = host();
-    if (h) h.innerHTML = `<div class="empty" style="padding:10px 14px">${esc(e.message)}</div>`;
-  }
-}
 
 async function renderHeatmap(view) {
   view.innerHTML = panel({
@@ -4687,6 +3277,7 @@ const ANL_GROUPS = [
     ["iv", "VOL", "Volatility", "smile, cone, local IV rank (real days only), intraday ATM path"],
     ["volume", "FLW", "Volume & flow", "profile, surge, OBV — refuses zero-volume tapes by name"],
     ["oicharts", "OIC", "OI & straddle intraday", "per-strike walls through the day; ATM premium path; any contract's path"],
+    ["oieod", "OIE", "OI & straddle, end of day", "OI by strike with the session's change; six strikes through the series; ATM straddle by session — NSE bhavcopies"],
     ["fiidii", "FII", "FII / DII positioning", "NSE's own file through time; fact, not signal — the 4y screen found no edge"],
     ["signals", "SIG", "Technical signals", "candle patterns WITH their measured record — most mean nothing, shown"],
   ]],
@@ -4694,21 +3285,16 @@ const ANL_GROUPS = [
     ["screener", "SCR", "Screener", "rule-based scan over real dailies"],
     ["heatmap", "MAP", "Heatmap", "sector-grouped day moves; equal tiles, no fake cap weights"],
     ["payoff", "PAY", "Payoff builder", "strategy P&L at expiry, real lots"],
-    ["backtest", "BTL", "Strategy lab", "walk-forward + validators that can and do say no"],
+    ["lab", "LAB", "Lab", "models with a written hypothesis on any market, scored so they can fail: DSR, timing, robustness"],
+    ["backtest", "BLD", "Rule builder", "point-and-click rules with stops and sessions; score them in the Lab"],
     ["viz", "QNT", "Quant lab", "surfaces, Monte Carlo on real returns, Heston, VaR"],
     ["mlstudio", "MLS", "ML studio", "chronological split, baseline always shown"],
   ]],
   ["CONTEXT", [
-    ["company", "CMP", "Company intelligence", "business, promoters, management, financials, NSE peers — refusals where no source exists"],
-    ["funds", "MFD", "Mutual funds", "1,095 schemes, disclosed portfolios, and which schemes hold a stock"],
-    ["msci", "MSC", "MSCI index review", "predicted additions, deletions and migrations — forced passive flow, dated"],
     ["macro", "MAC", "Macro — India", "RBI policy corridor read from RBI, and the long-run series behind it — every rate carries the label it was found under"],
-    ["network", "NET", "Entity network", "related-party value flow, corporate structure, disclosed chain — one screen, three sources, each named"],
-    ["graph", "GPH", "Entity graph", "companies, holders, schemes, people — every edge names its source"],
     ["news", "NWS", "News intelligence", "time-sorted, sector-grouped wires with sentiment provenance"],
     ["calendar", "CAL", "Calendar", "expiries from the contract master; refusals where no source exists"],
     ["workspace", "WSP", "Workspace", "saved layouts and notes"],
-    ["admin", "ADM", "Admin — extraction engine", "model, reasoning effort, API key and spend for LLM extraction; every default carries the number that justifies it"],
   ]],
 ];
 const ANL_VIEWS = new Set(ANL_GROUPS.flatMap(([, items]) => items.map(([id]) => id)));
@@ -4833,6 +3419,464 @@ async function renderOICharts(view, params = {}) {
   $("#oic-strike").onkeydown = (e) => { if (e.key === "Enter") drawContract(); };
   draw();
   addTimer("oicharts:refresh", draw, 120000);
+}
+
+/* ---------- OI & straddle, end of day (OIE) ----------
+   The same three questions as OIC, asked of NSE's bhavcopies instead of
+   today's snapshots: OI by strike with the session's change, one series' OI
+   through its life at six strikes, and the ATM straddle session by session.
+   Drawn as SVG so every mark has its own hover and the TABLE twin carries
+   every number. Call/put marks use --call/--put, a pair stepped off
+   --down/--up so it stays apart under deuteranopia; position or a CE/PE
+   label always carries the side too. */
+
+const OE_NS = "http://www.w3.org/2000/svg";
+const MON3 = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+const oeDay = (iso) => { const [, m, d] = String(iso).split("-"); return `${d} ${MON3[+m - 1]}`; };
+// Strikes, premiums and ticks keep the decimals they have: ITC lists 267.5, IDEA's straddle is ₹0.91.
+const oeK = (v) => (v == null || Number.isNaN(+v) ? "—" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
+const oePx = (v, traded) => (v == null ? "—" : fmt.n(v) + (traded ? "" : "*"));
+const oeOrd = (n) => { const t = n % 100, u = n % 10; return n + (t >= 11 && t <= 13 ? "th" : u === 1 ? "st" : u === 2 ? "nd" : u === 3 ? "rd" : "th"); };
+const oeSigned = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + fmt.compact(Math.abs(v));
+const oeColors = () => {
+  const s = getComputedStyle(document.documentElement), v = (n) => s.getPropertyValue(n).trim();
+  return { call: v("--call"), put: v("--put"), amber: v("--amber"), grid: v("--stroke-soft"),
+           axis: v("--stroke"), text: v("--text"), dim: v("--text-dim"), faint: v("--text-faint"),
+           blue: v("--blue"), bg: v("--bg-panel") };
+};
+const oeNode = (tag, attrs = {}, parent) => {
+  const n = document.createElementNS(OE_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+};
+const oeText = (parent, x, y, s, attrs = {}) => {
+  const t = oeNode("text", { x, y, ...attrs }, parent);
+  t.textContent = s;
+  return t;
+};
+const oeEl = (tag, cls, s) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (s != null) n.textContent = s;
+  return n;
+};
+const oeNice = (v) => {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 2.5 ? 2.5 : m <= 5 ? 5 : 10) * p;
+};
+const oeRange = (lo, hi, step) => {
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(v);
+  return out;
+};
+
+function oeTip() {
+  const tip = oeEl("div", "oe-tip");
+  tip.setAttribute("role", "status");
+  document.body.appendChild(tip);
+  onTeardown(() => tip.remove());
+  return {
+    show(ev, head, rows) {
+      tip.replaceChildren(oeEl("div", "h", head));
+      for (const r of rows) {
+        const row = oeEl("div", "r");
+        if (r.color) { const k = oeEl("span", "oe-ln"); k.style.background = r.color; row.appendChild(k); }
+        row.append(oeEl("span", "n", r.label), oeEl("b", null, r.value));
+        tip.appendChild(row);
+      }
+      tip.style.display = "block";
+      const pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+      let x = ev.clientX + pad, y = ev.clientY + pad;
+      if (x + w > innerWidth - 8) x = ev.clientX - w - pad;
+      if (y + h > innerHeight - 8) y = ev.clientY - h - pad;
+      tip.style.left = Math.max(8, x) + "px";
+      tip.style.top = Math.max(8, y) + "px";
+    },
+    hide() { tip.style.display = "none"; },
+  };
+}
+const oeAnchor = (node) => { const r = node.getBoundingClientRect(); return { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }; };
+
+function oeLegend(box, items) {
+  box.replaceChildren();
+  for (const it of items) {
+    if (it.note) { box.appendChild(oeEl("span", "lg faint", it.note)); continue; }
+    const g = oeEl("span", "lg"), s = oeEl("span", it.line ? "oe-ln" : "oe-sw");
+    s.style.background = it.color;
+    if (it.opacity) s.style.opacity = it.opacity;
+    g.append(s, document.createTextNode(it.label));
+    box.appendChild(g);
+  }
+}
+
+function oeTable(host, head, rows, mark) {
+  const t = oeEl("table", "tbl"), th = oeEl("thead"), tr = oeEl("tr");
+  head.forEach((c) => tr.appendChild(oeEl("th", null, c)));
+  th.appendChild(tr);
+  t.appendChild(th);
+  const tb = oeEl("tbody");
+  rows.forEach((r, i) => {
+    const row = oeEl("tr", i === mark ? "atm-row" : null);
+    r.forEach((c) => row.appendChild(oeEl("td", null, c)));
+    tb.appendChild(row);
+  });
+  t.appendChild(tb);
+  host.replaceChildren(t);
+}
+
+function oePanel(id, title, meta) {
+  return `<section class="panel oe-panel" id="${id}">
+    <div class="panel-head"><span class="panel-title">${title}</span><span class="panel-meta" id="${id}-meta">${meta}</span>
+      <span class="oe-seg" role="group" aria-label="View"><button type="button" data-v="chart" aria-pressed="true">CHART</button><button type="button" data-v="table" aria-pressed="false">TABLE</button></span>
+    </div>
+    <div id="${id}-top"></div>
+    <div class="oe-body" data-view="chart">${loading("reading bhavcopies")}</div>
+    <div class="oe-body oe-tblwrap" data-view="table" hidden></div>
+  </section>`;
+}
+
+function oeToggles(id, renderTable, redraw, tip) {
+  const p = $(`#${id}`);
+  p.querySelectorAll(".oe-seg button").forEach((b) => b.addEventListener("click", () => {
+    const v = b.dataset.v;
+    p.querySelectorAll(".oe-seg button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    p.querySelectorAll("[data-view]").forEach((x) => { x.hidden = x.dataset.view !== v; });
+    if (v === "table") renderTable(p.querySelector('[data-view="table"]'));
+    else redraw();
+    tip.hide();
+  }));
+}
+const oeVisible = (id) => { const c = $(`#${id} [data-view="chart"]`); return c && !c.hidden; };
+
+function oeLine(svg, opts) {
+  const C = opts.colors;
+  svg.replaceChildren();
+  const ps = getComputedStyle(svg.parentElement);
+  const W = svg.parentElement.clientWidth - parseFloat(ps.paddingLeft) - parseFloat(ps.paddingRight), H = opts.height;
+  const L = opts.left || 46, R = opts.right || 10, T = 8, B = opts.xAxis ? 20 : 6;
+  if (W < L + R + 40) return { at() {}, clear() {}, index: () => 0 };
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("width", W);
+  svg.setAttribute("height", H);
+  const n = opts.n, x = (i) => L + (n === 1 ? 0 : (i / (n - 1)) * (W - L - R));
+  const [lo, hi] = opts.domain, y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (H - T - B);
+  for (const t of opts.ticks) {
+    oeNode("line", { x1: L, x2: W - R, y1: y(t), y2: y(t), stroke: C.grid, "stroke-width": 1 }, svg);
+    oeText(svg, L - 6, y(t) + 3, opts.fmt(t), { "text-anchor": "end", fill: C.faint, "font-size": 9 });
+  }
+  for (const m of opts.marks || []) oeNode("line", { x1: x(m), x2: x(m), y1: T, y2: H - B, stroke: C.axis, "stroke-width": 1 }, svg);
+  if (opts.xAxis) for (const i of opts.xTicks) oeText(svg, x(i), H - 6, opts.xAxis(i), { "text-anchor": "middle", fill: C.faint, "font-size": 9 });
+  for (const s of opts.series) {
+    let d = "", pen = false;
+    s.values.forEach((v, i) => {
+      if (v == null) { pen = false; return; }
+      d += (pen ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1);
+      pen = true;
+    });
+    oeNode("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  }
+  if (opts.endLabels) oeEnds(svg, opts.series, x(n - 1), y, C);
+  const cross = oeNode("line", { y1: T, y2: H - B, stroke: C.dim, "stroke-width": 1, opacity: 0 }, svg);
+  const dots = opts.series.map((s) => oeNode("circle", { r: 4, fill: s.color, stroke: C.bg, "stroke-width": 2, opacity: 0 }, svg));
+  const api = {
+    at(i) {
+      cross.setAttribute("x1", x(i));
+      cross.setAttribute("x2", x(i));
+      cross.setAttribute("opacity", 1);
+      opts.series.forEach((s, k) => {
+        const v = s.values[i];
+        if (v == null) { dots[k].setAttribute("opacity", 0); return; }
+        dots[k].setAttribute("cx", x(i));
+        dots[k].setAttribute("cy", y(v));
+        dots[k].setAttribute("opacity", 1);
+      });
+    },
+    clear() { cross.setAttribute("opacity", 0); dots.forEach((d) => d.setAttribute("opacity", 0)); },
+    index(clientX) {
+      const r = svg.getBoundingClientRect(), px = ((clientX - r.left) / r.width) * W;
+      return Math.max(0, Math.min(n - 1, Math.round(((px - L) / (W - L - R || 1)) * (n - 1))));
+    },
+  };
+  const hit = oeNode("rect", { x: L, y: 0, width: Math.max(0, W - L - R + 6), height: H, fill: "transparent" }, svg);
+  hit.addEventListener("pointermove", (ev) => opts.onHover(api.index(ev.clientX), ev));
+  hit.addEventListener("pointerleave", () => opts.onLeave());
+  return api;
+}
+
+// End labels that would overlap are pushed apart and tied back to their line.
+function oeEnds(svg, series, x, y, C) {
+  const items = series.map((s) => ({ s, v: s.values[s.values.length - 1] })).filter((o) => o.v != null)
+    .map((o) => ({ ...o, y0: y(o.v), y1: y(o.v) })).sort((a, b) => a.y0 - b.y0);
+  for (let i = 1; i < items.length; i++) if (items[i].y1 - items[i - 1].y1 < 11) items[i].y1 = items[i - 1].y1 + 11;
+  for (const o of items) {
+    if (Math.abs(o.y1 - o.y0) > 1) oeNode("line", { x1: x + 2, y1: o.y0, x2: x + 7, y2: o.y1, stroke: C.faint, "stroke-width": 1 }, svg);
+    oeText(svg, x + 9, o.y1 + 3, `${o.s.short} ${fmt.compact(o.v)}`, { fill: C.text, "font-size": 9.5 });
+  }
+}
+
+function oeBarPath(x, y, w, h, dir) {
+  const r = Math.min(2, w);
+  if (dir > 0) return `M${x},${y}h${w - r}a${r},${r} 0 0 1 ${r},${r}v${h - 2 * r}a${r},${r} 0 0 1 ${-r},${r}h${-(w - r)}z`;
+  return `M${x + w},${y}h${-(w - r)}a${r},${r} 0 0 0 ${-r},${r}v${h - 2 * r}a${r},${r} 0 0 0 ${r},${r}h${w - r}z`;
+}
+
+function oeStrikes(a, svg, C, tip) {
+  svg.replaceChildren();
+  const W = svg.parentElement.clientWidth - 20, rowH = 18, bar = 12, mid = 96, top = 18;
+  if (W < mid + 60) return;
+  const rows = [...a.rows].sort((p, q) => q.strike - p.strike);
+  const H = top + rows.length * rowH + 36;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("width", W);
+  svg.setAttribute("height", H);
+  const half = (W - mid) / 2, cx = W / 2, room = half > 150 ? 46 : 0;
+  const max = Math.max(1, ...rows.flatMap((r) => [r.call_oi, r.put_oi, r.call_oi - r.call_oi_change, r.put_oi - r.put_oi_change]));
+  const sx = (v) => (Math.max(0, v) / max) * (half - room - 4);
+  const head = { fill: C.blue, "font-size": 9.5, "letter-spacing": "0.1em" };
+  oeText(svg, cx - mid / 2 - 6, 11, "PUT OI", { "text-anchor": "end", ...head });
+  oeText(svg, cx, 11, "STRIKE", { "text-anchor": "middle", ...head });
+  oeText(svg, cx + mid / 2 + 6, 11, "CALL OI", head);
+  const base = top + rows.length * rowH;
+  for (const f of [0.25, 0.5, 0.75, 1]) {
+    const dx = sx(max * f);
+    for (const xx of [cx - mid / 2 - dx, cx + mid / 2 + dx]) oeNode("line", { x1: xx, x2: xx, y1: top, y2: base, stroke: C.grid, "stroke-width": 1 }, svg);
+    if (f === 0.5 || f === 1) for (const xx of [cx - mid / 2 - dx, cx + mid / 2 + dx]) {
+      oeText(svg, xx, base + 14, fmt.compact(max * f), { "text-anchor": "middle", fill: C.faint, "font-size": 9 });
+    }
+  }
+  const topC = rows.reduce((p, r) => (r.call_oi > p.call_oi ? r : p)), topP = rows.reduce((p, r) => (r.put_oi > p.put_oi ? r : p));
+  rows.forEach((r, i) => {
+    const y = top + i * rowH, yb = y + (rowH - bar) / 2, atm = r.strike === a.atm_strike;
+    if (atm) oeNode("rect", { x: cx - mid / 2, y, width: mid, height: rowH, fill: "rgba(255,166,43,0.14)" }, svg);
+    const side = (oi, d, color, dir) => {
+      const add = Math.max(d, 0), x0 = dir < 0 ? cx - mid / 2 : cx + mid / 2;
+      const wC = sx(oi - add), wA = sx(add), gap = wC > 0 && wA > 0 ? 2 : 0;
+      if (d < 0) {
+        const wY = sx(oi - d);
+        oeNode("rect", { x: dir < 0 ? x0 - wY : x0, y: yb, width: wY, height: bar, fill: color, opacity: 0.16 }, svg);
+      }
+      if (wC > 0) oeNode("rect", { x: dir < 0 ? x0 - wC : x0, y: yb, width: wC, height: bar, fill: color, opacity: 0.45 }, svg);
+      if (wA > 0) oeNode("path", { d: oeBarPath(dir < 0 ? x0 - wC - gap - wA : x0 + wC + gap, yb, wA, bar, dir), fill: color }, svg);
+      return x0 + dir * (sx(Math.max(oi, oi - d)) + 5);
+    };
+    const pEnd = side(r.put_oi, r.put_oi_change, C.put, -1), cEnd = side(r.call_oi, r.call_oi_change, C.call, 1);
+    oeText(svg, cx, y + rowH / 2 + 3.5, oeK(r.strike), { "text-anchor": "middle", fill: atm ? C.amber : C.text, "font-size": 11, "font-weight": 700 });
+    const tags = [r.strike === a.max_pain && "MP", r.strike === a.call_wall && "CW", r.strike === a.put_wall && "PW"].filter(Boolean);
+    if (tags.length) oeText(svg, cx + mid / 2 - 4, y + rowH / 2 + 3, tags.join(" "), { "text-anchor": "end", fill: C.blue, "font-size": 8.5 });
+    if (room && r === topP) oeText(svg, pEnd, y + rowH / 2 + 3.5, fmt.compact(r.put_oi), { "text-anchor": "end", fill: C.text, "font-size": 10 });
+    if (room && r === topC) oeText(svg, cEnd, y + rowH / 2 + 3.5, fmt.compact(r.call_oi), { fill: C.text, "font-size": 10 });
+    const hit = oeNode("rect", { x: 0, y, width: W, height: rowH, fill: "transparent", class: "oe-hit", tabindex: 0,
+      "aria-label": `${r.strike}: put ${Math.round(r.put_oi)}, change ${Math.round(r.put_oi_change)}; call ${Math.round(r.call_oi)}, change ${Math.round(r.call_oi_change)}` }, svg);
+    const show_ = (ev) => {
+      hit.setAttribute("fill", "rgba(255,255,255,0.04)");
+      tip.show(ev, `STRIKE ${oeK(r.strike)} · ${oeDay(a.expiry)}`, [
+        { color: C.put, label: "PE OI", value: `${fmt.compact(r.put_oi)}  ${oeSigned(r.put_oi_change)}` },
+        { color: C.call, label: "CE OI", value: `${fmt.compact(r.call_oi)}  ${oeSigned(r.call_oi_change)}` },
+        { label: "PCR AT STRIKE", value: r.call_oi ? (r.put_oi / r.call_oi).toFixed(2) : "—" },
+        { label: "PE / CE", value: `${oePx(r.put_price, r.put_traded)} / ${oePx(r.call_price, r.call_traded)}` }]);
+    };
+    const off = () => { hit.setAttribute("fill", "transparent"); tip.hide(); };
+    hit.addEventListener("pointermove", show_);
+    hit.addEventListener("focus", () => show_(oeAnchor(hit)));
+    hit.addEventListener("pointerleave", off);
+    hit.addEventListener("blur", off);
+  });
+  const ks = rows.map((r) => r.strike), i = ks.findIndex((k) => k < a.spot);
+  if (i > 0) {
+    const yS = top + (i - 1) * rowH + rowH / 2 + ((ks[i - 1] - a.spot) / (ks[i - 1] - ks[i])) * rowH;
+    oeNode("line", { x1: 0, x2: W, y1: yS, y2: yS, stroke: C.amber, "stroke-width": 1, "pointer-events": "none" }, svg);
+    oeText(svg, 2, yS - 3, `SPOT ${fmt.n(a.spot, 1)}`, { fill: C.amber, "font-size": 9, "pointer-events": "none" });
+  }
+  if (a.put_wall != null && a.put_wall < ks[ks.length - 1]) oeText(svg, 2, base + 30, `PUT WALL ${oeK(a.put_wall)} ↓ below range`, { fill: C.dim, "font-size": 9 });
+  if (a.call_wall != null && a.call_wall > ks[0]) oeText(svg, W - 2, 11, `CALL WALL ${oeK(a.call_wall)} ↑`, { "text-anchor": "end", fill: C.dim, "font-size": 9 });
+}
+
+async function renderOIEOD(view, params = {}) {
+  if (params.symbol) state.symbol = params.symbol.toUpperCase();
+  const sym = state.symbol;
+  view.innerHTML = `
+    <div class="oe-filters">
+      <span class="k">SYMBOL</span><input class="in" id="oe-sym" value="${esc(sym)}" size="10">
+      <span class="k">EXPIRY</span><select class="in" id="oe-exp"><option value="">front</option></select>
+      <button class="btn" id="oe-go">LOAD</button>
+      <span class="faint" id="oe-asof"></span>
+    </div>
+    ${oePanel("oe-a", "OI by strike", "bright = added this session · dim = carried in · ghost = cut")}
+    ${oePanel("oe-b", "OI over time · six strikes", "")}
+    ${oePanel("oe-c", "ATM straddle · nearest expiry", "")}`;
+  const go = () => {
+    const s = $("#oe-sym").value.trim().toUpperCase();
+    show("oieod", { symbol: s, expiry: s === sym ? $("#oe-exp").value : "" });
+  };
+  $("#oe-go").onclick = go;
+  $("#oe-sym").onkeydown = (e) => { if (e.key === "Enter") go(); };
+  const tip = oeTip();
+  let d;
+  try {
+    d = await getJSON(`/api/oi_eod/${encodeURIComponent(sym)}${params.expiry ? `?expiry=${encodeURIComponent(params.expiry)}` : ""}`,
+      { timeoutMs: 90000 });
+  } catch (e) {
+    if (!view.isConnected) return;
+    view.querySelectorAll(".oe-body[data-view=chart]").forEach((b) => { b.innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
+    return;
+  }
+  if (!view.isConnected) return;
+  if (d.error) {
+    view.querySelectorAll(".oe-body[data-view=chart]").forEach((b) => { b.innerHTML = `<div class="empty">${esc(d.error)}</div>`; });
+    return;
+  }
+  const sel = $("#oe-exp");
+  sel.innerHTML = (d.expiries || []).map((e) => `<option value="${esc(e)}"${e === d.expiry ? " selected" : ""}>${esc(oeDay(e))} ${esc(e.slice(0, 4))}</option>`).join("");
+  sel.onchange = go;
+  $("#oe-asof").textContent = `${d.source} · as of ${oeDay(d.as_of)} ${d.as_of.slice(0, 4)}`;
+  const C = oeColors();
+  const fail = (id, err) => { $(`#${id} [data-view=chart]`).innerHTML = `<div class="empty">${esc(err)}</div>`; };
+
+  const a = d.by_strike;
+  const drawA = () => {
+    const host = $("#oe-a [data-view=chart]");
+    if (!host || a.error || !oeVisible("oe-a")) return;
+    if (!host.querySelector("svg")) host.replaceChildren(oeNode("svg", { role: "img", "aria-label": "Open interest by strike, puts left and calls right" }));
+    oeStrikes(a, host.querySelector("svg"), C, tip);
+  };
+  if (a.error) fail("oe-a", a.error);
+  else {
+    $("#oe-a-meta").textContent = `${oeDay(a.expiry)} expiry · ${a.unit} · bright = added this session · dim = carried in · ghost = cut`;
+    const top = $("#oe-a-top");
+    const stats = oeEl("div", "oe-stats");
+    for (const [k, v, ch] of [["SPOT", fmt.n(a.spot, 1)], ["PCR OI", a.pcr == null ? "—" : a.pcr.toFixed(2)],
+      ["MAX PAIN", oeK(a.max_pain)], ["CALL WALL", oeK(a.call_wall)], ["PUT WALL", oeK(a.put_wall)],
+      ["CE OI", fmt.compact(a.totals.call_oi), a.totals.call_oi_change], ["PE OI", fmt.compact(a.totals.put_oi), a.totals.put_oi_change]]) {
+      const s = oeEl("span", "oe-stat");
+      s.append(oeEl("span", "k", k), oeEl("span", "v", v));
+      if (ch != null) s.appendChild(oeEl("span", "d " + (ch >= 0 ? "up" : "down"), oeSigned(ch)));
+      stats.appendChild(s);
+    }
+    const lg = oeEl("div", "oe-legend");
+    oeLegend(lg, [{ color: C.put, label: "PUT OI" }, { color: C.call, label: "CALL OI" },
+      { color: C.dim, label: "bright: added this session" }, { color: C.dim, opacity: 0.45, label: "dim: carried in" },
+      { color: C.dim, opacity: 0.16, label: "ghost: cut this session" }, { note: "* settle price, no trade" }]);
+    top.replaceChildren(stats, lg);
+    drawA();
+    oeToggles("oe-a", (host) => {
+      const rows = [...a.rows].sort((p, q) => q.strike - p.strike);
+      oeTable(host, ["STRIKE", "PE OI", "PE ΔOI", "PE PRICE", "CE PRICE", "CE ΔOI", "CE OI"], rows.map((r) => [
+        oeK(r.strike), fmt.compact(r.put_oi), oeSigned(r.put_oi_change), oePx(r.put_price, r.put_traded),
+        oePx(r.call_price, r.call_traded), oeSigned(r.call_oi_change), fmt.compact(r.call_oi)]),
+      rows.findIndex((r) => r.strike === a.atm_strike));
+    }, drawA, tip);
+  }
+
+  const b = d.history;
+  let bCharts = [];
+  const drawB = () => {
+    const host = $("#oe-b [data-view=chart]");
+    if (!host || b.error || !oeVisible("oe-b")) return;
+    const n = b.days.length, xt = [...new Set([0, Math.floor((n - 1) / 2), n - 1])];
+    const vals = Object.values(b.oi).flatMap((o) => [...o.call, ...o.put]).filter((v) => v != null);
+    const bmax = oeNice(Math.max(1, ...vals));
+    const sMin = Math.min(...b.spot), sMax = Math.max(...b.spot);
+    const grain = oeNice((sMax - sMin) / 2 || sMax * 0.01);
+    const sDom = [Math.floor(sMin / grain) * grain, Math.ceil(sMax / grain) * grain || sMax + grain];
+    const last = b.spot[n - 1];
+    const near = b.strikes.reduce((p, k) => (Math.abs(k - last) < Math.abs(p - last) ? k : p));
+    host.innerHTML = `<div class="oe-sub">${esc(sym)} CLOSE <span class="t">${esc(fmt.n(b.spot[0], 1))} → ${esc(fmt.n(last, 1))}</span></div>
+      <svg id="oe-b-spot" role="img" aria-label="Underlying close over the series"></svg><div class="oe-grid"></div>`;
+    const grid = host.querySelector(".oe-grid");
+    const hover = (i, ev, k) => {
+      bCharts.forEach((c) => c.at(i));
+      const rows = [{ label: sym, value: fmt.n(b.spot[i], 1) }];
+      if (k != null) rows.push({ color: C.put, label: `${oeK(k)} PE`, value: fmt.compact(b.oi[k].put[i]) },
+        { color: C.call, label: `${oeK(k)} CE`, value: fmt.compact(b.oi[k].call[i]) });
+      tip.show(ev, `${oeDay(b.days[i])} ${b.days[i].slice(0, 4)}`, rows);
+    };
+    const leave = () => { bCharts.forEach((c) => c.clear()); tip.hide(); };
+    bCharts = [oeLine(host.querySelector("#oe-b-spot"), { colors: C, n, height: 64, domain: sDom, ticks: oeRange(sDom[0], sDom[1], grain),
+      fmt: (v) => oeK(v), series: [{ color: C.amber, values: b.spot }], onHover: (i, ev) => hover(i, ev, null), onLeave: leave, right: 54, left: 52 })];
+    for (const k of b.strikes) {
+      const f = oeEl("div", "oe-facet"), t = oeEl("h3", null, oeK(k)), dist = k - last;
+      t.appendChild(oeEl("span", "t", `${dist >= 0 ? "+" : "−"}${oeK(Math.abs(dist))} from spot`));
+      if (k === near) t.appendChild(oeEl("span", "atm", "ATM"));
+      f.appendChild(t);
+      const svg = oeNode("svg", { role: "img", "aria-label": `Open interest at ${k}` }, f);
+      grid.appendChild(f);
+      bCharts.push(oeLine(svg, { colors: C, n, height: 116, domain: [0, bmax], ticks: oeRange(0, bmax, bmax / 2), fmt: (v) => fmt.compact(v),
+        right: 54, left: 40, xAxis: (i) => oeDay(b.days[i]), xTicks: xt, endLabels: true,
+        series: [{ color: C.put, values: b.oi[String(k)].put, short: "PE" }, { color: C.call, values: b.oi[String(k)].call, short: "CE" }],
+        onHover: (i, ev) => hover(i, ev, String(k)), onLeave: leave }));
+    }
+  };
+  if (b.error) fail("oe-b", b.error);
+  else {
+    $("#oe-b-meta").textContent = `${oeDay(b.expiry)} series · ${b.days.length} sessions ${oeDay(b.days[0])} – ${oeDay(b.days[b.days.length - 1])} · ${b.listed ? `listed ${oeDay(b.listed)}` : `listed before ${oeDay(b.listed_before)}`}`;
+    const lg = oeEl("div", "oe-legend");
+    oeLegend(lg, [{ color: C.put, line: true, label: "PE OI (put)" }, { color: C.call, line: true, label: "CE OI (call)" },
+      { note: `${b.unit} · one scale across all six panels` }]);
+    $("#oe-b-top").replaceChildren(lg);
+    drawB();
+    oeToggles("oe-b", (host) => oeTable(host, ["SESSION", sym, ...b.strikes.flatMap((k) => [`${oeK(k)} PE`, `${oeK(k)} CE`])],
+      b.days.map((day, i) => [oeDay(day), fmt.n(b.spot[i], 1), ...b.strikes.flatMap((k) => [fmt.compact(b.oi[String(k)].put[i]), fmt.compact(b.oi[String(k)].call[i])])])),
+    drawB, tip);
+  }
+
+  const cs = (d.straddle && d.straddle.rows) || [];
+  const drawC = () => {
+    const host = $("#oe-c [data-view=chart]");
+    if (!host || !cs.length || !oeVisible("oe-c")) return;
+    const n = cs.length, rolls = [];
+    for (let i = 1; i < n; i++) if (cs[i].expiry !== cs[i - 1].expiry) rolls.push(i);
+    const xt = [...new Set([0, Math.round((n - 1) / 3), Math.round((2 * (n - 1)) / 3), n - 1])];
+    const spot = cs.map((c) => c.spot), str = cs.map((c) => c.straddle);
+    const grain = oeNice((Math.max(...spot) - Math.min(...spot)) / 3 || Math.max(...spot) * 0.01);
+    const sDom = [Math.floor(Math.min(...spot) / grain) * grain, Math.ceil(Math.max(...spot) / grain) * grain];
+    const tMax = oeNice(Math.max(...str));
+    host.innerHTML = `<div class="oe-sub">${esc(sym)} CLOSE</div><svg id="oe-c-spot" role="img" aria-label="Underlying close"></svg>
+      <div class="oe-sub">ATM STRADDLE · CE + PE AT THE STRIKE NEAREST THE CLOSE <span class="t">thin rules = expiry roll</span></div>
+      <svg id="oe-c-str" role="img" aria-label="ATM straddle premium"></svg>`;
+    const charts = [];
+    const hover = (i, ev) => {
+      charts.forEach((c) => c.at(i));
+      const c = cs[i];
+      tip.show(ev, `${oeDay(c.date)} ${c.date.slice(0, 4)}`, [{ label: sym, value: fmt.n(c.spot, 1) },
+        { color: C.amber, label: `STRADDLE ${oeK(c.strike)}`, value: "₹" + fmt.n(c.straddle) + (c.traded ? "" : "*") },
+        { label: "IMPLIED MOVE", value: "±" + c.implied_move_pct.toFixed(2) + "%" },
+        { label: "EXPIRY", value: `${oeDay(c.expiry)} · ${c.sessions_to_expiry} to go` }]);
+    };
+    const leave = () => { charts.forEach((c) => c.clear()); tip.hide(); };
+    charts.push(oeLine(host.querySelector("#oe-c-spot"), { colors: C, n, height: 92, domain: sDom, ticks: oeRange(sDom[0], sDom[1], grain),
+      fmt: (v) => oeK(v), left: 52, series: [{ color: C.amber, values: spot }], marks: rolls, onHover: hover, onLeave: leave }));
+    charts.push(oeLine(host.querySelector("#oe-c-str"), { colors: C, n, height: 150, domain: [0, tMax], ticks: oeRange(0, tMax, tMax / 4),
+      fmt: (v) => oeK(v), left: 52, series: [{ color: C.amber, values: str }], marks: rolls, xAxis: (i) => oeDay(cs[i].date), xTicks: xt,
+      onHover: hover, onLeave: leave }));
+  };
+  if (d.straddle.error) fail("oe-c", d.straddle.error);
+  else if (!cs.length) fail("oe-c", "no session with a straddle on disk");
+  else {
+    const last = cs[cs.length - 1], vals = cs.map((c) => c.straddle);
+    const lo = Math.min(...vals), hi = Math.max(...vals), pct = (vals.filter((v) => v < last.straddle).length / vals.length) * 100;
+    $("#oe-c-meta").textContent = `${cs.length} sessions ${oeDay(cs[0].date)} – ${oeDay(last.date)} · end of day`;
+    const tiles = oeEl("div", "oe-tiles");
+    for (const [k, v, s] of [
+      ["ATM STRADDLE", "₹" + fmt.n(last.straddle), `${oeK(last.strike)} CE + PE · ${oeDay(last.date)} close`],
+      ["IMPLIED MOVE", "±" + last.implied_move_pct.toFixed(2) + "%", `±${fmt.n(last.straddle)} pts to the ${oeDay(last.expiry)} expiry`],
+      ["TO EXPIRY", `${last.sessions_to_expiry} session${last.sessions_to_expiry === 1 ? "" : "s"}`, `${oeDay(last.expiry)} ${last.expiry.slice(0, 4)}`],
+      [`${cs.length}-SESSION RANGE`, `₹${oeK(lo)} – ₹${oeK(hi)}`, `this session sits at the ${oeOrd(Math.round(pct))} percentile`]]) {
+      const t = oeEl("div", "oe-tile");
+      t.append(oeEl("div", "k", k), oeEl("div", "v", v), oeEl("div", "s", s));
+      tiles.appendChild(t);
+    }
+    $("#oe-c-top").replaceChildren(tiles);
+    drawC();
+    oeToggles("oe-c", (host) => oeTable(host, ["SESSION", sym, "ATM", "STRADDLE", "IMPLIED", "EXPIRY", "TO GO"],
+      [...cs].reverse().map((c) => [oeDay(c.date), fmt.n(c.spot, 1), oeK(c.strike), "₹" + fmt.n(c.straddle) + (c.traded ? "" : "*"),
+        "±" + c.implied_move_pct.toFixed(2) + "%", oeDay(c.expiry), String(c.sessions_to_expiry)])), drawC, tip);
+  }
+
+  let rz;
+  onView(window, "resize", () => { clearTimeout(rz); rz = setTimeout(() => { drawA(); drawB(); drawC(); }, 120); });
+  onTeardown(() => clearTimeout(rz));
 }
 
 /* ---------- FII / DII (FII) ----------
@@ -5446,7 +4490,10 @@ let gsGrid = null;
 let wsSeq = 0;
 const wsInstances = new Map(); // domId -> { type, config, el, onSymbol?, destroy? }
 
+/* A channel carries a symbol and, for the Lab widgets, the selected model. */
+const WS_CHAN_LIFT_START = true;
 const CHANNELS = { A: "NIFTY", B: "BANKNIFTY", C: "RELIANCE" };
+const CHMODEL = { A: null, B: null, C: null };
 
 function chanBroadcast(ch, symbol) {
   if (!ch || !CHANNELS.hasOwnProperty(ch)) return;
@@ -5456,6 +4503,31 @@ function chanBroadcast(ch, symbol) {
   });
   saveLayoutSoon();
 }
+
+function chanSetModel(ch, model) {
+  if (!ch || !Object.hasOwn(CHMODEL, ch)) return;
+  CHMODEL[ch] = model || null;
+  wsInstances.forEach((inst) => {
+    if (inst.config.channel === ch && inst.onModel) inst.onModel(CHMODEL[ch]);
+  });
+  saveLayoutSoon();
+}
+
+function wsModelOf(inst) {
+  return (inst.config.channel ? CHMODEL[inst.config.channel] : inst.config.model) || null;
+}
+
+function wsSetModel(inst, model) {
+  if (inst.config.channel) return chanSetModel(inst.config.channel, model);
+  inst.config.model = model || null;
+  if (inst.onModel) inst.onModel(inst.config.model);
+  saveLayoutSoon();
+}
+
+function wsLayoutBody(widgets) {
+  return { widgets, channels: { ...CHANNELS }, models: { ...CHMODEL } };
+}
+const WS_CHAN_LIFT_END = true;
 
 const WS_WIDGETS = {
   watchlist: { title: "WATCHLIST", w: 3, h: 5 },
@@ -5470,6 +4542,10 @@ const WS_WIDGETS = {
   pulse:     { title: "PULSE", w: 3, h: 4 },
   heat:      { title: "HEATMAP MINI", w: 4, h: 4 },
   macro:     { title: "RBI POLICY CORRIDOR", w: 2, h: 3 },
+  labboard:  { title: "LAB · LEADERBOARD", w: 5, h: 4, hasSymbol: true },
+  labmap:    { title: "LAB · PARAMETER MAP", w: 4, h: 4, hasSymbol: true },
+  labfunnel: { title: "LAB · FUNNEL", w: 3, h: 4, hasSymbol: true },
+  labequity: { title: "LAB · EQUITY", w: 4, h: 4, hasSymbol: true },
 };
 
 const WS_DEFAULT = [
@@ -5490,6 +4566,15 @@ const WS_DEFAULT_VOL = [
   { type: "news",      x: 8, y: 6, w: 4, h: 4, config: {} },
 ];
 
+const WS_DEFAULT_LAB = [
+  { type: "chart",     x: 0, y: 0, w: 5, h: 4, config: { channel: "A", symbol: "NIFTY", period: "1y" } },
+  { type: "labequity", x: 5, y: 0, w: 4, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "chain",     x: 9, y: 0, w: 3, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labboard",  x: 0, y: 4, w: 5, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labmap",    x: 5, y: 4, w: 4, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+  { type: "labfunnel", x: 9, y: 4, w: 3, h: 4, config: { channel: "A", symbol: "NIFTY" } },
+];
+
 let saveTimer = null;
 function saveLayoutSoon() {
   clearTimeout(saveTimer);
@@ -5502,7 +4587,7 @@ function saveLayoutNow() {
     const inst = wsInstances.get(n.el.id);
     if (inst) widgets.push({ type: inst.type, x: n.x, y: n.y, w: n.w, h: n.h, config: inst.config });
   });
-  postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`, { widgets, channels: CHANNELS }).catch(() => {});
+  postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`, wsLayoutBody(widgets)).catch(() => {});
 }
 
 function wsAddWidget(type, pos = {}, config = {}) {
@@ -5657,7 +4742,7 @@ function wTape(body, inst) {
       ${rows.map(([sym, t]) => `<tr data-ws-sym="${sym}" style="cursor:pointer">
         <td class="txt sym">${sym}</td><td>${fmt.n(t.ltp)}</td>
         <td class="${cls(t.change_pct)}">${fmt.pct(t.change_pct)}</td></tr>`).join("")}
-      </tbody></table>` : `<div class="empty">waiting for ticks…</div>`;
+      </tbody></table>` : `<div class="empty">${esc(noTicks())}</div>`;
     body.querySelectorAll("[data-ws-sym]").forEach((row) => {
       row.onclick = () => inst.config.channel && chanBroadcast(inst.config.channel, row.dataset.wsSym);
     });
@@ -5759,6 +4844,7 @@ const WS_RENDER = {
   tape: wTape, news: wNews, straddle: wStraddle,
   oi: wOI, migration: wMigration, positions: wPositions, pulse: wPulse, heat: wHeat,
   macro: wMacro,
+  labboard: wLabWidget("board"), labmap: wLabWidget("map"), labfunnel: wLabWidget("funnel"), labequity: wLabWidget("equity"),
 };
 
 function wOI(body, inst, symInput) {
@@ -5924,6 +5010,109 @@ function wHeat(body, inst) {
   addTimer(`wheat:${inst.el.id}`, paint, 300000);
 }
 
+/* -- Lab widgets: the Lab's board, map, funnel and equity on a channel. The
+   channel carries the symbol and the model; a row clicked on the board widget
+   retunes every Lab widget on it. -- */
+
+const labWs = { board: null, at: 0, inflight: null };
+function labWsBoard() {
+  if (labWs.board && Date.now() - labWs.at < 15000) return Promise.resolve(labWs.board);
+  if (!labWs.inflight) {
+    labWs.inflight = getJSON("/api/lab/board")
+      .then((b) => { labWs.board = b; labWs.at = Date.now(); return b; })
+      .finally(() => { labWs.inflight = null; });
+  }
+  return labWs.inflight;
+}
+
+function wLabWidget(kind) {
+  return (body, inst, symInput) => {
+    let seq = 0, chart = null, which = "test";
+    const drop = () => { if (chart) { try { chart.remove(); } catch {} chart = null; } inst.onResize = null; };
+    const say = (b, t) => `<div class="ph"><b>${b}</b><span>${t}</span></div>`;
+    const load = async () => {
+      const my = ++seq, typed = String(inst.config.symbol || state.symbol || "NIFTY").toUpperCase();
+      drop();
+      let it, b;
+      try { [it, b] = await Promise.all([labInstGet(typed), labWsBoard()]); }
+      catch (e) { if (my === seq && document.body.contains(body)) body.innerHTML = say(`${esc(typed)} · NOT READ`, esc(e.message)); return; }
+      if (my !== seq || !document.body.contains(body)) return;
+      if (symInput && document.activeElement !== symInput) symInput.value = it.label;
+      const board = b.board || {}, rows = (board.rows || []).filter((r) => r.instrument === it.id);
+      let model = wsModelOf(inst);
+      if (!model || !rows.some((r) => r.model === model)) model = (rows.find((r) => r.model === model) || rows[0] || {}).model || model;
+      const r = rows.find((x) => x.model === model) || null, n = ((board.symbols || {})[it.label] || {}).trials;
+      const synth = labSynthetic(b);
+      const tag = synth ? `<span class="down">SYNTHETIC</span>` : "";
+      const foot = (extra) => `<div class="wl-f">${extra}<a data-open="1" title="Open this symbol and model in the Lab">OPEN IN LAB ▸</a></div>`;
+      const wire = () => {
+        const a = body.querySelector("[data-open]");
+        if (a) a.onclick = () => show("lab", { symbol: it.label, model: model || undefined });
+      };
+      if (kind === "board") {
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><span class="k">TEST ${esc(String((r || rows[0] || {}).split || "2020").slice(0, 4))}→</span><span>${labBadge(it)}</span>${tag}<span class="r">RANKED BY DSR</span></div>
+          <div class="wl-b">${labWBoardHtml(rows, model, (n || {}).n)}</div>${foot(`<span>DSR at <b>${labNum((n || {}).n) ? n.n : "—"}</b> trials on ${esc(it.label)}</span>`)}</div>`;
+        body.querySelectorAll("tbody tr[data-m]").forEach((tr) => { tr.onclick = () => wsSetModel(inst, tr.dataset.m); });
+        return wire();
+      }
+      if (!model) { body.innerHTML = say(`${esc(it.label)} · NOT RUN`, "No Lab model has run on this symbol. OPEN IN LAB and RUN."); return; }
+      if (kind === "equity") {
+        if (!r) { body.innerHTML = say("NOT RUN", `${esc(labName(model))} has no run on ${esc(it.label)}.`); return; }
+        let c;
+        try { c = await getJSON(`/api/lab/curves/${encodeURIComponent(r.id)}`); } catch (e) { if (my === seq) body.innerHTML = say("CURVES DID NOT LOAD", esc(e.message)); return; }
+        if (my !== seq || !document.body.contains(body)) return;
+        const ccy = r.currency || it.currency;
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b><span>${labOne(ccy)} START${ccy ? ` (${esc(ccy)})` : ""} · LOG</span>${tag}<span class="r">TEST SR <b>${labF2(r.test_sharpe)}</b> · HOLD ${labF2(r.hold_sharpe)}</span></div>
+          <div class="wl-b"><div class="w-chart-host" style="position:absolute;inset:0"><div class="w-legend"><span class="m">MODEL</span><span class="h">BUY &amp; HOLD</span></div></div></div>
+          ${foot(`<span>CAGR <b>${labPct((r.test || {}).cagr)}</b> test · max DD ${labPct((r.test || {}).max_drawdown)} · ${esc(labCostShort(r.costs))}</span>`)}</div>`;
+        wire();
+        chart = mkChart(body.querySelector(".w-chart-host"), { rightPriceScale: { ...chartTheme.rightPriceScale, mode: 1 }, timeScale: { ...chartTheme.timeScale, timeVisible: false } });
+        const pts = (a) => (a || []).filter(([, v]) => labNum(v) && v > 0).map(([t, v]) => ({ time: t, value: v }));
+        chart.addSeries(LWC.LineSeries, { color: "#63605a", lineWidth: 1, priceLineVisible: false }).setData(pts(c.hold_equity));
+        chart.addSeries(LWC.LineSeries, { color: "#ffa62b", lineWidth: 2, priceLineVisible: false }).setData(pts(c.equity));
+        inst.onResize = () => chart && chart.timeScale().fitContent();
+        requestAnimationFrame(inst.onResize);
+        return;
+      }
+      let e;
+      try { e = (await getJSON(`/api/lab/robustness/${encodeURIComponent(model)}/${encodeURIComponent(it.id)}`)).robustness; }
+      catch (err) {
+        if (my !== seq || !document.body.contains(body)) return;
+        body.innerHTML = /no robustness run/i.test(err.message)
+          ? say("NO ROBUSTNESS RUN", `${esc(labName(model))} on ${esc(it.label)}: stage-1 gate ${r && r.passes ? "PASS" : "FAIL"}, test SR ${labF2(r && r.test_sharpe)}. ROBUST in the Lab runs the ten checks.`)
+          : say("NOT READ", esc(err.message));
+        return;
+      }
+      if (my !== seq || !document.body.contains(body)) return;
+      if (kind === "funnel") {
+        body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b>${tag}<span class="r">SURVIVES <b>${esc(e.survived)}</b> OF ${(e.funnel || []).length}</span></div>
+          <div class="wl-b">${labWFunnelHtml(e)}</div>${foot(`<span>gate ${r && r.passes ? "<b>PASS</b>" : "FAIL"}</span>`)}</div>`;
+        return wire();
+      }
+      const g = e.grid;
+      if (!g) { body.innerHTML = say("NO MAP", esc(e.map_note || "the model declares fewer than two settings")); return; }
+      const f = labRbStep(e, "isolated peak"), ok = f && f.status === "pass";
+      const draw = () => {
+        const el = body.querySelector(".wl-b.hm");
+        if (!el || el.clientHeight < 60 || el.clientWidth < 80) return;
+        el.innerHTML = labHeatSvg(el.clientWidth, el.clientHeight, which === "build" ? g.build_sharpe : g.test_sharpe, which, g, labMapLim(g));
+      };
+      body.innerHTML = `<div class="w-lab"><div class="wl-h"><b>${esc(labName(model)).toUpperCase()}</b><span>${esc(g.cells)} cells</span>${tag}<span class="r"><span class="${ok ? "up" : "down"}" style="font-weight:700;letter-spacing:.1em">${ok ? "✓ PLATEAU" : f && f.status === "fail" ? "✗ PEAK" : "– N/A"}</span>
+          <span class="seg"><button data-w="build" class="${which === "build" ? "on" : ""}">BUILD</button><button data-w="test" class="${which === "test" ? "on" : ""}">TEST</button></span></span></div>
+        <div class="wl-b hm"></div>${foot(`<span>as written ${labF2(which === "build" ? g.default.build_sharpe : g.default.test_sharpe)} · build peak ${labF2(which === "build" ? g.peak.build_sharpe : g.peak.test_sharpe)}</span>`)}</div>`;
+      body.querySelectorAll(".seg button").forEach((x) => { x.onclick = () => { which = x.dataset.w; load(); }; });
+      wire();
+      inst.onResize = draw;
+      requestAnimationFrame(draw);
+    };
+    inst.onSymbol = (s) => { inst.config.symbol = s; load(); };
+    inst.onModel = () => load();
+    inst.destroy = drop;
+    new ResizeObserver(() => inst.onResize && inst.onResize()).observe(body);
+    load();
+  };
+}
+
 async function renderWorkspace(view) {
   wsInstances.clear();
   gsGrid = null;
@@ -5941,8 +5130,9 @@ async function renderWorkspace(view) {
       </select>
       <button class="btn" id="ws-add">ADD WIDGET</button>
       <button class="btn ghost" id="ws-preset" title="load the volatility-desk preset">VOL PRESET</button>
+      <button class="btn ghost" id="ws-lab" title="load the Lab preset: chart, chain and four Lab widgets on channel A">LAB PRESET</button>
       <button class="btn ghost" id="ws-reset">RESET</button>
-      <span class="ws-hint">SHIFT+W ADDS · DRAG HEADER · CH A/B/C LINK SYMBOLS · AUTOSAVES TO "${esc(state.wsName)}"</span>
+      <span class="ws-hint">SHIFT+W ADDS · DRAG HEADER · CH A/B/C LINK SYMBOLS AND LAB MODELS · AUTOSAVES TO "${esc(state.wsName)}"</span>
     </div>
     <div class="grid-stack"></div>`;
   $("#ws-name").onchange = () => { state.wsName = $("#ws-name").value; show("workspace"); };
@@ -5964,6 +5154,7 @@ async function renderWorkspace(view) {
     if (saved.widgets && saved.widgets.length) {
       layout = saved.widgets;
       Object.assign(CHANNELS, saved.channels || {});
+      Object.assign(CHMODEL, saved.models || {});
     }
   } catch {}
   (layout || WS_DEFAULT).forEach((wdg) =>
@@ -5972,12 +5163,19 @@ async function renderWorkspace(view) {
   $("#ws-add").onclick = () => { wsAddWidget($("#ws-add-type").value); saveLayoutSoon(); };
   $("#ws-reset").onclick = async () => {
     await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
-      { widgets: WS_DEFAULT.map((w) => ({ ...w })) });
+      wsLayoutBody(WS_DEFAULT.map((w) => ({ ...w }))));
     show("workspace");
   };
   $("#ws-preset").onclick = async () => {
     await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
-      { widgets: WS_DEFAULT_VOL.map((w) => ({ ...w })) });
+      wsLayoutBody(WS_DEFAULT_VOL.map((w) => ({ ...w }))));
+    show("workspace");
+  };
+  $("#ws-lab").onclick = async () => {
+    const sym = state.symbol || "NIFTY";
+    CHANNELS.A = sym;
+    await postJSON(`/api/layout?name=${encodeURIComponent(state.wsName || "main")}`,
+      wsLayoutBody(WS_DEFAULT_LAB.map((w) => ({ ...w, config: { ...w.config, symbol: sym } }))));
     show("workspace");
   };
 }
@@ -6122,7 +5320,7 @@ const VIZ_TABS = [
   { id: "frontier",   label: "FRONTIER" },
   { id: "kalman",     label: "KALMAN" },
   { id: "attention",  label: "ATTENTION" },
-  { id: "swarm",      label: "SWARM OPT" },
+  { id: "swarm",      label: "SWARM → LAB" },
 ];
 const vizState = { tab: "surface", greek: "gamma", side: "call", horizon: 60,
                    strategy: "sma_cross", period: "5y", handle: null,
@@ -6266,7 +5464,7 @@ async function vizGreeksTab(host) {
     xLabel: "STRIKE", zLabel: "DAYS TO EXPIRY", yLabel: d.greek.toUpperCase(),
     spotX: d.spot,
   });
-  vizMeta(stamp(`BS MODEL AT LIVE SPOT/IV · ${d.elapsed_ms.toFixed(1)}ms`));
+  vizMeta(stamp(`BS MODEL AT ${d.basis === "eod" ? `${d.source.toUpperCase()} · NOT LIVE ·` : "LIVE"} SPOT/IV · ${d.elapsed_ms.toFixed(1)}ms`));
   // locate the extreme cell to state where the exposure concentrates
   let mi = 0, mj = 0, mv = -Infinity;
   d.values.forEach((row, j) => row.forEach((v, i) => {
@@ -6471,7 +5669,7 @@ async function vizHestonTab(host) {
   });
   const d = await getJSON(`/api/viz/heston/${state.symbol}?xi=${vizState.xi}&rho=${vizState.rho}`);
   vizState.handle = Viz3D.mountFan(host, d);
-  vizMeta(stamp(`v₀ FROM LIVE ATM IV (${(Math.sqrt(d.v0) * 100).toFixed(1)}%) · ${d.n_paths} PATHS · ${d.elapsed_ms.toFixed(0)}ms`));
+  vizMeta(stamp(`v₀ FROM ${d.basis === "eod" ? `${d.source.toUpperCase()} · NOT LIVE ·` : "LIVE"} ATM IV (${(Math.sqrt(d.v0) * 100).toFixed(1)}%) · ${d.n_paths} PATHS · ${d.elapsed_ms.toFixed(0)}ms`));
   vizSide(`
     <table class="viz-kv">
       <tr><td>SPOT / v₀</td><td>${fmt.n(d.spot)} / ${d.v0.toFixed(4)} ${iM(d.prov.fan, "HESTON")}</td></tr>
@@ -6484,7 +5682,7 @@ async function vizHestonTab(host) {
       { what: `With ρ=${d.rho}, vol-of-vol buys crash risk`,
         why: `downside percentile deepens as ξ rises — the smile's skew is exactly this asymmetry priced in` },
       { what: "Scenario machine, not a forecast",
-        why: "v₀ is anchored to the live chain; κ/θ/ξ/ρ are your inputs — calibrate to the smile before quoting" },
+        why: `v₀ is anchored to the ${d.basis === "eod" ? "end-of-day" : "live"} chain; κ/θ/ξ/ρ are your inputs — calibrate to the smile before quoting` },
     ])}`);
 }
 
@@ -6561,80 +5759,15 @@ async function vizAttentionTab(host) {
 }
 
 async function vizSwarmTab(host) {
-  const strategies = await getJSON("/api/strategies");
-  const eligible = Object.entries(strategies).filter(([, s]) => {
-    const numeric = Object.values(s.param_grid || {}).filter((v) =>
-      Array.isArray(v) && v.length && v.every((x) => typeof x === "number"));
-    return numeric.length >= 2;
-  }).map(([name]) => name);
-  if (!eligible.includes(vizState.strategy)) vizState.strategy = eligible[0];
-
-  $("#viz-controls").innerHTML = `
-    <select id="swarm-strat" class="viz-select">
-      ${eligible.map((n) => `<option${n === vizState.strategy ? " selected" : ""}>${n}</option>`).join("")}
-    </select>
-    <select id="swarm-period" class="viz-select">
-      ${["2y", "5y", "10y"].map((p) => `<option${p === vizState.period ? " selected" : ""}>${p}</option>`).join("")}
-    </select>
-    <button class="viz-mini run" id="swarm-run">RUN SWARM</button>
-    <button class="viz-mini" id="swarm-replay" disabled>REPLAY</button>
-    <span class="viz-iter" id="swarm-iter"></span>`;
-  $("#swarm-strat").onchange = (e) => { vizState.strategy = e.target.value; };
-  $("#swarm-period").onchange = (e) => { vizState.period = e.target.value; };
-  $("#swarm-run").onclick = runSwarm;
-  host.innerHTML = `<div class="empty">Pick a strategy and RUN SWARM — 24 particles × 30 iterations,
-    every fitness evaluation a full backtest on real ${state.symbol} history.
-    The surface is the actual Sharpe landscape; watch the flock find its peak.</div>`;
-  vizSide(`<div class="feed-note">Particle-swarm optimization (PSO): particles share their best
-    discoveries and orbit toward them — swarm intelligence over the parameter plane.
-    In-sample by construction: validate winners with walk-forward (BTL view) before believing them.</div>`);
-}
-
-async function runSwarm() {
-  const host = vizHost();
-  const btn = $("#swarm-run");
-  btn.disabled = true; btn.textContent = "FLYING…";
-  host.innerHTML = loading(`backtesting the parameter plane of ${vizState.strategy} on ${state.symbol}`);
-  try {
-    const d = await postJSON("/api/swarm", {
-      symbol: state.symbol, strategy: vizState.strategy, period: vizState.period,
-      start: vizState.start || null, end: vizState.end || null,
-    });
-    vizDispose();
-    const iterEl = $("#swarm-iter");
-    vizState.handle = Viz3D.mountSwarm(host, d, {
-      onIter: (i, playing) => {
-        if (iterEl) iterEl.textContent =
-          `ITER ${i + 1}/${d.iterations.length} · GBEST SHARPE ${d.iterations[i].gf.toFixed(2)}${playing ? "" : " · DONE"}`;
-      },
-    });
-    const rp = $("#swarm-replay");
-    rp.disabled = false;
-    rp.onclick = () => vizState.handle && vizState.handle.replay();
-    vizMeta(stamp(`${d.n_evals} UNIQUE BACKTESTS · ${d.bars} BARS EACH · ${(d.elapsed_ms / 1000).toFixed(1)}s TOTAL`));
-    const [px, py] = d.param_names;
-    const m = d.best_metrics;
-    vizSide(`
-      <table class="viz-kv">
-        <tr><td>BEST ${px.toUpperCase()}</td><td>${d.best_params[px]}</td></tr>
-        <tr><td>BEST ${py.toUpperCase()}</td><td>${d.best_params[py]}</td></tr>
-        <tr><td>SHARPE</td><td class="${d.best_fitness >= 0 ? "up" : "down"}">${d.best_fitness.toFixed(2)} ${iM(d.prov.fitness, "SWARM FITNESS")}</td></tr>
-        <tr><td>TOTAL RETURN</td><td class="${(m.total_return || 0) >= 0 ? "up" : "down"}">${fmt.pct(m.total_return)}</td></tr>
-        <tr><td>MAX DRAWDOWN</td><td class="down">${fmt.pct(m.max_drawdown)}</td></tr>
-        <tr><td>WIN RATE</td><td>${m.win_rate === undefined ? "—" : (m.win_rate * 100).toFixed(1) + "%"}</td></tr>
-        <tr><td>TRADES</td><td>${fmt.i(m.num_trades)}</td></tr>
-        <tr><td>EVALUATIONS</td><td>${d.n_evals} real backtests</td></tr>
-      </table>
-      ${insightBlock([
-        { what: d.verdict.split(" — ")[0], why: d.verdict.split(" — ")[1] || "" },
-        { what: "In-sample optimum", why: `run wf ${state.symbol} ${d.strategy} in the Lab to test it out-of-sample before trusting it` },
-      ])}`);
-  } catch (e) {
-    host.innerHTML = `<div class="empty">${e.message}</div>`;
-    toast(`Swarm: ${e.message}`, "err");
-  } finally {
-    btn.disabled = false; btn.textContent = "RUN SWARM";
-  }
+  const sym = state.symbol;
+  $("#viz-controls").innerHTML = `<button class="viz-mini run" id="swarm-lab">OPEN THE LAB ON ${esc(sym)} ▸</button>`;
+  $("#swarm-lab").onclick = () => show("lab", { symbol: sym });
+  host.innerHTML = `<div class="empty" style="text-align:left;line-height:1.6;max-width:720px">The swarm optimiser moved to the Lab.
+    A model there declares its settings with ranges, and ROBUST searches them on the build period as a counted parameter map
+    (every cell a trial, with its 3D surface), then reads the plateau, PBO, walk-forward, jitter and a cross-check, so the
+    winner is never quoted as if it were the only thing tried. The six presets are Lab models: LAB ${esc(sym)} sma_cross opens one.</div>`;
+  vizSide(`<div class="feed-note">A swarm finds an in-sample peak. The Lab's settings map shows the whole plane and whether the
+    peak is a plateau or a spike, and every point it searched raises the bar the result has to clear.</div>`);
 }
 
 /* ---------- MORNING BRIEF (BRF) ----------
@@ -6671,29 +5804,125 @@ async function renderBrief(view, params = {}) {
 
 const secErr = (v) => `<div class="empty" style="padding:8px 12px">${esc(v.error || "unavailable")}</div>`;
 
+function factsCard(f) {
+  const line = (html, pad = "6px 12px") => `<div class="empty" style="padding:${pad}">${html}</div>`;
+  const warn = (t) => line(`<span class="warn">⚠ ${esc(t)}</span>`, "2px 12px");
+  const err = (label, v) => line(`${label} · ${esc(v.source || "facts")}: ${esc(v.error || "unavailable")}`);
+  if (f.error) return err("FACTS", f);
+  const s = f.session || {}, pr = f.price || {}, po = f.positioning || {};
+  const fl = f.flows || {}, ex = f.expiry || {}, ca = f.calendar || {};
+  const out = [];
+
+  if (s.error) out.push(err("SESSION", s));
+  else {
+    const exps = ex.error ? "" : Object.entries(ex.symbols || {}).map(([k, v]) => v.error
+      ? `${esc(k)} —` : `${esc(k)} ${esc(v.next)} (${esc(v.sessions_left)} sess)`).join(" · ");
+    out.push(line(`as of ${esc(s.as_of)} · for session ${esc(s.for_session)} · ${esc((s.phase || "").replace("_", " "))}${
+      exps ? ` · next expiry ${exps}` : ""}${
+      (s.holidays_skipped || []).length ? ` · holiday skipped ${esc(s.holidays_skipped.join(", "))}` : ""}`));
+    (s.warnings || []).forEach((w) => out.push(warn(w)));
+  }
+  if (ex.error) out.push(err("EXPIRY", ex));
+  else if (ex.warning) out.push(warn(ex.warning));
+
+  if (pr.error) out.push(err("PRICE", pr));
+  else {
+    const v = pr.vix || {};
+    out.push(line(`settled close ${fmt.n(pr.close)} <span class="${cls(pr.change_pct)}">${fmt.pct(pr.change_pct / 100)}</span>
+      · gap ${fmt.pct(pr.gap_pct / 100)} · range ${fmt.n(pr.range_pct, 2)}%
+      · realised vol ${fmt.n(pr.rv5, 1)}% (5d) / ${fmt.n(pr.rv21, 1)}% (21d)
+      · ${v.error ? `VIX —` : `VIX ${fmt.n(v.close, 2)} (${fmt.n(v.pctile, 1)}th since ${esc((v.since || "").slice(0, 4))})`}
+      · ${esc(pr.as_of)} <span class="faint">${esc(pr.source)}</span>`));
+    if (pr.note) out.push(warn(pr.note));
+    if (pr.unsettled_bar_dropped) out.push(line(`<span class="faint">${esc(pr.unsettled_bar_dropped.date)} bar dropped: ${esc(pr.unsettled_bar_dropped.reason)}</span>`, "2px 12px"));
+    if (pr.fill_error) out.push(line(`<span class="faint">provider fill failed: ${esc(pr.fill_error)}</span>`, "2px 12px"));
+  }
+
+  if (po.error) out.push(err("POSITIONING", po));
+  else {
+    out.push(metricsStrip([
+      ["PCR FRONT", fmt.n(po.pcr_front, 2), ""],
+      ["PCR NEXT", fmt.n(po.pcr_next, 2), ""],
+      ["CALL WALL", fmt.i(po.call_wall), "down"],
+      ["PUT WALL", fmt.i(po.put_wall), "up"],
+      ["MAX PAIN", fmt.i(po.max_pain), ""],
+      ["STRADDLE", fmt.n(po.straddle, 2), ""],
+      ["IMPLIED MOVE", po.implied_move_pct == null ? "—" : "±" + fmt.n(po.implied_move_pct, 2) + "%", ""],
+      ["BASIS", fmt.n(po.basis, 2), cls(po.basis)],
+    ]));
+    const adds = (rows, c) => (rows || []).map((a) => `${fmt.i(a.strike)} <span class="${c}">+${
+      a.lots == null ? fmt.compact(a.oi_change) : fmt.compact(a.lots) + " lots"}</span>`).join(" · ") || "—";
+    out.push(line(`${esc(po.source)} · front ${esc(po.front_expiry)} · next ${esc(po.next_expiry || "—")}
+      · ATM ${fmt.i(po.atm_strike)} · spot ${fmt.n(po.spot)} <span class="faint">(${esc(po.spot_source || "—")})</span>`));
+    out.push(line(`OI adds · calls ${adds(po.call_oi_adds, "down")} · puts ${adds(po.put_oi_adds, "up")}`, "2px 12px"));
+    [po.call_wall_note, po.put_wall_note].filter(Boolean)
+      .forEach((n) => out.push(line(`<span class="faint">${esc(n)}</span>`, "2px 12px")));
+  }
+
+  if (fl.error) out.push(err("FLOWS", fl));
+  else {
+    const part = fl.participant || {}, fut = fl.fii_index_futures || {}, cash = fl.cash || {};
+    const fii = (part.by_participant || {}).FII || {};
+    const asOf = (v) => v.stale
+      ? `<span class="warn" title="${esc(v.note || "")}">${esc(v.as_of)} · stale</span>` : esc(v.as_of);
+    const row = (label, v, buy, sell, net, d) => v.error
+      ? `<tr><td class="txt sym">${label}</td><td class="txt faint" colspan="4">${esc(v.source || "")}: ${esc(v.error)}</td></tr>`
+      : `<tr><td class="txt sym">${label}</td><td>${buy == null ? "—" : fmt.n(buy, d)}</td>
+          <td>${sell == null ? "—" : fmt.n(sell, d)}</td><td class="${cls(net)}">${fmt.n(net, d)}</td>
+          <td class="txt">${asOf(v)}</td></tr>`;
+    const side = (who) => (cash.error ? cash : { ...cash, ...(cash[who] || {}) });
+    out.push(`<table class="tbl"><thead><tr><th class="txt">FLOW</th><th>BUY</th><th>SELL</th><th>NET</th>
+      <th class="txt">AS OF</th></tr></thead><tbody>
+      ${row("FII IDX FUT NET Δ1D · contracts", part, null, null, fii.idx_fut_net_chg, 0)}
+      ${row("FII IDX FUT · ₹ cr", fut, fut.buy_cr, fut.sell_cr, fut.net_cr, 2)}
+      ${row("FII CASH · ₹ cr", side("fii"), side("fii").buy_cr, side("fii").sell_cr, side("fii").net_cr, 2)}
+      ${row("DII CASH · ₹ cr", side("dii"), side("dii").buy_cr, side("dii").sell_cr, side("dii").net_cr, 2)}
+    </tbody></table>`);
+    [part, fut, cash].filter((v) => v.stale && v.note)
+      .forEach((v) => out.push(line(`<span class="faint">${esc(v.note)}</span>`, "2px 12px")));
+    if (!cash.error && cash.basis) out.push(line(`<span class="faint">cash: ${esc(cash.basis)}</span>`, "2px 12px"));
+  }
+
+  if (ca.error) out.push(err("CALENDAR", ca));
+  else {
+    const rows = ca.rows || [];
+    out.push(rows.length ? `<table class="tbl"><thead><tr><th class="txt">NEXT 48 H · IST</th>
+      <th class="txt">EVENT</th><th class="txt">KIND</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr title="${esc(r.source)}"><td class="txt">${esc((r.at_ist || "").slice(0, 16).replace("T", " "))}</td>
+        <td class="txt">${esc(r.what)}</td><td class="txt faint">${esc((r.kind || "").replace("_", " "))}</td></tr>`).join("")}
+    </tbody></table>` : line("next 48 h: no expiry, holiday, board meeting or macro event"));
+    Object.entries(ca.errors || {}).forEach(([k, v]) => out.push(line(`<span class="faint">${esc(k.replace("_", " "))}: ${esc(v)}</span>`, "2px 12px")));
+    (ca.stale || []).forEach((k) => out.push(line(`<span class="faint">${esc(k)} schedule not sourced past ${esc((ca.coverage || {})[k] || "—")}</span>`, "2px 12px")));
+  }
+  return out.join("");
+}
+
+function briefBasis(d) {
+  const pos = d.positioning || {};
+  const live = d.session && d.session.phase === "open" && !pos.fallback_reason && !pos.error;
+  return (d.served_from || "live") === "live" && !live ? "end of day" : d.served_from || "live";
+}
+
 async function loadDaily() {
   const host = $("#brf-body");
   if (!host) return;
   try {
     const on = $("#brf-on") && $("#brf-on").value ? `?on=${$("#brf-on").value}` : "";
-    const [d, mig, cnd] = await Promise.all([
+    const [d, mig, cnd, facts] = await Promise.all([
       getJSON(`/api/analysis/daily/${encodeURIComponent(state.symbol)}${on}`),
       on ? Promise.resolve(null)
          : getJSON(`/api/analysis/intraday/${encodeURIComponent(state.symbol)}`).catch(() => null),
       getJSON(`/api/candles/${encodeURIComponent(state.symbol)}`).catch(() => null),
+      on ? Promise.resolve(null)
+         : getJSON(`/api/facts/${encodeURIComponent(state.symbol)}`)
+             .catch((e) => ({ error: e.message, source: "/api/facts" })),
     ]);
     const ch = d.chart || {}, vol = d.vol || {}, pos = d.positioning || {};
     const parts = d.participants || {}, ev = d.events || {}, news = d.news || {};
 
-    const sessionLive = d.as_of
-      && Date.parse(d.as_of + "T15:30:00+05:30") > Date.now()
-      && (d.served_from || "live") === "live";
     const chartBody = ch.error ? secErr(ch) : `
       ${metricsStrip([
-        // While the session runs this number is the LAST print of an
-        // evolving candle; calling it CLOSE would claim a bell that has
-        // not rung.
-        [sessionLive ? "LAST" : "CLOSE", fmt.n(ch.close), ""],
+        ["CLOSE", fmt.n(ch.close), ""],
         ["DAY", fmt.pct(ch.chg_pct / 100), cls(ch.chg_pct)],
         ["GAP", fmt.pct(ch.gap_pct / 100), cls(ch.gap_pct)],
         ["INTRADAY", fmt.pct(ch.intraday_pct / 100), cls(ch.intraday_pct)],
@@ -6707,7 +5936,9 @@ async function loadDaily() {
         realised vol ${fmt.n(ch.rv5, 1)}% (5d) / ${fmt.n(ch.rv21, 1)}% (21d)${
         ch.vwap !== undefined ? ` · VWAP ${ch.vwap == null
           ? `— <span class="faint" title="${esc(ch.vwap_note || "")}">(${esc(ch.vwap_note || "unavailable")})</span>`
-          : `${fmt.n(ch.vwap)} <span class="faint">(${esc(ch.vwap_note || "")})</span>`}` : ""}</div>`;
+          : `${fmt.n(ch.vwap)} <span class="faint">(${esc(ch.vwap_note || "")})</span>`}` : ""}${
+        ch.unsettled_bar_dropped ? ` · <span class="faint">${esc(ch.unsettled_bar_dropped.date)} bar dropped: ${
+          esc(ch.unsettled_bar_dropped.reason)}</span>` : ""}</div>`;
 
     const volBody = vol.error ? secErr(vol) : `
       ${metricsStrip([
@@ -6718,21 +5949,28 @@ async function loadDaily() {
       ])}
       <div class="empty" style="padding:6px 12px">VIX percentile is against every session since 2008 in the local archive (as of ${esc(vol.vix_date || "—")})</div>`;
 
+    const pcrOi = pos.pcr_oi ?? pos.pcr_front, oiSup = pos.support ?? pos.put_wall;
+    const oiRes = pos.resistance ?? pos.call_wall, posWarn = pos.staleness_warning || pos.warning;
+    const mpDist = pos.dist_to_max_pain_pct
+      ?? (pos.max_pain != null && pos.spot ? (pos.max_pain / pos.spot - 1) * 100 : null);
     const posBody = pos.error
       ? `<div class="empty" style="padding:8px 12px">${esc(pos.error)}${
-          (pos.source_trail || []).map((t) => `<br><span class="faint">· ${esc(t)}</span>`).join("")}</div>`
+          (pos.source_trail || []).map((t) => `<br><span class="faint">· ${esc(t)}</span>`).join("")}${
+          pos.bhav_error ? `<br><span class="faint">· bhavcopy fallback: ${esc(pos.bhav_error)}</span>` : ""}</div>`
       : `${metricsStrip([
-          ["PCR (OI)", fmt.n(pos.pcr_oi, 2), pos.pcr_oi > 1.1 ? "up" : pos.pcr_oi < 0.9 ? "down" : ""],
+          ["PCR (OI)", fmt.n(pcrOi, 2), pcrOi > 1.1 ? "up" : pcrOi < 0.9 ? "down" : ""],
           ["MAX PAIN", fmt.i(pos.max_pain), ""],
-          ["VS SPOT", pos.dist_to_max_pain_pct == null ? "—" : fmt.pct(pos.dist_to_max_pain_pct / 100), cls(pos.dist_to_max_pain_pct)],
-          ["OI SUPPORT", fmt.i(pos.support), "up"],
-          ["OI RESIST", fmt.i(pos.resistance), "down"],
+          ["VS SPOT", mpDist == null ? "—" : fmt.pct(mpDist / 100), cls(mpDist)],
+          ["OI SUPPORT", fmt.i(oiSup), "up"],
+          ["OI RESIST", fmt.i(oiRes), "down"],
         ])}
-        <div class="empty" style="padding:6px 12px">${esc(pos.source || "")} · expiry ${esc(pos.expiry || "—")}${
+        <div class="empty" style="padding:6px 12px">${esc(pos.source || "")} · expiry ${esc(pos.expiry || pos.front_expiry || "—")}${
           pos.is_model ? ' · <span class="warn">MODELLED — positioning here is not market data</span>' : ""}${
+          pos.fallback_reason ? ` · <span class="faint">${esc(pos.fallback_reason)}</span>` : ""}${
+          pos.bhav_error ? ` · <span class="faint">bhavcopy fallback: ${esc(pos.bhav_error)}</span>` : ""}${
           pos.vol_note ? ` · <span class="faint">${esc(pos.vol_note)}</span>` : ""}</div>${
-        pos.staleness_warning
-          ? `<div class="empty" style="padding:2px 12px"><span class="warn">⚠ ${esc(pos.staleness_warning)}</span></div>` : ""}`;
+        [pos.session_warning, posWarn].filter(Boolean).map((w) =>
+          `<div class="empty" style="padding:2px 12px"><span class="warn">⚠ ${esc(w)}</span></div>`).join("")}`;
 
     const partBody = parts.error ? secErr(parts) : `
       <table class="tbl"><thead><tr><th class="txt">WHO</th>
@@ -6783,13 +6021,18 @@ async function loadDaily() {
     host.innerHTML = `
       <div class="empty" style="padding:4px 2px">${(() => {
         if (!d.as_of) return ageStamp(null);
-        const close = d.as_of + "T15:30:00+05:30";
-        return Date.parse(close) > Date.now()
-          ? `<span class="age" title="today's session has not closed; sections read live and archive data">AS OF ${d.as_of} · SESSION LIVE</span>`
-          : ageStamp(close);
+        const sn = d.session;
+        if (sn && sn.prev_session && d.as_of >= sn.prev_session) {
+          const label = sn.phase === "post_close"
+            ? (d.as_of >= sn.today ? "SESSION CLOSED" : "TODAY'S CLOSE NOT SYNCED YET")
+            : { open: "LIVE SESSION", pre_open: "PRE-OPEN", closed: "MARKET CLOSED TODAY" }[sn.phase] || esc(sn.phase);
+          return `<span class="age" title="the chart reads settled bars only; today's bar counts once captured after the 15:30 close">LAST SETTLED CLOSE ${esc(d.as_of)} · ${label}</span>`;
+        }
+        return ageStamp(d.as_of + "T15:30:00+05:30");
       })()}
-        <span class="faint">· ${esc(d.served_from || "live")} · root → derivatives · every section fails to a named reason, never a filled box</span></div>
+        <span class="faint">· ${esc(briefBasis(d))} · root → derivatives · every section fails to a named reason, never a filled box</span></div>
       <div style="display:grid;gap:6px">
+        ${facts ? sec("FACTS — END OF DAY, FROM NSE FILES", factsCard(facts)) : ""}
         ${sec("CHART — THE UNDERLYING", chartBody)}
         ${cnd ? sec("CANDLE PATTERNS — SHAPES AND THEIR MEASURED RECORD", (() => {
           if (!cnd.recent || !cnd.recent.length) {
@@ -6902,7 +6145,7 @@ async function trainML() {
     $("#mls-out .panel-meta").innerHTML =
       stamp(`${d.n_train} TRAIN / ${d.n_test} TEST ROWS · ${d.elapsed_ms.toFixed(0)}ms`);
     const edgeCls = d.edge > 0.02 ? "up" : d.edge < -0.02 ? "down" : "faint";
-    body.innerHTML = `
+    body.innerHTML = `${synthBanner(d)}
       <table class="viz-kv">
         <tr><td>TEST ACCURACY</td><td>${(d.acc_test * 100).toFixed(1)}% ${iM(d.prov.accuracy, "ML ACCURACY")}</td></tr>
         <tr><td>MAJORITY BASELINE</td><td>${(d.baseline_test * 100).toFixed(1)}%</td></tr>
@@ -6910,6 +6153,7 @@ async function trainML() {
         <tr><td>TRAIN ACCURACY</td><td class="faint">${(d.acc_train * 100).toFixed(1)}% ${d.acc_train - d.acc_test > 0.1 ? "· overfit gap!" : ""}</td></tr>
         <tr><td>FWD RET | MODEL SAYS UP</td><td class="${d.up_ret_test >= 0 ? "up" : "down"}">${fmt.pct(d.up_ret_test)}</td></tr>
         <tr><td>FWD RET | MODEL SAYS DOWN</td><td class="${d.down_ret_test >= 0 ? "up" : "down"}">${fmt.pct(d.down_ret_test)}</td></tr>
+        <tr><td>COUNTED IN THE LEDGER</td><td title="${esc((d.trials || {}).source || "")}">${fmt.i((d.trials || {}).n)} looks at ${esc(d.symbol)} · test SR ${d.test_sharpe === null || d.test_sharpe === undefined ? "—" : d.test_sharpe.toFixed(2)} · the Lab's DSR deflates by it</td></tr>
       </table>
       <div class="panel-title" style="margin:12px 0 6px">FEATURE IMPORTANCE</div>
       ${Object.entries(d.importances).map(([n, v]) => `
@@ -6939,933 +6183,6 @@ async function trainML() {
   }
 }
 
-
-/* ---------- ADMIN — extraction engine ------------------------------------
-   The one screen that holds a secret, so it is also the one screen that
-   never displays one. The server returns a fingerprint ("…4e8a") and the
-   input below is write-only: typing a key sends it, leaving it blank keeps
-   whatever is stored. There is no endpoint that returns the key at all.
-
-   Defaults here are not arbitrary; they were measured on 2026-08-25 against
-   the Balrampur and Reliance FY2026 reports, and each control carries the
-   number that justifies its default so nobody has to re-derive it. */
-
-let _admBusy = null;
-
-async function renderAdmin(view) {
-  view.innerHTML = panel({ title: "ADMIN — EXTRACTION ENGINE", body:
-    `<div class="dim" style="padding:10px">loading…</div>` });
-  let d;
-  try {
-    d = await getJSON("/api/admin/llm");
-  } catch (e) {
-    view.innerHTML = panel({ title: "ADMIN — EXTRACTION ENGINE", body:
-      `<div class="bad" style="padding:10px">${esc(e.message)}</div>` });
-    return;
-  }
-  const s = d.settings || {};
-  const prov = d.providers?.[s.provider] || { models: [] };
-  const u = d.usage || {};
-  const opt = (v, cur) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(v)}</option>`;
-  const row = (label, ctrl, note) =>
-    `<tr><td style="white-space:nowrap;color:var(--dim)">${esc(label)}</td>
-         <td>${ctrl}</td>
-         <td class="dim" style="font-size:11px">${note || ""}</td></tr>`;
-
-  view.innerHTML = `
-  <div style="display:grid;gap:12px">
-    ${panel({ title: "ENGINE", meta: d.settings?.enabled ? "ENABLED" : "DISABLED", body: `
-      <table class="tbl" style="width:100%">
-        ${row("Enabled",
-          `<input type="checkbox" id="adm-enabled"${s.enabled ? " checked" : ""}>`,
-          "off by default — extraction spends money and calls a third party")}
-        ${row("Provider",
-          `<select id="adm-provider">${Object.keys(d.providers || {}).map((p) => opt(p, s.provider)).join("")}</select>`,
-          esc(prov.base_url || ""))}
-        ${row("Model",
-          `<select id="adm-model">${(prov.models || []).map((m) => opt(m, s.model)).join("")}</select>`,
-          "flash is the working model; -vision-exp hallucinated on diagrams and is not wired in")}
-        ${row("Reasoning effort",
-          `<select id="adm-effort">${(d.efforts || []).map((e) => opt(e, s.effort)).join("")}</select>`,
-          "medium: 13 customers vs 9 at none, and none swung 7–19 inputs across identical runs")}
-        ${row("Max tokens",
-          `<input id="adm-maxtok" type="number" min="8000" step="1000" value="${esc(s.max_tokens)}" style="width:110px">`,
-          "32000. at 16000 a 254k-token report spent the whole budget reasoning and returned nothing")}
-        ${row("Temperature",
-          `<input id="adm-temp" type="number" min="0" max="2" step="0.1" value="${esc(s.temperature)}" style="width:80px">`,
-          "0 — and note even at 0 the model is not perfectly reproducible")}
-        ${row("Max pages",
-          `<input id="adm-pages" type="number" min="50" step="50" value="${esc(s.max_pages)}" style="width:100px">`,
-          "600 — Balrampur is 540pp; the old 400 cap silently truncated 140 pages")}
-        ${row("Rate in / out ($/M)",
-          `<input id="adm-ratein" type="number" step="0.01" value="${esc(s.rate_in)}" style="width:75px">
-           <input id="adm-rateout" type="number" step="0.01" value="${esc(s.rate_out)}" style="width:75px">`,
-          "for the spend column only; edit when the provider reprices")}
-        ${row("API key",
-          `<input id="adm-key" type="password" placeholder="${d.key_set ? "stored " + esc(d.key) + " — leave blank to keep" : "paste key"}" style="width:260px" autocomplete="off">`,
-          "written to ~/.shunkan/credentials.json at 0600; never stored in llm.json, never returned")}
-      </table>
-      <div style="padding:8px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <button id="adm-save">SAVE</button>
-        <button id="adm-test">TEST CONNECTION</button>
-        <span id="adm-msg" class="dim"></span>
-      </div>
-      ${(d.problems || []).length
-        ? `<div class="bad" style="padding:6px 10px">${d.problems.map(esc).join(" · ")}</div>` : ""}
-    ` })}
-
-    ${panel({ title: "SPEND", meta: u.calls ? `${u.calls} calls` : "no calls yet", body: `
-      <table class="tbl" style="width:100%">
-        <tr><td class="dim">total cost</td><td class="hl">$${(u.cost_usd ?? 0).toFixed(4)}</td>
-            <td class="dim">tokens in</td><td>${(u.tokens_in ?? 0).toLocaleString()}</td></tr>
-        <tr><td class="dim">companies</td><td>${u.symbols ?? 0}</td>
-            <td class="dim">tokens out</td><td>${(u.tokens_out ?? 0).toLocaleString()}
-            <span class="dim">(${(u.tokens_reasoning ?? 0).toLocaleString()} reasoning)</span></td></tr>
-        <tr><td class="dim">nodes kept</td><td class="good">${u.kept ?? 0}</td>
-            <td class="dim">dropped by gate</td><td class="bad">${u.dropped ?? 0}</td></tr>
-      </table>
-      <div class="dim" style="padding:6px 10px;font-size:11px">
-        every call is logged whether or not its nodes survived — a ledger that lists
-        only successes understates what the pipeline costs
-      </div>
-    ` })}
-
-    ${panel({ title: "RUN EXTRACTION", body: `
-      <div style="padding:8px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <input id="adm-sym" placeholder="SYMBOL" value="${esc(state.symbol || "")}"
-               style="width:130px;text-transform:uppercase">
-        <button id="adm-run">EXTRACT</button>
-        <span id="adm-run-msg" class="dim"></span>
-      </div>
-      <div class="dim" style="padding:0 10px 8px;font-size:11px">
-        downloads the latest NSE-filed annual report, sends it whole, validates every
-        quote against the source, then stores. Two to three minutes per company.
-      </div>
-      <div style="padding:0 10px 10px">
-        <span class="dim">stored:</span>
-        ${(d.extracted || []).length
-          ? d.extracted.map((x) =>
-              `<button class="chip" data-sym="${esc(x)}" style="color:var(--amber);cursor:pointer;font-family:var(--mono)">${esc(x)}</button>`).join(" ")
-          : `<span class="dim">none yet</span>`}
-      </div>
-      <div id="adm-detail"></div>
-    ` })}
-
-    ${panel({ title: "LEDGER", body: `<div id="adm-ledger" class="dim" style="padding:10px">loading…</div>` })}
-  </div>`;
-
-  const msg = (id, t, cls) => {
-    const el = $(id); if (!el) return;
-    el.className = cls || "dim"; el.textContent = t;
-  };
-
-  $("#adm-save").onclick = async () => {
-    msg("#adm-msg", "saving…");
-    try {
-      const body = {
-        enabled: $("#adm-enabled").checked,
-        provider: $("#adm-provider").value,
-        model: $("#adm-model").value,
-        effort: $("#adm-effort").value,
-        max_tokens: Number($("#adm-maxtok").value),
-        temperature: Number($("#adm-temp").value),
-        max_pages: Number($("#adm-pages").value),
-        rate_in: Number($("#adm-ratein").value),
-        rate_out: Number($("#adm-rateout").value),
-      };
-      const k = $("#adm-key").value.trim();
-      if (k) body.api_key = k;
-      await postJSON("/api/admin/llm", body);
-      msg("#adm-msg", "saved", "good");
-      setTimeout(() => renderAdmin(view), 600);
-    } catch (e) { msg("#adm-msg", e.message, "bad"); }
-  };
-
-  $("#adm-test").onclick = async () => {
-    msg("#adm-msg", "testing…");
-    try {
-      const r = await postJSON("/api/admin/llm/test");
-      msg("#adm-msg", r.ok
-        ? `ok · ${r.model} · ${r.secs}s · key ${r.key}`
-        : `failed: ${r.error}`, r.ok ? "good" : "bad");
-    } catch (e) { msg("#adm-msg", e.message, "bad"); }
-  };
-
-  $("#adm-run").onclick = async () => {
-    const sym = ($("#adm-sym").value || "").trim().toUpperCase();
-    if (!sym) return msg("#adm-run-msg", "need a symbol", "bad");
-    try {
-      await postJSON(`/api/company/${sym}/extract`);
-      pollExtract(sym, view);
-    } catch (e) { msg("#adm-run-msg", e.message, "bad"); }
-  };
-
-  view.querySelectorAll(".chip[data-sym]").forEach((b) => {
-    b.onclick = () => showExtraction(b.dataset.sym);
-  });
-
-  getJSON("/api/admin/llm/ledger?limit=40").then((L) => {
-    const el = $("#adm-ledger"); if (!el) return;
-    if (!(L.rows || []).length) { el.textContent = "no calls yet"; return; }
-    el.outerHTML = `<div style="overflow:auto"><table class="tbl" id="adm-ledger" style="width:100%">
-      <thead><tr><th>when</th><th>symbol</th><th>model</th><th>effort</th>
-        <th style="text-align:right">in</th><th style="text-align:right">out</th>
-        <th style="text-align:right">secs</th><th style="text-align:right">$</th>
-        <th style="text-align:right">kept</th><th style="text-align:right">dropped</th></tr></thead>
-      <tbody>${L.rows.map((r) => `<tr>
-        <td class="dim">${esc((r.ts || "").replace("T", " ").slice(0, 16))}</td>
-        <td class="hl">${esc(r.symbol)}</td><td class="dim">${esc(r.model)}</td>
-        <td>${esc(r.effort)}</td>
-        <td style="text-align:right">${(r.tokens_in || 0).toLocaleString()}</td>
-        <td style="text-align:right">${(r.tokens_out || 0).toLocaleString()}</td>
-        <td style="text-align:right">${r.secs ?? ""}</td>
-        <td style="text-align:right">$${(r.cost_usd || 0).toFixed(4)}</td>
-        <td style="text-align:right" class="good">${r.kept ?? ""}</td>
-        <td style="text-align:right" class="${r.dropped ? "bad" : "dim"}">${r.dropped ?? ""}</td>
-      </tr>`).join("")}</tbody></table></div>`;
-  }).catch(() => {});
-}
-
-function pollExtract(sym, view) {
-  const el = $("#adm-run-msg");
-  clearInterval(_admBusy);
-  _admBusy = setInterval(async () => {
-    try {
-      const r = await getJSON(`/api/company/${sym}/extract`);
-      if (r.building) { if (el) { el.className = "dim"; el.textContent = `${sym}: ${r.stage}`; } return; }
-      clearInterval(_admBusy); _admBusy = null;
-      if (el) { el.className = "good"; el.textContent = `${sym}: done`; }
-      renderAdmin(view);
-    } catch (e) {
-      clearInterval(_admBusy); _admBusy = null;
-      if (el) { el.className = "bad"; el.textContent = e.message; }
-    }
-  }, 3000);
-  onTeardown(() => clearInterval(_admBusy));
-}
-
-async function showExtraction(sym) {
-  const host = $("#adm-detail"); if (!host) return;
-  host.innerHTML = `<div class="dim" style="padding:10px">loading ${esc(sym)}…</div>`;
-  let d;
-  try { d = await getJSON(`/api/company/${sym}/extract`); }
-  catch (e) { host.innerHTML = `<div class="bad" style="padding:10px">${esc(e.message)}</div>`; return; }
-  if (!d.extracted) {
-    host.innerHTML = `<div class="dim" style="padding:10px">${esc(d.reason || "nothing stored")}</div>`;
-    return;
-  }
-  // table-layout:fixed with explicit widths, and the quote WRAPS. Without
-  // both, a 170-character quote runs off the right edge and the evidence -
-  // the entire point of this screen - is the part that gets clipped.
-  const cat = (k) => {
-    const rows = d[k] || [];
-    const anyLoc = rows.some((i) => i.location);
-    return `<table class="tbl" style="width:100%;table-layout:fixed">
-      <colgroup><col style="width:26%">${anyLoc ? `<col style="width:16%">` : ""}
-        <col></colgroup>
-      <tbody>${rows.map((i) => `
-      <tr><td class="hl" style="text-align:left;word-break:break-word">${esc(i.name)}</td>
-          ${anyLoc ? `<td class="dim" style="text-align:left;font-size:11px;word-break:break-word">${esc(i.location || "")}</td>` : ""}
-          <td class="dim" style="text-align:left;font-size:11px;white-space:normal;word-break:break-word">
-            “${esc(i.quote || "")}”${i.match === "prefix"
-              ? ` <span class="dim">[prefix-verified]</span>` : ""}</td></tr>`).join("")}
-      </tbody></table>`;
-  };
-  host.innerHTML = `
-    <div class="dim" style="padding:6px 10px;font-size:11px">
-      ${esc(d.document)} · ${d.pages}pp · ${esc(d.model)} @ ${esc(d.effort)} ·
-      ${(d.tokens_in || 0).toLocaleString()} tokens in · $${(d.cost_usd || 0).toFixed(4)} ·
-      ${esc((d.extracted_at || "").slice(0, 16).replace("T", " "))}
-      ${d.document_url ? ` · <a href="${esc(d.document_url)}" target="_blank" rel="noopener">source PDF</a>` : ""}
-    </div>
-    ${["inputs", "outputs", "customers", "facilities"].map((k) => secBlock(
-      k.toUpperCase(), (d[k] || []).length,
-      (d[k] || []).length ? cat(k)
-                          : `<div class="dim" style="padding:8px">nothing survived validation</div>`,
-      { open: k === "customers" })).join("")}
-    ${(d.dropped || []).length ? secBlock(
-      "DROPPED BY THE VALIDATION GATE", d.dropped.length,
-      `<table class="tbl" style="width:100%;table-layout:fixed">
-        <colgroup><col style="width:11%"><col style="width:24%"><col></colgroup>
-        <tbody>${d.dropped.map((x) => `
-        <tr><td class="dim" style="text-align:left">${esc(x.category)}</td>
-            <td class="bad" style="text-align:left;word-break:break-word">${esc(x.name)}</td>
-            <td class="dim" style="text-align:left;font-size:11px;white-space:normal;word-break:break-word">
-              ${esc(x.reason)}<br>“${esc(x.quote || "")}”</td></tr>`).join("")}</tbody></table>
-       <div class="dim" style="padding:6px 8px;font-size:11px">
-         these are shown, not hidden: the model asserted them and could not support
-         them from the document. A silent drop is just a quieter unaccountability.
-       </div>`) : ""}
-    ${(d.undisclosed || []).length ? `<div class="dim" style="padding:8px 10px;font-size:11px">
-       model reported undisclosed: ${d.undisclosed.map(esc).join(", ")}</div>` : ""}
-    ${(d.notes || []).map((n) => `<div class="dim" style="padding:2px 10px;font-size:11px">— ${esc(n)}</div>`).join("")}`;
-}
-
-/* ---------- ENTITY NETWORK (NET) ----------
-   The company as a set of RELATIONSHIPS rather than a set of fields.
-
-   Three sources sit in one screen and are never blended, because they carry
-   different weight and a reader has to be able to tell them apart:
-
-     - BSE related-party XBRL, filed under SEBI LODR Reg 23(9). Rupee values,
-       half-yearly, six periods. This is a NUMBER the company filed.
-     - the company's own annual report, extracted and checked verbatim. This
-       is a SENTENCE the company wrote - no number attached, and it says only
-       what it says.
-     - NSE shareholding and mutual-fund disclosures, for who owns it.
-
-   Every block names which of the three it came from. The flow diagram draws
-   both directions at ONE rupees-per-pixel scale: two scales would make a
-   Rs 8,603 Cr purchase look like a Rs 617,086 Cr sale, which is the specific
-   lie this kind of picture is good at telling.
-
-   Nothing here is computed from anything. A counterparty with no filing in a
-   period gets a gap in its sparkline, not a zero. */
-
-const NET = { d: null, sym: null, crumbs: [] };
-/* Which side of the flow diagram is showing every counterparty rather than
-   the top 12. Shared by the NET view and the company page, reset whenever a
-   new entity loads so an expansion never carries across entities. */
-const NET_EXPAND = { L: false, R: false };
-
-function netFlowBlock(d, sells, buys) {
-  return `<div class="net-flow-host">${netSankey(d, sells, buys)}</div>`;
-}
-
-/* Rebuilds every flow diagram on the page from NET.d. Bound once, delegated,
-   so it works the same on the NET view and inside the company page without
-   either having to know about the other. */
-function netWireExpand(root) {
-  (root || document).querySelectorAll("[data-expand]").forEach((el) => {
-    el.style.cursor = "pointer";
-    el.onclick = (ev) => {
-      ev.stopPropagation();
-      const side = el.dataset.expand;
-      NET_EXPAND[side] = !NET_EXPAND[side];
-      const d = NET.d;
-      if (!d) return;
-      document.querySelectorAll(".net-flow-host").forEach((host) => {
-        host.innerHTML = netSankey(d, d.trade.sells_to || [], d.trade.buys_from || []);
-        netWireExpand(host);
-        host.querySelectorAll(".net-node[data-id], .net-slab[data-id]").forEach((n) => {
-          n.onclick = () => netDrill(n.dataset.id, n.dataset.name);
-        });
-      });
-    };
-  });
-}
-const NET_TOP = 12;                    // per side in the flow diagram
-
-const CR = 1e7;
-/* Precision follows magnitude, so that A NON-ZERO VALUE NEVER RENDERS AS "0".
-   Fixed 0-decimal crore formatting turned HDFC Bank's entire related-party
-   book - real filed rupee amounts, the largest Rs 2.65 Cr - into a column of
-   zeroes and a header reading "Rs 0 Cr". That is the same failure as the
-   insider-dealing "0% -> 0%" screen: a number that exists, displayed as
-   nothing. Anything below a hundredth of a crore reads "<0.01", which is a
-   statement about the DISPLAY, and only a true zero prints "0". */
-function netCr(v) {
-  if (v == null) return "—";
-  const c = v / CR;
-  const a = Math.abs(c);
-  if (c === 0) return "0";
-  if (a < 0.01) return (c < 0 ? "-" : "") + "<0.01";
-  const dp = a >= 1000 ? 0 : a >= 10 ? 1 : 2;
-  return c.toLocaleString("en-IN", { minimumFractionDigits: dp,
-                                     maximumFractionDigits: dp });
-}
-/* Relationship labels as filed. Kept close to BSE's own wording: renaming a
-   "significant influence" edge to something friendlier would overstate it. */
-const NET_REL = {
-  group_entity_of: ["GROUP ENTITY", "amber"],
-  subsidiary_of: ["SUBSIDIARY", "up"],
-  wholly_owned_subsidiary_of: ["WHOLLY OWNED SUBSIDIARY", "up"],
-  holding_company_of: ["HOLDING COMPANY", "hl"],
-  associate_of: ["ASSOCIATE", "blue"],
-  joint_venture_with: ["JOINT VENTURE", "blue"],
-  promoter_group_of: ["PROMOTER GROUP", "hl"],
-  significant_influence_over: ["SIGNIFICANT INFLUENCE", "blue"],
-  subsidiary_of_ultimate_parent: ["SUBSIDIARY OF ULTIMATE PARENT", "up"],
-  fellow_subsidiary_of: ["FELLOW SUBSIDIARY", "up"],
-  key_management_of: ["KEY MANAGEMENT — PEOPLE", "dim"],
-  relative_of_kmp: ["RELATIVE OF KEY MANAGEMENT — PEOPLE", "dim"],
-  kmp_interested_entity_of: ["ENTITY A KEY PERSON IS INTERESTED IN", "dim"],
-  employee_benefit_plan_of: ["EMPLOYEE BENEFIT FUND OR TRUST", "dim"],
-  related_party_of_subsidiary: ["RELATED PARTY OF A SUBSIDIARY", "dim"],
-  related_party_of: ["RELATED PARTY — UNSPECIFIED", "dim"],
-};
-/* People are not corporate structure. Keeping them in the same block but
-   visibly separated stops the count at the top of the section from reading as
-   a subsidiary count. */
-const NET_PEOPLE = new Set(["key_management_of", "relative_of_kmp"]);
-const NET_CHAIN = [
-  ["consumes", "UPSTREAM · INPUTS", "up"],
-  ["operates", "OPERATIONS · FACILITIES", "hl"],
-  ["produces", "OUTPUTS · PRODUCTS", "amber"],
-  ["sells_to", "DOWNSTREAM · CUSTOMERS", "down"],
-];
-
-async function renderNetwork(view, params = {}) {
-  const target = params.node || (params.symbol || state.symbol || "").toUpperCase();
-  if (!params.node && params.symbol) state.symbol = params.symbol.toUpperCase();
-  view.innerHTML = panel({
-    title: `ENTITY NETWORK — <span class="hl" id="net-name">${esc(target)}</span>`,
-    id: "net-panel", flush: true,
-    meta: `<span class="controls"><input class="in" id="net-sym" value="${
-      esc(params.node ? (state.symbol || "") : target)}" size="11">
-      <button class="btn" id="net-go">LOAD</button></span> <span id="net-upd"></span>`,
-    body: `<div id="net-crumb" class="net-crumb"></div><div id="net-body">${
-      loading("walking the graph")}</div>`,
-  });
-  $("#net-go").onclick = () => { NET.crumbs = []; show("network", { symbol: $("#net-sym").value }); };
-  attachSuggest($("#net-sym"), () => $("#net-go").click());
-  $("#net-sym").onkeydown = (e) => { if (e.key === "Enter") $("#net-go").click(); };
-  await netLoad(target, view);
-}
-
-/* Drill. The crumb trail is the only state that survives a hop, so the reader
-   can always get back to where the walk started. */
-function netDrill(id, label) {
-  const cur = NET.d;
-  if (cur) NET.crumbs.push({ id: NET.sym, name: cur.name });
-  netLoad(id, null, label);
-}
-function netBack(i) {
-  const c = NET.crumbs[i];
-  NET.crumbs = NET.crumbs.slice(0, i);
-  netLoad(c.id, null, c.name);
-}
-window.netDrill = netDrill;
-window.netBack = netBack;
-
-async function netLoad(target, view, label) {
-  const body = $("#net-body");
-  if (body) body.innerHTML = loading(`walking the graph from ${esc(label || target)}`);
-  try {
-    const d = await getJSON(`/api/entity/${encodeURIComponent(target)}`);
-    NET.d = d; NET.sym = target;
-    NET_EXPAND.L = NET_EXPAND.R = false;   // never carry an expansion across entities
-    const h = $("#net-body");
-    if (!h) return;
-    $("#net-name").innerHTML = esc(d.name || target);
-    $("#net-upd").innerHTML = stamp();
-    netPaintCrumbs();
-    netPaint(h, d);
-  } catch (e) {
-    const h = $("#net-body");
-    if (h) h.innerHTML = `<div class="empty" style="padding:14px">
-      <b class="bad">${esc(e.message)}</b>
-      <div class="faint" style="margin-top:6px;font-size:11px">
-        The graph carries 498 NIFTY 500 companies and every counterparty named in
-        their related-party filings. A name that is in neither is not in here.</div></div>`;
-  }
-}
-
-function netPaintCrumbs() {
-  const c = $("#net-crumb");
-  if (!c) return;
-  if (!NET.crumbs.length) { c.innerHTML = ""; return; }
-  c.innerHTML = NET.crumbs.map((b, i) =>
-    `<button class="net-crumb-b" onclick="netBack(${i})">${esc(b.name)}</button>`
-  ).join('<span class="net-crumb-s">›</span>')
-    + `<span class="net-crumb-s">›</span><span class="net-crumb-cur">${
-      esc(NET.d.name)}</span>`;
-}
-
-function netPaint(h, d) {
-  const sells = d.trade.sells_to || [], buys = d.trade.buys_from || [];
-  const sTot = sells.reduce((a, r) => a + r.total, 0);
-  const bTot = buys.reduce((a, r) => a + r.total, 0);
-  const nStruct = Object.values(d.structure_counts || {}).reduce((a, b) => a + b, 0);
-  const nChain = Object.values(d.disclosed || {}).reduce((a, v) => a + v.length, 0);
-
-  h.innerHTML = `
-    <div class="kv-strip">
-      <div class="kv"><div class="k">SELLS TO</div><div class="v">${sells.length || "—"}</div></div>
-      <div class="kv"><div class="k">VALUE OUT</div><div class="v amber">${
-        sTot ? "₹" + netCr(sTot) + " Cr" : "—"}</div></div>
-      <div class="kv"><div class="k">BUYS FROM</div><div class="v">${buys.length || "—"}</div></div>
-      <div class="kv"><div class="k">VALUE IN</div><div class="v amber">${
-        bTot ? "₹" + netCr(bTot) + " Cr" : "—"}</div></div>
-      <div class="kv"><div class="k">RELATED ENTITIES</div><div class="v">${nStruct || "—"}</div></div>
-      <div class="kv"><div class="k">CHAIN NODES</div><div class="v">${nChain || "—"}</div></div>
-      <div class="kv"><div class="k">PERIODS</div><div class="v sm">${
-        d.periods.length ? esc(d.periods[0]) + " → " + esc(d.periods[d.periods.length - 1]) : "—"}</div></div>
-    </div>
-
-    ${(sells.length || buys.length) ? secBlock(
-      "RELATED-PARTY VALUE FLOW", null,
-      netFlowBlock(d, sells, buys), { open: true, scroll: false }) : `
-      <div class="empty" style="padding:10px 14px">no related-party transactions filed for this entity
-      <div class="faint" style="margin-top:3px;font-size:11px">BSE serves the RPT XBRL only for listed
-      filers, and only where the filer submitted it. A counterparty appears here through
-      someone else's filing.</div></div>`}
-
-    ${d.periods.length > 1 ? secBlock("HALF-YEARLY TOTALS", `${d.periods.length} periods filed`,
-      netPeriodBars(d, sells, buys), { open: true, scroll: false }) : ""}
-
-    ${(sells.length || buys.length) ? secBlock("COUNTERPARTIES",
-      `${sells.length + buys.length} · aggregated across periods · click to walk`,
-      netTable(d, sells, buys), { open: true }) : ""}
-
-    ${nStruct ? secBlock("CORPORATE STRUCTURE",
-      `${nStruct} · relationship as filed${
-        Object.keys(d.structure_capped || {}).length
-          ? ` · SHOWING ${d.structure_cap} PER RELATION` : ""}`,
-      netStructure(d), { open: true, scroll: false }) : ""}
-
-    ${nChain ? secBlock("DISCLOSED CHAIN — THE COMPANY'S OWN WORDS", `${nChain} nodes`,
-      netChain(d), { open: true, scroll: false }) : ""}
-
-    ${(d.owners.length || d.schemes.length) ? secBlock("OWNERSHIP",
-      `${d.owners.length} holders · ${d.schemes.length} schemes`,
-      netOwners(d), { open: false, scroll: false }) : ""}
-
-    ${secBlock("THE TRAIL — TWO HOPS OUT", "every edge drawn is one that names a source",
-      `<div id="net-graph-host" class="net-graph-host">
-         <canvas id="net-graph"></canvas>
-         <div class="net-graph-tip" id="net-graph-tip"></div>
-         <div class="net-graph-note" id="net-graph-note"></div>
-       </div>`, { open: false, scroll: false })}
-
-    <div class="net-prov">
-      <div><b class="blue">VALUES</b> ${esc(d.sources.trade)}</div>
-      <div><b class="blue">RELATIONSHIPS</b> ${esc(d.sources.structure)}</div>
-      <div><b class="blue">CHAIN</b> ${esc(d.sources.disclosed)}</div>
-      <div><b class="blue">OWNERSHIP</b> ${esc(d.sources.owners)}</div>
-    </div>`;
-
-  // The graph is expensive and usually unopened: build it on first open only.
-  const det = [...h.querySelectorAll("details.sec")].pop();
-  if (det) det.addEventListener("toggle", () => {
-    if (det.open && !det.dataset.drawn) { det.dataset.drawn = "1"; netGraph(); }
-  });
-  netWireExpand(h);
-  h.querySelectorAll(".net-node[data-id], .net-slab[data-id]").forEach((n) => {
-    n.onclick = () => netDrill(n.dataset.id, n.dataset.name);
-  });
-  h.querySelectorAll(".splc-node.clip").forEach((n) => {
-    n.onclick = () => n.classList.toggle("open");
-    n.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); n.click(); } };
-  });
-}
-
-/* ---------- the flow diagram ----------
-   Suppliers on the left, customers on the right, ribbon height proportional
-   to rupees. ONE scale for both sides. Anything past NET_TOP is summed into a
-   labelled remainder band rather than dropped, so the picture still adds up
-   to the number in the header strip. */
-function netSankey(d, sells, buys) {
-  const W = 1000, PAD = 14, GAP = 3, LAB = 232, MIDW = 132;
-  // The remainder band is a SUMMARY, and a summary the reader cannot open is
-  // a dead end - it names a number of counterparties and then refuses to say
-  // which. Clicking it expands that side to the full list.
-  const capS = NET_EXPAND.R ? sells.length : NET_TOP;
-  const capB = NET_EXPAND.L ? buys.length : NET_TOP;
-  const topS = sells.slice(0, capS), topB = buys.slice(0, capB);
-  const restS = sells.slice(capS), restB = buys.slice(capB);
-  const rS = restS.reduce((a, r) => a + r.total, 0);
-  const rB = restB.reduce((a, r) => a + r.total, 0);
-  const restBand = (n, side, expanded) => ({
-    id: null, rest: 1, side,
-    name: expanded ? "show fewer" : `${n} smaller counterparties`,
-  });
-  const lS = topS.concat(rS ? [{ ...restBand(restS.length, "R", false), total: rS }] : [])
-                 .concat(NET_EXPAND.R && sells.length > NET_TOP
-                   ? [{ ...restBand(0, "R", true), total: 0, collapse: 1 }] : []);
-  const lB = topB.concat(rB ? [{ ...restBand(restB.length, "L", false), total: rB }] : [])
-                 .concat(NET_EXPAND.L && buys.length > NET_TOP
-                   ? [{ ...restBand(0, "L", true), total: 0, collapse: 1 }] : []);
-
-  const sTot = sells.reduce((a, r) => a + r.total, 0);
-  const bTot = buys.reduce((a, r) => a + r.total, 0);
-  const rows = Math.max(lS.length, lB.length);
-  // ROW_MIN is the height of a two-line label (name + value) plus breathing
-  // room. Below it the labels touch however the ribbons are laid out.
-  const ROW_MIN = 30;
-  const H = Math.max(300, rows * ROW_MIN + PAD * 2);
-  const band = H - PAD * 2;
-  // pixels per rupee: the larger side fills the band, the other is drawn to
-  // the same ruler so the comparison between them is honest.
-  const big = Math.max(sTot, bTot) || 1;
-  const usableS = band - GAP * Math.max(0, lS.length - 1);
-  const usableB = band - GAP * Math.max(0, lB.length - 1);
-  const usable = Math.min(usableS, usableB);
-  const pxPerRs = usable / big;
-  const MINH = 1.2;
-
-  /* Ribbon geometry is proportional to rupees. LABEL geometry is not, and
-     must not be: a counterparty worth a thousandth of the largest gets a
-     ribbon barely over a pixel tall, and placing its name at that ribbon's
-     centre stacks it on top of its neighbours. Reliance's left column
-     rendered as eleven overlapping names in a solid block.
-
-     So labels get evenly spaced slots with a guaranteed minimum, and a hair-
-     thin leader connects each one to the ribbon it describes. The picture
-     stays honest - thickness is still value - and the text is readable. */
-  const lay = (list, total) => {
-    const h = list.map((r) => Math.max(MINH, r.total * pxPerRs));
-    const sum = h.reduce((a, b) => a + b, 0) + GAP * Math.max(0, list.length - 1);
-    let y = PAD + (band - sum) / 2;
-    const slot = list.length ? (H - PAD * 2) / list.length : 0;
-    return list.map((r, i) => {
-      const o = { ...r, h: h[i], y, ly: PAD + slot * (i + 0.5) };
-      y += h[i] + GAP;
-      return o;
-    });
-  };
-  const L = lay(lB, bTot), R = lay(lS, sTot);
-  const cH = Math.max(bTot, sTot) * pxPerRs;
-  const cY = PAD + (band - cH) / 2;
-  const x0 = LAB, x1 = (W - MIDW) / 2, x2 = x1 + MIDW, x3 = W - LAB;
-
-  // Ribbons meet the centre block stacked in the same order they leave the
-  // label column, so no two cross without cause.
-  let ly = cY, ry = cY;
-  const ribbon = (n, side) => {
-    const y0 = n.y, y1 = side === "L" ? ly : ry;
-    if (side === "L") ly += n.h; else ry += n.h;
-    const [a, b] = side === "L" ? [x0, x1] : [x2, x3];
-    const m = (a + b) / 2;
-    const cls = side === "L" ? "net-rb-in" : "net-rb-out";
-    return `<path class="${cls}" d="M${a},${y0} C${m},${y0} ${m},${y1} ${b},${y1}
-      L${b},${y1 + n.h} C${m},${y1 + n.h} ${m},${y0 + n.h} ${a},${y0 + n.h} Z"><title>${
-      esc(n.name)} — ₹${netCr(n.total)} Cr</title></path>`;
-  };
-  const label = (n, side) => {
-    const anchor = side === "L" ? "end" : "start";
-    const tx = side === "L" ? x0 - 14 : x3 + 14;
-    const cy = n.ly;                       // the SLOT, not the ribbon
-    const ribbonY = n.y + n.h / 2;         // where the ribbon actually is
-    const lead = side === "L" ? x0 : x3;
-    const name = n.name.length > 30 ? n.name.slice(0, 29) + "…" : n.name;
-    return `<g class="net-slab${n.id ? " act" : ""}${n.rest ? " band" : ""}"${
-      n.id ? ` data-id="${esc(n.id)}" data-name="${esc(n.name)}"` : ""}${
-      n.rest ? ` data-expand="${n.side}"` : ""}>
-      <rect x="${side === "L" ? 0 : x3}" y="${cy - 13}" width="${LAB}" height="26" fill="transparent"/>
-      <path class="net-lead" d="M${side === "L" ? tx + 4 : tx - 4},${cy} L${
-        side === "L" ? lead - 2 : lead + 2},${ribbonY}"/>
-      <text class="net-lb" x="${tx}" y="${cy - 1}" text-anchor="${anchor}">${esc(name)}</text>
-      <text class="net-lv" x="${tx}" y="${cy + 10}" text-anchor="${anchor}">${
-        n.collapse ? "▴ collapse" : n.rest
-          ? `₹${netCr(n.total)} Cr · ▾ show all` : `₹${netCr(n.total)} Cr`}</text>
-      <title>${n.rest ? (n.collapse ? "collapse this side" : "click to list every counterparty on this side")
-        : `${esc(n.name)} — ₹${netCr(n.total)} Cr`}</title></g>`;
-  };
-  /* A side with nothing filed rendered as blank space, which reads as a
-     broken chart rather than as an answer. Balrampur Chini files purchases,
-     dividends and remuneration and no sale rows at all - so "no customers" is
-     the correct finding, and the diagram has to say so where the ribbons
-     would have been. */
-  const empty = (count, side) => count ? "" : `
-    <text class="net-empty" x="${side === "L" ? (x0 + x1) / 2 : (x2 + x3) / 2}"
-          y="${PAD + band / 2}" text-anchor="middle">${
-      side === "L" ? "no purchases from related parties in these periods"
-                   : "no sales to related parties in these periods"}</text>`;
-  const pct = (v, t) => t ? (v / t * 100).toFixed(1) + "%" : "—";
-  return `
-  <div class="net-flow-wrap">
-    <div class="net-flow-hd">
-      <span class="net-k down">${lB.length
-        ? `▶ ${lB.length} SUPPLIERS · ₹${netCr(bTot)} Cr IN`
-        : "NO PURCHASES FILED"}</span>
-      <span class="net-k faint">both sides at one scale — ₹${
-        netCr(1 / pxPerRs)} Cr per pixel</span>
-      <span class="net-k up">${lS.length
-        ? `${lS.length} CUSTOMERS · ₹${netCr(sTot)} Cr OUT ▶`
-        : "NO SALES FILED"}</span>
-    </div>
-    <svg class="net-flow" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img"
-         aria-label="related-party value flow">
-      ${L.map((n) => ribbon(n, "L")).join("")}
-      ${R.map((n) => ribbon(n, "R")).join("")}
-      <rect class="net-hub" x="${x1}" y="${cY}" width="${MIDW}" height="${Math.max(cH, 26)}"/>
-      <text class="net-hub-t" x="${(x1 + x2) / 2}" y="${cY + Math.max(cH, 26) / 2 - 2}"
-            text-anchor="middle">${esc((d.name || "").slice(0, 16))}</text>
-      <text class="net-hub-s" x="${(x1 + x2) / 2}" y="${cY + Math.max(cH, 26) / 2 + 11}"
-            text-anchor="middle">${d.periods.length}p aggregate</text>
-      ${L.map((n) => label(n, "L")).join("")}
-      ${R.map((n) => label(n, "R")).join("")}
-      ${empty(L.length, "L")}
-      ${empty(R.length, "R")}
-    </svg>
-    <div class="net-flow-ft">
-      <span>${L[0] ? `Largest supplier <b class="hl">${esc(L[0].name)}</b> · ${
-        pct(L[0].total, bTot)} of purchases`
-        : `<span class="faint">no purchases filed — nothing to rank</span>`}</span>
-      <span>${R[0] ? `Largest customer <b class="hl">${esc(R[0].name)}</b> · ${
-        pct(R[0].total, sTot)} of sales`
-        : `<span class="faint">no sales filed — nothing to rank</span>`}</span>
-    </div>
-  </div>`;
-}
-
-/* ---------- period totals ----------
-   Six half-years, both directions. Bars, not a line: these are six discrete
-   filings, not a continuous series, and a line would imply readings between
-   them that nobody filed. */
-function netPeriodBars(d, sells, buys) {
-  const per = d.periods;
-  const sum = (list, p) => list.reduce((a, r) => a + (r.periods[p] || 0), 0);
-  const S = per.map((p) => sum(sells, p)), B = per.map((p) => sum(buys, p));
-  const mx = Math.max(...S, ...B, 1);
-  const W = 1000, H = 190, PAD = 26, bw = (W - PAD * 2) / per.length;
-  const bar = (v, i, side) => {
-    const h = Math.max(v ? 1 : 0, (v / mx) * (H - 64));
-    const w = bw * 0.32;
-    const x = PAD + i * bw + (side === "s" ? bw / 2 - w - 2 : bw / 2 + 2);
-    return `<g><rect class="${side === "s" ? "net-bar-s" : "net-bar-b"}" x="${x}"
-      y="${H - 34 - h}" width="${w}" height="${h}"><title>${esc(per[i])} — ${
-      side === "s" ? "sales" : "purchases"} ₹${netCr(v)} Cr</title></rect>
-      ${h > 16 ? `<text class="net-bar-t" x="${x + w / 2}" y="${H - 38 - h}"
-        text-anchor="middle">${netCr(v)}</text>` : ""}</g>`;
-  };
-  return `<div class="net-bars-wrap">
-    <svg class="net-bars" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
-      <line class="net-ax" x1="${PAD}" y1="${H - 34}" x2="${W - PAD}" y2="${H - 34}"/>
-      ${per.map((p, i) => bar(S[i], i, "s") + bar(B[i], i, "b")).join("")}
-      ${per.map((p, i) => `<text class="net-bar-x" x="${PAD + i * bw + bw / 2}" y="${H - 18}"
-        text-anchor="middle">${esc(p)}</text>`).join("")}
-    </svg>
-    <div class="net-legend"><span class="net-sw s"></span>SALES TO RELATED PARTIES
-      <span class="net-sw b"></span>PURCHASES FROM RELATED PARTIES
-      <span class="faint">· ₹ Cr · half-yearly as filed</span></div>
-  </div>`;
-}
-
-/* Sparkline over the filed periods. A period the counterparty does not appear
-   in is a GAP, not a zero - they may simply not have transacted, and drawing
-   that as a floor reading would be an invention. */
-function netSpark(r, per) {
-  const w = 74, h = 16;
-  const vals = per.map((p) => r.periods[p]);
-  const seen = vals.filter((v) => v != null);
-  if (seen.length < 2) return `<span class="faint">${seen.length ? "one period" : "—"}</span>`;
-  const mx = Math.max(...seen), mn = Math.min(...seen, 0);
-  const x = (i) => (i / (per.length - 1)) * (w - 2) + 1;
-  const y = (v) => h - 2 - ((v - mn) / ((mx - mn) || 1)) * (h - 4);
-  let dstr = "", pen = false;
-  vals.forEach((v, i) => {
-    if (v == null) { pen = false; return; }
-    dstr += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`;
-    pen = true;
-  });
-  const last = vals[vals.length - 1], first = seen[0];
-  const dir = last == null ? "" : last >= first ? "up" : "down";
-  return `<svg class="net-spark ${dir}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">
-    <path d="${dstr}"/>${vals.map((v, i) => v == null ? "" :
-      `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="${
-        i === vals.length - 1 ? 1.9 : 1}"/>`).join("")}</svg>`;
-}
-
-function netTable(d, sells, buys) {
-  const per = d.periods;
-  const sTot = sells.reduce((a, r) => a + r.total, 0);
-  const bTot = buys.reduce((a, r) => a + r.total, 0);
-  const row = (r, side, tot) => `
-    <tr class="net-node" data-id="${esc(r.id)}" data-name="${esc(r.name)}" tabindex="0">
-      <td class="net-cp">${esc(r.name)}</td>
-      <td><span class="badge ${side === "s" ? "up" : "down"}">${side === "s" ? "SELLS TO" : "BUYS FROM"}</span></td>
-      <td class="num amber">${netCr(r.total)}</td>
-      <td class="num">${tot ? (r.total / tot * 100).toFixed(1) + "%" : "—"}</td>
-      <td class="net-sp">${netSpark(r, per)}</td>
-      <td class="num faint">${Object.keys(r.periods).length}/${per.length}</td>
-      <td class="net-walk">walk ›</td>
-    </tr>`;
-  const all = sells.map((r) => [r, "s", sTot]).concat(buys.map((r) => [r, "b", bTot]))
-    .sort((a, b) => b[0].total - a[0].total);
-  return `<table class="tbl net-tbl">
-    <thead><tr><th>COUNTERPARTY</th><th>DIRECTION</th><th class="num">TOTAL ₹Cr</th>
-      <th class="num">SHARE</th><th>PER PERIOD</th><th class="num">FILED</th><th></th></tr></thead>
-    <tbody>${all.map(([r, s, t]) => row(r, s, t)).join("")}</tbody></table>
-  <div class="net-fine">Totals sum every period the counterparty appears in — a party in
-  six half-years is one relationship, not six. SHARE is of that direction's filed total, not of
-  company revenue: related-party sales are a subset of sales, and the filing does not carry the
-  denominator.</div>`;
-}
-
-function netStructure(d) {
-  const order = Object.keys(NET_REL).filter((k) => (d.structure[k] || []).length)
-    .concat(Object.keys(d.structure).filter((k) => !NET_REL[k]));
-  const ent = order.filter((k) => !NET_PEOPLE.has(k))
-    .reduce((a, k) => a + (d.structure[k] || []).length, 0);
-  const ppl = order.filter((k) => NET_PEOPLE.has(k))
-    .reduce((a, k) => a + (d.structure[k] || []).length, 0);
-  const cap = d.structure_capped || {};
-  return `<div class="net-scount">${ent} entities${
-    ppl ? ` · <span class="faint">${ppl} named individuals, listed separately below</span>` : ""}${
-    Object.keys(cap).length ? ` · <b class="bad">capped at ${d.structure_cap} per relation — ${
-      Object.entries(cap).map(([r, n]) => `${esc(r)} has ${n}`).join(", ")}</b>` : ""}</div>
-  <div class="net-struct">${order.map((rel) => {
-    const list = d.structure[rel] || [];
-    if (!list.length) return "";
-    const [lab, tone] = NET_REL[rel] || [rel.replace(/_/g, " ").toUpperCase(), "dim"];
-    return `<div class="net-sgrp${NET_PEOPLE.has(rel) ? " net-people" : ""}">
-      <div class="net-sgrp-h ${tone}">${esc(lab)} <span class="faint">${list.length}</span></div>
-      <div class="net-chips">${list.map((n) => `
-        <button class="net-chip net-node" data-id="${esc(n.id)}" data-name="${esc(n.name)}"
-          title="${esc(n.name)} — ${esc(n.source)}">${esc(n.name)}</button>`).join("")}</div>
-    </div>`;
-  }).join("")}</div>
-  <div class="net-fine">Relationship text is BSE's, as the filer wrote it, and the HEAD of the
-  phrase decides the category: "Director of Subsidiary Company" names a person, not a subsidiary.
-  Where a filer used "Any other related party" it stays unspecified rather than being guessed into
-  a category — 52% of all filed rows carry no transaction type either, and those are relationships
-  here, not trades.</div>`;
-}
-
-function netChain(d) {
-  return `<div class="splc-grid net-chain">${NET_CHAIN.map(([rel, title, tone]) => {
-    const list = d.disclosed[rel] || [];
-    return `<div class="splc-col">
-      <div class="splc-head ${tone}">${title} <span class="faint">${list.length}</span></div>
-      ${list.length ? list.map((n) => `
-        <div class="splc-node${(n.quote || "").length > 150 ? " clip" : ""}" tabindex="0" role="button">
-          <div class="splc-term">${esc(String(n.name).toUpperCase())}${
-            n.match === "prefix" ? ` <span class="faint" title="verified on an 80-character verbatim prefix; the tail crosses a page break">≈</span>` : ""}${
-            n.match === "recovered" ? ` <span class="faint" title="the model paraphrased; this is the document's own sentence, lifted by code">≡</span>` : ""}</div>
-          <div class="splc-ev">${esc(n.quote || "")}</div>
-        </div>`).join("")
-        : `<div class="empty" style="padding:6px 8px">the report names none in this class</div>`}
-    </div>`;
-  }).join("")}</div>
-  <div class="net-fine">Every line is a sentence sliced byte-exact from the filed annual report and
-  re-checked against it. ≈ passed on a verbatim 80-character prefix where the tail crosses a
-  page break; ≡ is the document's own sentence recovered by code after the model paraphrased.
-  These are the company's claims about itself, with no rupee value attached.</div>`;
-}
-
-function netOwners(d) {
-  const bar = (n, mx, unit) => `
-    <div class="own-row"><span class="net-own-n">${esc(n.name)}</span>
-      <div class="own-track"><div class="own-fill" style="width:${
-        Math.min(100, (n.pct != null ? n.pct : (n.value / mx * 100)) || 0)}%"></div></div>
-      <b>${n.pct != null ? n.pct.toFixed(2) + "%" : (n.value != null ? "₹" + netCr(n.value) + " Cr" : "—")}</b></div>`;
-  const mxv = Math.max(...d.schemes.map((s) => s.value || 0), 1);
-  return `<div class="net-own">
-    <div><div class="net-sgrp-h blue">HOLDERS <span class="faint">${d.owners.length}</span></div>
-      ${d.owners.length ? d.owners.map((n) => bar(n, 100)).join("")
-        : `<div class="empty" style="padding:6px">no shareholding filing in the graph for this entity</div>`}</div>
-    <div><div class="net-sgrp-h blue">MUTUAL-FUND SCHEMES HOLDING IT <span class="faint">${d.schemes.length}</span></div>
-      ${d.schemes.length ? d.schemes.map((n) => bar(n, mxv)).join("")
-        : `<div class="empty" style="padding:6px">no scheme discloses a position in this entity</div>`}</div>
-  </div>`;
-}
-
-/* ---------- the trail ----------
-   A force layout, run to a fixed iteration count on load and then drawn once.
-   The node cap the API applies is REPORTED under the picture: a graph that
-   silently truncates looks exactly like a graph that is complete. */
-async function netGraph() {
-  const cv = $("#net-graph"), note = $("#net-graph-note"), tip = $("#net-graph-tip");
-  if (!cv) return;
-  note.textContent = "walking…";
-  let g;
-  try { g = await getJSON(`/api/entity/${encodeURIComponent(NET.sym)}/trail?hops=2&max_nodes=260`); }
-  catch (e) { note.textContent = e.message; return; }
-  const nodes = g.nodes.map((n) => ({ ...n, x: 0, y: 0, vx: 0, vy: 0 }));
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const edges = g.edges.filter((e) => byId.has(e.src) && byId.has(e.dst));
-  if (!nodes.length) { note.textContent = "no edges from this node"; return; }
-
-  const W = cv.clientWidth || 900, H = 460;
-  cv.width = W * devicePixelRatio; cv.height = H * devicePixelRatio;
-  cv.style.height = H + "px";
-  const ctx = cv.getContext("2d");
-  ctx.scale(devicePixelRatio, devicePixelRatio);
-
-  // deterministic seeding: a ring by index, so the same entity lays out the
-  // same way every time. Math.random() here would make the picture move under
-  // the reader on every open for no informational gain.
-  const deg = new Map();
-  edges.forEach((e) => { deg.set(e.src, (deg.get(e.src) || 0) + 1); deg.set(e.dst, (deg.get(e.dst) || 0) + 1); });
-  nodes.forEach((n, i) => {
-    const a = (i / nodes.length) * Math.PI * 2;
-    const r = n.id === g.root ? 0 : 60 + (i % 7) * 26;
-    n.x = W / 2 + Math.cos(a) * r; n.y = H / 2 + Math.sin(a) * r;
-  });
-  const root = byId.get(g.root);
-  const k = Math.sqrt((W * H) / nodes.length) * 0.62;
-  for (let it = 0; it < 260; it++) {
-    const t = 1 - it / 260;
-    for (let i = 0; i < nodes.length; i++) {
-      const a = nodes[i];
-      for (let j = i + 1; j < nodes.length; j++) {
-        const b = nodes[j];
-        let dx = a.x - b.x, dy = a.y - b.y;
-        let ds = dx * dx + dy * dy;
-        if (ds < 0.01) { dx = (i - j) * 0.1 + 0.05; dy = 0.05; ds = 0.01; }
-        const f = (k * k) / ds;
-        a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
-      }
-    }
-    edges.forEach((e) => {
-      const a = byId.get(e.src), b = byId.get(e.dst);
-      const dx = a.x - b.x, dy = a.y - b.y;
-      const d2 = Math.sqrt(dx * dx + dy * dy) || 1;
-      const f = (d2 * d2) / k / d2 * 0.9;
-      a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
-    });
-    nodes.forEach((n) => {
-      n.vx += (W / 2 - n.x) * 0.012; n.vy += (H / 2 - n.y) * 0.012;
-      const sp = Math.sqrt(n.vx * n.vx + n.vy * n.vy) || 1;
-      const cap = Math.min(sp, 14 * t + 0.6);
-      n.x += (n.vx / sp) * cap; n.y += (n.vy / sp) * cap;
-      n.vx *= 0.55; n.vy *= 0.55;
-      n.x = Math.max(14, Math.min(W - 14, n.x)); n.y = Math.max(14, Math.min(H - 14, n.y));
-    });
-    if (root) { root.x = W / 2; root.y = H / 2; root.vx = root.vy = 0; }
-  }
-
-  const TONE = { sells_to: "#23d18b", buys_from: "#ff5c5c" };
-  const rad = (n) => n.id === g.root ? 6.5 : Math.min(5, 1.8 + Math.sqrt(deg.get(n.id) || 1) * 0.7);
-  let hover = null;
-  function draw() {
-    ctx.clearRect(0, 0, W, H);
-    edges.forEach((e) => {
-      const a = byId.get(e.src), b = byId.get(e.dst);
-      const lit = hover && (e.src === hover.id || e.dst === hover.id);
-      ctx.strokeStyle = lit ? (TONE[e.rel] || "#ffa62b") : "rgba(99,96,90,0.30)";
-      ctx.lineWidth = lit ? 1.3 : 0.5;
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    });
-    nodes.forEach((n) => {
-      const isRoot = n.id === g.root;
-      ctx.beginPath(); ctx.arc(n.x, n.y, rad(n), 0, 6.284);
-      ctx.fillStyle = isRoot ? "#ffa62b" : hover === n ? "#e6e1d6" : "#5fa8dc";
-      ctx.fill();
-      if (isRoot) { ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5; ctx.stroke(); }
-    });
-    if (root) {
-      ctx.font = "11px ui-monospace, monospace"; ctx.fillStyle = "#ffa62b";
-      ctx.textAlign = "center";
-      ctx.fillText(String(NET.d.name || "").slice(0, 28), root.x, root.y - 12);
-    }
-  }
-  draw();
-  cv.onmousemove = (ev) => {
-    const r = cv.getBoundingClientRect();
-    const mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    let best = null, bd = 100;
-    nodes.forEach((n) => {
-      const d2 = (n.x - mx) ** 2 + (n.y - my) ** 2;
-      if (d2 < bd) { bd = d2; best = n; }
-    });
-    if (best !== hover) { hover = best; draw(); }
-    if (best) {
-      tip.style.display = "block";
-      tip.style.left = Math.min(W - 210, mx + 12) + "px"; tip.style.top = (my + 12) + "px";
-      tip.innerHTML = `<b>${esc(best.name)}</b><br><span class="faint">${
-        esc(best.kind)} · ${deg.get(best.id) || 0} edges · click to walk</span>`;
-    } else tip.style.display = "none";
-  };
-  cv.onmouseleave = () => { tip.style.display = "none"; hover = null; draw(); };
-  cv.onclick = () => { if (hover && hover.id !== g.root) netDrill(hover.id, hover.name); };
-  note.innerHTML = `${g.nodes.length} entities · ${g.edges.length} edges · 2 hops${
-    g.truncated ? ` · <b class="bad">CAPPED at 260 nodes — this is a slice, not the whole
-    neighbourhood</b>` : " · complete at this depth"}. Amber is the entity in view;
-    hover an edge's node to light its links; click any node to walk to it.`;
-}
 
 /* ---------- MACRO (MAC) ----------
    The rate the whole book is priced off, and the decade behind it.
@@ -8012,27 +6329,3587 @@ function macSeries(d) {
     <div class="mac-grid">${d.series.map(card).join("")}</div>`;
 }
 
+/* ---------- LAB: written-down models, scored so they can fail ----------
+   Ported from the approved Lab prototype. The board is ranked by the deflated
+   Sharpe at today's trial count and carries no curves; the selected run's
+   curves load on their own. The string builders sit between the lift markers
+   so tests/lab_render_test.js renders the shipped code against a real board. */
+
+const LAB_LIFT_START = true;
+
+const LAB_TIMING_TIP = "Tests the model's timing against random placement of the same positions. "
+  + "It cannot see how many models were tried; the DSR and best-of-N do.";
+const LAB_DSR_TIP = "Deflated Sharpe at today's trial count: how sure we can be the test Sharpe "
+  + "beats the best of that many tries on noise. Needs > 0.95.";
+const LAB_BEST_TIP = "Places every model's positions at random, all at once, and asks how often the best of them "
+  + "on noise does as well as the best real one. This test sees the whole search.";
+const LAB_SPREAD_TIP = "Spread of the Lab models' test Sharpes, measured here, beside the spread "
+  + "the deflation used (the ledger never lets it fall below 1.00).";
+const LAB_GAUGE_TIP = "QuantConnect research-guide bands: green likely fine, amber possibly "
+  + "overfit, red probably overfit.";
+const LAB_P = `TIMING <span class="lc">p</span>`;
+const LAB_STALE = "STALE — code changed since this run; RUN to score it";
+
+const labName = (id) => String(id || "").replace(/^\d+_/, "").replace(/_/g, " ");
+const labNum = (v) => v !== null && v !== undefined && !isNaN(v);
+const labF2 = (v) => (labNum(v) ? Number(v).toFixed(2) : "—");
+const labP = (v) => (labNum(v) ? Number(v).toFixed(3) : "—");
+const labPct = (v) => (labNum(v) ? fmt.pct(v, 1) : "—");
+
+function labStale(m, r) {
+  return !!(m && r && m.code_sha256 && r.code_sha256 && m.code_sha256 !== r.code_sha256);
+}
+
+const labStaleIn = (models, r) => labStale((models || []).find((m) => m.name === r.model), r);
+const labLive = (rows, models) => rows.filter((r) => r.passes && !labStaleIn(models, r));
+
+function labRow(board, model, sym) {
+  return ((board && board.rows) || []).find((r) => r.model === model && r.symbol === sym) || null;
+}
+
+function labSynthetic(resp) {
+  const rows = ((resp && resp.board) || {}).rows || [];
+  return !!(resp && resp.synthetic) || rows.some((r) => r.data && r.data.synthetic);
+}
+
+function labModelsHtml(models, board, sel, drafts = {}, syms = null) {
+  if (!models.length) return `<div class="empty">No models yet.</div>`;
+  const cols = (syms || [sel.sym]).filter(Boolean);
+  return models.map((m) => {
+    const rs = cols.map((s) => labRow(board, m.name, s));
+    const ran = rs.some(Boolean), stale = rs.some((r) => labStale(m, r));
+    const pass = rs.some((r) => r && r.passes && !labStale(m, r));
+    const edited = m.draft || Object.hasOwn(drafts, m.name);
+    const mb = (/^\s*#\s*bars\s*:\s*(\d+m)\b/im.exec(edited && Object.hasOwn(drafts, m.name) ? drafts[m.name] : m.code || "") || [])[1];
+    return `<div class="mrow ${m.name === sel.model ? "on" : ""}" data-m="${esc(m.name)}">
+      <span class="st ${stale ? "stale" : pass ? "pass" : ran ? "fail" : ""}"${stale ? ` title="${LAB_STALE}"` : ""}></span>
+      <span class="nm" title="models/${esc(m.name)}.shn${mb ? ` · minute-bar model: runs in LAB --bars ${esc(mb)}, not here` : ""}">${esc(labName(m.name))}${edited ? " *" : ""}${mb ? ` <small class="faint">${esc(mb.toUpperCase())}</small>` : ""}</span>
+      ${rs.map((r, i) => `<span class="sr${m.name === sel.model && cols[i] === sel.sym ? " cur" : ""}" title="${esc(cols[i])} test Sharpe">${labF2(r && r.test_sharpe)}</span>`).join("")}</div>`;
+  }).join("");
+}
+
+function labGauge(label, g) {
+  if (!g || !g.bands) return "";
+  const [lo, hi] = g.bands, max = hi * 1.5;
+  const w = (x) => Math.min(Math.max(Number(x) || 0, 0) / max, 1) * 100;
+  const v = Number.isInteger(g.value) ? g.value : labNum(g.value) ? Number(g.value).toFixed(1) : "—";
+  return `<div class="gz" title="${LAB_GAUGE_TIP} ${label}: ${lo} / ${hi}">
+    <span class="gz-k">${label}</span><b>${v}</b><span class="gz-l ${esc(g.band)}">${esc(g.label)}</span>
+    <div class="gz-t"><s class="green" style="width:${w(lo).toFixed(1)}%"></s><s class="amber" style="width:${(w(hi) - w(lo)).toFixed(1)}%"></s><s class="red"></s><i style="left:${w(g.value).toFixed(1)}%"></i></div></div>`;
+}
+
+function labLedgerHtml(board, sel, models = [], rob = null, cols = null) {
+  const pick = (cols || [sel.sym]).filter(Boolean);
+  const rows = ((board && board.rows) || []).filter((r) => pick.includes(r.symbol)), syms = (board && board.symbols) || {};
+  const g = (board && board.gauges) || {}, gm = (g.models || {})[sel.model] || {};
+  const pass = labLive(rows, models).length;
+  const dsrs = rows.map((r) => r.dsr).filter(labNum);
+  const best = dsrs.length ? Math.max(...dsrs) : null;
+  const head = rows.length
+    ? `<div class="big">${pass} / ${rows.length}</div>runs pass the gate<br>
+      Every run on this data counts, kept or not. More tries raise the bar.
+      <div class="bar"><s style="width:${best === null ? 0 : (Math.min(Math.max(best, 0), 1) * 100).toFixed(1)}%"></s><i style="left:95%"></i></div>
+      best DSR <b>${labF2(best)}</b> of <b>0.95</b> needed<br>plus <span title="${LAB_TIMING_TIP}">timing p</span> under <b>0.05</b>`
+    : `<div class="big">0 / 0</div>No runs on ${pick.map(esc).join(" or ")} yet. RUN scores the model on the symbol and its cross-check, RUN ALL every model on the pinned list; every run is counted.`;
+  const per = pick.filter((s) => syms[s]).map((s) => {
+    const x = syms[s], t = x.trials || {}, b = x.best_of_n;
+    return `<div class="lg-s"><div class="lg-h"><span>${esc(s)}</span>
+        <span title="${esc(t.source)}"><b>${labNum(t.n) ? t.n : "—"}</b> trials (N_eff ≈ ${labF2(x.n_eff)})${
+          t.set_by === "runs" ? ` · RUNS FILE` : t.set_by === "ledger" ? " · LEDGER" : ""}</span></div>
+      <div class="lg-r" title="${LAB_SPREAD_TIP}"><span>SR SPREAD</span><span><b>${labF2(x.measured_spread)}</b> meas · ${labF2(x.spread_used)} used</span></div>
+      <div class="lg-r" title="${LAB_BEST_TIP}"><span>BEST OF N vs NOISE</span><span>${b
+        ? `p <b>${labP(b.p_value)}</b>` : "—"}</span></div>${b ? "" : x.best_of_n_note
+        ? `<div class="lg-n">${esc(x.best_of_n_note)}</div>` : ""}</div>`;
+  }).join("");
+  const gz = g.backtests ? `<div class="lg-g"><div class="lg-h"><span>OVERFIT GAUGES</span><span>${esc(labName(sel.model)).toUpperCase()}</span></div>
+    ${labGauge("BACKTESTS", g.backtests)}${labGauge("PARAMS", gm.params)}${labGauge("HOURS", gm.hours)}</div>` : "";
+  return head + (rows.length ? labRbLedgerHtml(rob, board) : "") + per + gz;
+}
+
+function labKvHtml(r, stale = false) {
+  if (!r) return "";
+  const k = (l, v, c = "", sub = "", tip = "") => `<div${tip ? ` title="${esc(tip)}"` : ""}><label>${l}</label><b class="${c}">${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  const t = r.test || {}, hd = r.hold || {}, ci = r.sharpe_ci || [], tw = r.time_under_water || {};
+  const tt = r.top_trades || {}, yr = String(r.split || "").slice(0, 4);
+  const ciOk = labNum(ci[0]) && labNum(ci[1]);
+  return (stale ? `<p class="stale">${LAB_STALE}. The numbers below score the previous code.</p>` : "")
+    + k("TEST CAGR", labPct(t.cagr), t.cagr < 0 ? "down" : "", `hold ${labPct(hd.cagr)}`)
+    + k("TEST SR", labF2(t.sharpe), "", `hold ${labF2(hd.sharpe)}`)
+    + k("BUILD SR", labF2(r.build_sharpe), "", yr ? `before ${esc(yr)}` : "")
+    + k("MAX DD", labPct(t.max_drawdown), "down", `hold ${labPct(hd.max_drawdown)}`)
+    + k("IN MARKET", labNum(t.exposure) ? Math.round(t.exposure * 100) + "%" : "—", "", r.in_market_now ? "in now" : "flat now")
+    + k("TRADES", labNum(t.num_trades) ? fmt.i(t.num_trades) : "—", "", labNum(t.win_rate) ? `win ${Math.round(t.win_rate * 100)}%` : "")
+    + k(LAB_P, labP(r.p_timing), r.timing_significant ? "up" : "", "needs < 0.05", LAB_TIMING_TIP)
+    + k("DSR", labF2(r.dsr), r.dsr > 0.95 ? "up" : "", `> 0.95 at N=${esc((r.trials || {}).n ?? "—")}`, LAB_DSR_TIP)
+    + k("SHARPE 95% CI", ciOk ? `${labF2(ci[0])}…${labF2(ci[1])}` : "—", "", ciOk && ci[0] <= 0 ? "includes zero" : ciOk ? "excludes zero" : "too few days")
+    + k("TIME UNDER WATER", labNum(tw.days) ? `${fmt.i(tw.days)} d` : "—", "",
+        tw.start ? `${esc(tw.start.slice(0, 7))} → ${esc(String(tw.end || "").slice(0, 7))}` : labNum(tw.days) ? "never below a peak" : "")
+    + k("TOP-5 SHARE", labNum(tt.share_top) ? Math.round(tt.share_top * 100) + "%" : "—", "",
+        !labNum(tt.share_top) ? "no net gain to share" : tt.share_top > 1 ? "the other trades lose" : "from 5 best trades")
+    + k("TURNOVER", labNum(r.turnover) ? `${Number(r.turnover).toFixed(1)}/yr` : "—", "", "position changes");
+}
+
+function labBreakeven(r) {
+  if (!r || !Object.hasOwn(r, "breakeven_bps")) return "—";
+  const be = r.breakeven_bps;
+  if (!labNum(be)) return "loses even at zero cost";
+  return be >= 200 ? "≥ 200 bps a side" : `${Number(be).toFixed(1)} bps a side`;
+}
+
+function labStressHtml(r) {
+  const cs = (r && r.cost_stress) || [];
+  if (!cs.length) return "";
+  return `<table class="tbl"><thead><tr><th>COST STRESS</th>${cs.map((c) => `<th>×${esc(c.mult)}</th>`).join("")}</tr></thead><tbody>
+    <tr><td class="txt">BPS A SIDE</td>${cs.map((c) => `<td>${labNum(c.bps_side) ? fmt.i(c.bps_side) : "—"}</td>`).join("")}</tr>
+    <tr><td class="txt">CAGR</td>${cs.map((c) => `<td class="${c.cagr < 0 ? "neg" : ""}">${labPct(c.cagr)}</td>`).join("")}</tr>
+    <tr><td class="txt">SR</td>${cs.map((c) => `<td class="${c.sharpe < 0 ? "neg" : ""}">${labF2(c.sharpe)}</td>`).join("")}</tr>
+    <tr><td class="txt">BREAK-EVEN</td><td class="txt be" colspan="${cs.length}">${labBreakeven(r)}</td></tr></tbody></table>`;
+}
+
+function labYearsHtml(r) {
+  const ys = (r && r.per_year) || [];
+  if (!ys.length) return "";
+  return `<table class="tbl"><thead><tr><th>TEST YEAR</th>${ys.map((y) => `<th>${esc(y.year)}</th>`).join("")}</tr></thead><tbody>
+    <tr><td class="txt">MODEL</td>${ys.map((y) => `<td class="${y.model < 0 ? "neg" : labNum(y.model) && labNum(y.hold) && y.model > y.hold ? "beat" : ""}">${labPct(y.model)}</td>`).join("")}</tr>
+    <tr><td class="txt">HOLD</td>${ys.map((y) => `<td>${labPct(y.hold)}</td>`).join("")}</tr></tbody></table>`;
+}
+
+function labPipeHtml(r, stale = false) {
+  const st = (h, s, c, p) => `<div class="stage"><h4>${h}</h4><div class="s ${c}">${s}</div><p>${p}</p></div>`;
+  if (r && stale) {
+    return st("1 BACKTEST", "STALE", "stale", LAB_STALE)
+      + st("2 GATE", "NOT RUN", "lock", "the last run scored the previous code")
+      + st("3 PAPER", "LOCKED", "lock", "opens after the gate · signals logged daily, no broker")
+      + st("4 LIVE", "LOCKED", "lock", "opens after 60 paper days · risk limits · kill switch · you confirm each order");
+  }
+  return (r ? st("1 BACKTEST", "DONE", "ok", `${labNum((r.test || {}).num_trades) ? fmt.i(r.test.num_trades) : "—"} test trades, costs in`)
+            : st("1 BACKTEST", "NOT RUN", "lock", "RUN builds it before the split and tests it after"))
+    + st("2 GATE", !r ? "—" : r.passes ? "PASS" : "FAIL", !r ? "lock" : r.passes ? "ok" : "no",
+         r ? `<span title="${LAB_TIMING_TIP}">timing p</span> ${labP(r.p_timing)} · DSR ${labF2(r.dsr)}` : "timing p under 0.05 and DSR over 0.95")
+    + st("3 PAPER", "LOCKED", "lock", "opens after the gate · signals logged daily, no broker")
+    + st("4 LIVE", "LOCKED", "lock", "opens after 60 paper days · risk limits · kill switch · you confirm each order");
+}
+
+function labWhyHtml(r, sym, synthetic, stale = false) {
+  if (!r) return `<b>Not run on ${esc(sym)}.</b> RUN builds it before the split and scores it after; the run is counted either way.`;
+  const pre = synthetic ? `<b class="down">Synthetic prices.</b> Random-walk data: none of this says anything about ${esc(sym)}. ` : "";
+  if (stale) {
+    return pre + `<b class="stale">${LAB_STALE}.</b> The saved code has not been scored on ${esc(sym)}; `
+      + `what shows here belongs to the previous version.`;
+  }
+  if (r.passes) {
+    return pre + (synthetic ? `<b>Passed on noise.</b> That proves nothing; run it on real history.`
+                            : `<b>Passed.</b> It can start paper trading tomorrow.`);
+  }
+  const n = (r.trials || {}).n;
+  return pre + `<b>Not tradable yet.</b> Test Sharpe ${labF2(r.test_sharpe)} vs ${labF2(r.hold_sharpe)} for holding ${esc(sym)}; `
+    + (!labNum(r.p_timing) || r.p_timing >= 0.05
+      ? `the timing test can't tell its timing from random (p ${labP(r.p_timing)}).`
+      : `deflated for ${esc(n)} trials it falls short (DSR ${labF2(r.dsr)}).`)
+    + ` Worst fall ${labPct((r.test || {}).max_drawdown)}, holding ${labPct((r.hold || {}).max_drawdown)}.`;
+}
+
+function labDataChip(sym, inst, audit, row) {
+  const d = (row && row.data) || {}, first = (audit && audit.first) || d.first, last = (audit && audit.last) || d.last;
+  const n = (audit && audit.n_rows) || d.days;
+  const head = `${esc(sym || "—")}${inst ? ` · ${labBadge(inst)}` : ""}`;
+  return first ? `${head} · ${esc(String(first).slice(0, 4))}→${esc(last)} · ${fmt.i(n)} DAYS` : head;
+}
+
+function labStatusText(board, synthetic, models = []) {
+  const rows = (board && board.rows) || [];
+  const n = (((board || {}).gauges || {}).backtests || {}).value;
+  return `${synthetic ? "LAB · SYNTHETIC PRICES" : "LAB · LOCAL DAILY STORE"} · ${labNum(n) ? fmt.i(n) : 0} RUNS COUNTED · ${labLive(rows, models).length} PASS`;
+}
+
+/* ---- stage 3: instruments, markets, tradable, regimes, audit, command verbs ---- */
+const LAB_GLYPH = { INR: "₹", USD: "$", EUR: "€", GBP: "£", JPY: "¥" };
+const labOne = (c) => (LAB_GLYPH[c] ? `${LAB_GLYPH[c]}1` : c ? `1 ${esc(c)}` : "1");
+const labCcyTag = (c) => (LAB_GLYPH[c] || (c ? esc(c) : ""));
+const LAB_KIND = { equity: "STOCK", etf: "ETF", index: "INDEX", future: "FUTURE", crypto: "CRYPTO", fx: "FX" };
+
+function labBadge(inst) {
+  if (!inst) return "—";
+  const ccy = esc(inst.currency || "—"), mk = esc(inst.market || "—");
+  if (inst.periods_per_year && inst.periods_per_year !== 252) return `${mk} · ${inst.periods_per_year}d · ${ccy}`;
+  return `${mk} · ${esc(LAB_KIND[inst.kind] || String(inst.kind || "—").toUpperCase())} · ${ccy}`;
+}
+
+function labResolved(inst, typed) {
+  const note = String((inst && inst.resolved) || "");
+  if (!note) return { text: "", kind: "" };
+  const fall = note.match(/^[^:]+: (.+?) (?:does|do) not list it/);
+  if (fall) return { text: `${esc(typed || inst.code)} → ${esc(inst.id)} (not listed on ${esc(fall[1].replace(/, /g, ", "))})`, kind: "warn", note };
+  if (/no market lists|could not check/i.test(note)) return { text: esc(note), kind: "bad", note };
+  return { text: "", kind: "", note };
+}
+
+function labPinsHtml(pins, cur, labels = {}) {
+  return (pins || []).map((id) => {
+    const t = labels[id] || id;
+    return `<span class="chip${id === cur ? " on" : ""}" data-s="${esc(id)}" title="${esc(id)}">${esc(t)}<span class="x" data-x="${esc(id)}" title="Unpin">×</span></span>`;
+  }).join("") + `<span class="chip add" id="lab-pin-add" title="Pin a symbol (RUN ALL runs the pinned list)">+</span>`;
+}
+
+function labCostShort(c) {
+  if (!c) return "COSTS NOT NAMED";
+  if (c.preset === "flat") return "FLAT 5 + 5 BPS A SIDE";
+  const [head, tail] = String(c.name || c.preset || "").split(": ");
+  return (/^stated$/i.test(head) && tail ? `stated ${tail.split(" (")[0]}` : head).toUpperCase();
+}
+
+function labAuditChip(a) {
+  if (!a) return `<b>DATA</b> —`;
+  if (a.error) return `<b>DATA</b><span class="no">✗</span> not read`;
+  const is = a.issues || {}, gaps = is["missing sessions"] || 0, sp = is.spikes || 0;
+  const bad = (is["broken bars"] || 0) + (is["rows off the calendar"] || 0) + (is["duplicate dates"] || 0);
+  return `<b>DATA</b><span class="${bad ? "no" : "ok"}">${bad ? "!" : "✓"}</span> ${labNum(a.n_rows) ? fmt.i(a.n_rows) : "—"} days · ${gaps} gap${gaps === 1 ? "" : "s"} · <span class="${sp ? "warn" : ""}">${sp} spike${sp === 1 ? "" : "s"}</span>${a.synthetic ? ` · <span class="no">SYNTHETIC</span>` : ""}`;
+}
+
+function labAuditHtml(a, inst, sym) {
+  const r = (k, v, sub = "") => `<tr><td class="txt">${k}</td><td class="v">${v}${sub ? `<small>${sub}</small>` : ""}</td></tr>`;
+  const head = `<div class="panel-head"><span class="panel-title">DATA AUDIT · ${esc(sym)}</span><span class="panel-meta">${labBadge(inst)}</span></div>`;
+  if (!a || a.error) {
+    return `${head}<table class="tbl"><tbody>${r("STATUS", `<span class="down">${a ? "not read" : "reading…"}</span>`, a ? esc(a.error) : "")}</tbody></table>`;
+  }
+  const src = a.source || {}, g = a.gaps || {}, oc = a.off_calendar_rows || {}, sp = a.spikes || {};
+  const bo = a.broken_ohlc || {}, sl = a.stale || {}, sm = a.seams || {}, cal = a.calendar || {};
+  const n = (v) => (labNum(v) ? fmt.i(v) : "—");
+  const srcs = Object.entries(src.sources || {}).map(([k, v]) => `${esc(k)} ${n(v)}`).join(" · ") || "—";
+  const gl = (g.list || []).slice(0, 4).map((x) => `${esc(x.from)}${x.to && x.to !== x.from ? `→${esc(x.to)}` : ""} (${n(x.sessions)})`).join(" · ");
+  const before = g.weekdays_before_calendar ? `<br>${n(g.weekdays_before_calendar.count)} weekdays before ${esc(g.from || "the calendar")} not judged` : "";
+  const ocl = (oc.list || []).slice(0, 5).map((x) => esc(x.date || x.from || x)).join(" · ");
+  const spl = (sp.list || []).slice(0, 5).map((x) => `${esc(x.date)} ×${labNum(x.times) ? Number(x.times).toFixed(2) : "—"}${x.reverts_next_day ? " · reverts next day" : ""}`).join("<br>");
+  const body = r("SERIES", `<b>${n(a.n_rows)}</b> rows · ${esc(a.first)} → ${esc(a.last)}`, esc(a.data || ""))
+    + r("SOURCE", srcs, `fetched ${esc(String(src.fetched_last || "—").slice(0, 16).replace("T", " "))} · ${n(src.captures)} capture${src.captures === 1 ? "" : "s"}`)
+    + r("CALENDAR", g.judged ? `judged ${esc(g.from)} → ${esc(g.to)}` : "not judged", g.judged ? esc((cal.method || "").split(". ")[0]) : esc(g.note || "no trading calendar for this market in the registry"))
+    + r("GAPS", `<b>${n(g.missing ?? 0)}</b> missing session${g.missing === 1 ? "" : "s"}${labNum(g.runs) ? ` in ${n(g.runs)} run${g.runs === 1 ? "" : "s"}` : ""}`, `${gl}${before}`)
+    + r("OFF CALENDAR", `<b>${n(oc.count ?? 0)}</b> row${oc.count === 1 ? "" : "s"} on closed days`, `${ocl}${(oc.special_sessions || []).length ? `${ocl ? "<br>" : ""}${oc.special_sessions.length} Muhurat or special sessions kept apart` : ""}`)
+    + r("SPIKES", `<b>${n(sp.count ?? 0)}</b>`, `${esc(sp.rule || "")}${spl ? `<br>${spl}` : ""}`)
+    + r("BROKEN OHLC", `<b class="${bo.count ? "down" : "up"}">${n(bo.count ?? 0)}</b>`, "a missing price, a price at or below zero, high below low, open or close outside high-low")
+    + r("STALE", `<b>${n(sl.runs ?? 0)}</b> run${sl.runs === 1 ? "" : "s"}`, esc(sl.rule || ""))
+    + r("SEAMS", `<b>${n(sm.count ?? 0)}</b>`, esc(sm.note || ""))
+    + r("DUPLICATES", `<b>${n((a.duplicate_dates || []).length)}</b>`, "dates stored twice")
+    + r("VERDICT", esc(a.verdict || "—"));
+  const ft = a.synthetic ? `<b class="down">SYNTHETIC PRICES</b> ${esc(a.data_note || "")}`
+    : `<b>NEVER EDITED</b> The audit reads the store as kept, every capture included; it reports and does not drop rows.`;
+  return `${head}<table class="tbl"><tbody>${body}</tbody></table><div class="ft">${ft}</div>`;
+}
+
+function labBoardRow(r, sel, models) {
+  const t = r.test_sharpe, h = r.hold_sharpe, at = r.trials_at_run || {}, now = r.trials || {};
+  const stale = labStaleIn(models, r);
+  const gate = stale ? `<td class="g stale" title="${LAB_STALE}">STALE</td>`
+    : `<td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td>`;
+  return `<tr class="${r.model === sel.model && r.symbol === sel.sym ? "on" : ""}${stale ? " stale" : ""}" data-m="${esc(r.model)}" data-s="${esc(r.symbol)}"${stale ? ` title="${LAB_STALE}"` : ""}>
+      <td class="txt">${esc(labName(r.model))}</td><td class="txt sym" title="${esc(r.instrument || r.symbol)}${r.currency ? ` · ${esc(r.currency)}` : ""}${r.costs ? ` · ${esc(r.costs.name)}` : ""}">${esc(r.symbol)}</td>
+      <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at today's N=${esc(now.n)} on ${esc(r.symbol)}; at the run it was ${labF2(r.dsr_at_run)} with N=${esc(at.n ?? "—")}">${labF2(r.dsr)}</td>
+      <td class="${t < 0 ? "neg" : labNum(t) && labNum(h) && t > h ? "beat" : ""}">${labF2(t)}</td>
+      <td>${labF2(r.build_sharpe)}</td><td>${labF2(h)}</td>
+      <td class="${r.timing_significant ? "beat" : ""}" title="${LAB_TIMING_TIP}">${labP(r.p_timing)}</td>
+      ${gate}</tr>`;
+}
+
+function labBoardRows(board, sel, f = {}) {
+  const all = (board && board.rows) || [], filter = f.filter || "this", pins = f.pins || [];
+  const me = (r) => (f.id ? r.instrument === f.id : r.symbol === sel.sym);
+  return filter === "this" ? all.filter(me)
+    : filter === "pinned" ? all.filter((r) => pins.includes(r.instrument) || pins.includes(r.symbol)) : all;
+}
+
+function labBoardHtml(board, sel, models = [], f = {}) {
+  const all = (board && board.rows) || [], filter = f.filter || "this", pins = f.pins || [];
+  if (!all.length) return `<tr><td class="txt faint" colspan="8">No runs yet. RUN ALL fills the board.</td></tr>`;
+  const rows = labBoardRows(board, sel, f);
+  if (!rows.length) {
+    return `<tr><td class="txt faint" colspan="8">${f.refused && filter === "this" ? `No runs: the Lab refused ${esc(sel.sym)} before anything ran.`
+      : filter === "pinned" ? "No runs on the pinned symbols yet. RUN ALL runs every model on them."
+      : `No runs on ${esc(sel.sym || "this symbol")} yet. RUN scores the selected model here and on its cross-check.`}</td></tr>`;
+  }
+  const syms = [...new Set(rows.map((r) => r.symbol))];
+  if (syms.length === 1) return rows.map((r) => labBoardRow(r, sel, models)).join("");
+  const pinAt = (s) => { const r = rows.find((x) => x.symbol === s); const i = pins.indexOf(r && r.instrument); return i < 0 ? pins.indexOf(s) : i; };
+  const order = syms.sort((a, b) => (b === sel.sym) - (a === sel.sym)
+    || ((pinAt(a) < 0) - (pinAt(b) < 0)) || (pinAt(a) - pinAt(b)) || a.localeCompare(b));
+  const info = (board && board.symbols) || {};
+  return order.map((s) => {
+    const mine = rows.filter((r) => r.symbol === s), x = info[s] || {}, n = (x.trials || {}).n, c = (mine[0] || {}).currency;
+    return `<tr class="grp" data-g="${esc(s)}"><td class="txt" colspan="8"><b>${esc(s)}</b>${c ? ` · ${esc(c)}` : ""} · ${mine.length} model${mine.length === 1 ? "" : "s"} · N=${labNum(n) ? n : "—"}<span> · ranked by its own DSR</span></td></tr>`
+      + mine.map((r) => labBoardRow(r, sel, models)).join("");
+  }).join("");
+}
+
+function labKvCaption(r, inst, view, preset) {
+  const sym = esc((inst && inst.label) || (r && r.symbol) || "");
+  const idx = !!inst && inst.kind === "index", series = idx ? "INDEX" : "SERIES";
+  const ppy = (r && r.periods_per_year) || (inst && inst.periods_per_year) || 252;
+  const charged = r && r.costs && r.costs.preset && preset && r.costs.preset !== preset
+    ? ` · <span class="warn">SHOWN RUN CHARGED ${esc(r.costs.preset.toUpperCase())}</span>` : "";
+  if (view === "tradable") {
+    const t = (r && r.tradable) || {};
+    if (!r) return `<b>NOT RUN</b>`;
+    if (t.same_as_series) return `<b>${sym} IS WHAT ONE TRADES</b> · THE ${series} RESULT IS THE TRADABLE RESULT`;
+    if (!t.available) return `<b>NO TRADABLE SERIES</b> · THE GATE STAYS ON THE ${series} RESULT`;
+    return `<b>${esc(t.label)}</b> · ${esc(labCostShort({ name: t.costs }))} · THE GATE STAYS ON THE ${series} RESULT UNTIL YOU DECIDE OTHERWISE`;
+  }
+  return `<b>${sym} ${idx ? "INDEX" : "AS STORED"}</b> · THE GATE IS JUDGED ON THIS · SR ×√${ppy} · ${r ? esc(labCostShort(r.costs)) : "—"}${charged}`;
+}
+
+function labBasisNote(t, inst) {
+  const sym = esc((inst && inst.label) || "the index");
+  if (/^(NFO|BFO):/.test(t.instrument || "")) {
+    return `Return basis differs: a future earns no interest on the cash not tied up in margin, so it trails ${sym} by about the carry (interest less dividends), and each of its ${labNum(t.rolls) ? t.rolls : ""} rolls pays a sale and a purchase.`;
+  }
+  if (inst && inst.market === "US" && inst.kind === "index") {
+    return `Return basis differs: ${esc(t.label)}'s closes include dividends and ${sym} is price-only, so the ETF runs ahead of the index.`;
+  }
+  return `Return basis may differ from ${sym}: compare the hold columns before reading the model's.`;
+}
+
+function labTradableHtml(r, inst) {
+  if (!r) return "";
+  const t = r.tradable, sym = esc(r.symbol || (inst && inst.label) || "");
+  const series = inst && inst.kind === "index" ? "index" : "series";
+  const box = (tag, what, lines) => `<div class="notyet"><span class="tag">${tag}</span><span class="what">${what}</span>${lines.map((l) => `<span>${l}</span>`).join("")}</div>`;
+  if (!t) return box("NOT IN THIS RUN", `${sym}: this run predates the tradable block`, ["RUN again to score the model on what one would trade beside it."]);
+  if (t.same_as_series) return box("SAME SERIES", `${sym} is itself what one trades`, [`The ${series} strip is the tradable result: no basis, no roll.`]);
+  if (!t.available) return box("NOT AVAILABLE", esc(t.note || "no tradable series"), [`The gate stays on the ${series} result.`]);
+  const k = (l, v, c = "", sub = "", tip = "") => `<div${tip ? ` title="${esc(tip)}"` : ""}><label>${l}</label><b class="${c}">${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`;
+  const ts = t.test || {}, th = t.hold || {}, it = t.index_test || {}, ih = t.index_hold || {};
+  const synth = r.data && r.data.synthetic;
+  return `<p class="trn">${synth ? `<b class="down">Synthetic index prices.</b> ` : ""}${labBasisNote(t, inst)} The gate stays on the ${series} result.</p>`
+    + k("TEST CAGR", labPct(ts.cagr), ts.cagr < 0 ? "down" : "", `${series} ${labPct(it.cagr)}`)
+    + k("TEST SR", labF2(ts.sharpe), "", `${series} ${labF2(it.sharpe)}`)
+    + k("MAX DD", labPct(ts.max_drawdown), "down", `${series} ${labPct(it.max_drawdown)}`)
+    + k("HOLD CAGR", labPct(th.cagr), "", `${series} hold ${labPct(ih.cagr)}`)
+    + k("HOLD SR", labF2(th.sharpe), "", `${series} hold ${labF2(ih.sharpe)}`)
+    + k("IN MARKET", labNum(ts.exposure) ? Math.round(ts.exposure * 100) + "%" : "—", "", `${series} ${labNum(it.exposure) ? Math.round(it.exposure * 100) + "%" : "—"}`)
+    + k("TRADES", labNum(ts.num_trades) ? fmt.i(ts.num_trades) : "—", "", "test period")
+    + k("ROLLS", labNum(t.rolls) ? fmt.i(t.rolls) : "—", "", t.roll_rule ? "charged as trades" : "none: an ETF", t.roll_rule || "")
+    + k("TEST DAYS", labNum(t.days) ? fmt.i(t.days) : "—", "", `${esc(t.first)} → ${esc(t.last)}`)
+    + k("INSTRUMENT", esc(t.label), "", esc(String(t.source || "").split(":")[0]), t.source || "")
+    + k("COST TABLE", esc(labCostShort({ name: t.costs, preset: (r.costs || {}).preset })), "", "its own dated table", typeof t.costs === "string" ? t.costs : "")
+    + k("GATE", series.toUpperCase(), "", "stays there until you decide otherwise", t.gate || "");
+}
+
+function labRegimeShort(x) {
+  const t = String((x.opens_with || [])[0] || ""), y = String(x.from || "").slice(0, 4);
+  if (/start of the test/i.test(t)) return "TEST START";
+  if (/^STT/i.test(t)) return `STT ${y}`;
+  if (/weekly index/i.test(t)) return "WEEKLY CUT";
+  if (/upfront|calendar-spread/i.test(t)) return "UPFRONT";
+  if (/Tuesday/i.test(t)) return "TUE EXPIRY";
+  if (/closing auction/i.test(t)) return "CLOSE AUCTION";
+  if (/Section 31/i.test(t)) return `SEC FEE ${y}`;
+  if (/T\+1/i.test(t)) return "T+1";
+  if (/margin/i.test(t)) return "MARGIN";
+  return t.split(/\s+/).slice(0, 2).join(" ").toUpperCase() || "SPAN";
+}
+
+function labRegimesHtml(rg, r, inst) {
+  if (!r) return `<div class="ft">Not run on this symbol yet.</div>`;
+  const X = (rg && rg.rows) || [];
+  if (!X.length) return `<div class="ft">${rg && rg.note ? esc(rg.note) : "This run predates the regime table; RUN again to split its test period at the market's dated rules."}</div>`;
+  const flat = (x) => x.return === 0 && (x.sharpe === 0 || x.sharpe === null);
+  const cell = (x, v, cls) => `<td class="${cls}${x.tiny ? " tiny" : ""}" title="${esc(x.from)} → ${esc(x.to)} · ${esc(x.days)} days${x.tiny ? " · under a quarter, so noisy" : ""}">${v}</td>`;
+  const ppy = r.periods_per_year || (inst && inst.periods_per_year) || 252, idx = inst && inst.kind === "index";
+  return `<table class="tbl"><thead><tr><th>REGIME</th>${X.map((x) => `<th title="${esc((x.opens_with || []).join("; "))}${(x.rule_rows || []).length ? ` · rules ${esc(x.rule_rows.join(", "))}` : ""} · from ${esc(x.from)}">${esc(labRegimeShort(x))}</th>`).join("")}</tr></thead><tbody>
+    <tr><td class="txt">FROM</td>${X.map((x) => cell(x, esc(String(x.from || "").slice(0, 7)), "dt")).join("")}</tr>
+    <tr><td class="txt">DAYS</td>${X.map((x) => cell(x, `${labNum(x.days) ? fmt.i(x.days) : "—"}${x.tiny ? "·" : ""}`, "dt")).join("")}</tr>
+    <tr><td class="txt">MODEL SR</td>${X.map((x) => cell(x, flat(x) ? "flat" : labF2(x.sharpe), flat(x) ? "flat" : x.sharpe < 0 ? "neg" : labNum(x.sharpe) && labNum(x.hold_sharpe) && x.sharpe > x.hold_sharpe ? "beat" : "")).join("")}</tr>
+    <tr><td class="txt">MODEL RET</td>${X.map((x) => cell(x, flat(x) ? "0%" : labPct(x.return), flat(x) ? "flat" : x.return < 0 ? "neg" : "")).join("")}</tr>
+    <tr><td class="txt">HOLD SR</td>${X.map((x) => cell(x, labF2(x.hold_sharpe), x.hold_sharpe < 0 ? "neg" : "")).join("")}</tr>
+    <tr><td class="txt">HOLD RET</td>${X.map((x) => cell(x, labPct(x.hold_return), x.hold_return < 0 ? "neg" : "")).join("")}</tr></tbody></table>
+    <div class="ft">${rg.note ? `${esc(rg.note)}. ` : ""}Sharpe ×√${esc(ppy)} over each span of the run's own daily test returns; spans under ${esc(rg.tiny_days || 63)} sessions are marked · and dimmed, so read the days.${idx ? " On the index these dates change nothing mechanically: they move the tradable side's costs and expiries." : ""}</div>`;
+}
+
+const LAB_NAMED = [
+  [/\bBANK\s?NIFTY\b|\^NSEBANK\b/i, "NSE:BANKNIFTY", "BANKNIFTY"],
+  [/\bFIN\s?NIFTY\b/i, "NSE:FINNIFTY", "FINNIFTY"],
+  [/\bNIFTY(?:\s?50)?\b|\^NSEI\b/i, "NSE:NIFTY", "NIFTY"],
+  [/\bSENSEX\b|\^BSESN\b/i, "BSE:SENSEX", "SENSEX"],
+  [/S&P\s?500|\bS&P\b|\bSPX\b|\^GSPC\b/i, "US:^GSPC", "the S&P 500"],
+  [/\bNASDAQ\b|\^IXIC\b|\^NDX\b/i, "US:^IXIC", "the Nasdaq"],
+  [/\bDow\b|\^DJI\b/, "US:^DJI", "the Dow"],
+  [/\bbitcoin\b|\bBTC\b/i, "CRYPTO:BTC-USD", "bitcoin"],
+  [/\bether(?:eum)?\b|\bETH\b/i, "CRYPTO:ETH-USD", "ether"],
+  [/\bgold\b/i, "FUT:GC", "gold"],
+];
+const LAB_REGION_WORDS = [[/\bIndian?\b/i, "IN", "India"], [/\bUS\b|\bU\.S\.|\bAmerican?\b|\bWall Street\b/, "US", "the US"],
+  [/\bcrypto\b/i, "CRYPTO", "crypto"]];
+const labRegion = (m) => (["NSE", "BSE", "NFO", "BFO"].includes(m) ? "IN" : m);
+
+function labHypLint(hyp, inst) {
+  if (!hyp || !inst) return [];
+  let t = String(hyp);
+  const named = [];
+  for (const [re, id, say] of LAB_NAMED) {
+    if (!re.test(t)) continue;
+    named.push([id, say]);
+    t = t.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"), " ");
+  }
+  const others = named.filter(([id]) => id !== inst.id);
+  if (others.length) {
+    return [`the hypothesis names ${others.map(([, s]) => s).join(" and ")}, but this runs on ${inst.label} (${inst.market}): a run on one symbol does not test a hypothesis written for another`];
+  }
+  if (named.length) return [];
+  const here = labRegion(inst.market);
+  const away = LAB_REGION_WORDS.filter(([re, reg]) => reg !== here && re.test(t));
+  return away.length ? [`the hypothesis speaks of ${away.map(([, , s]) => s).join(" and ")}, but ${inst.label} trades on ${inst.market}`] : [];
+}
+
+function labModelMatch(models, tok) {
+  const k = String(tok || "").toLowerCase();
+  if (!k) return null;
+  const ms = models || [];
+  const hit = ms.find((m) => m.name === k) || ms.find((m) => m.name.replace(/^\d+_/, "") === k);
+  return hit ? hit.name : null;
+}
+
+function labParseCmd(args, models = []) {
+  const toks = (args || []).map((t) => String(t).trim()).filter(Boolean);
+  const out = { symbol: null, model: null, cross: null };
+  const vs = toks.findIndex((t) => /^vs$/i.test(t));
+  if (vs >= 0 && toks[vs + 1]) out.cross = toks[vs + 1].toUpperCase();
+  for (const t of (vs >= 0 ? toks.slice(0, vs) : toks).slice(0, 2)) {
+    const m = labModelMatch(models, t);
+    const modelish = m || (/_/.test(t) && !/[\^=:.]/.test(t) && /^[a-z0-9_]+$/i.test(t));
+    if (modelish && !out.model) out.model = m || t.toLowerCase();
+    else if (!out.symbol) out.symbol = t.toUpperCase();
+    else if (!out.model) out.model = t.toLowerCase();
+  }
+  return out;
+}
+
+function labWBoardHtml(rows, model, n) {
+  if (!rows.length) return `<div class="ph"><b>NOT RUN HERE</b><span>No Lab runs on this symbol yet. OPEN IN LAB and RUN scores a model on it.</span></div>`;
+  return `<table class="tbl"><thead><tr><th>MODEL</th><th>DSR</th><th>TEST SR</th><th>HOLD SR</th><th>TIMING p</th><th>GATE</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="${r.model === model ? "on" : ""}" data-m="${esc(r.model)}"><td class="txt">${esc(labName(r.model))}</td>
+      <td class="${r.dsr > 0.95 ? "beat" : ""}" title="DSR at N=${esc(n ?? "—")}">${labF2(r.dsr)}</td>
+      <td class="${r.test_sharpe < 0 ? "neg" : labNum(r.test_sharpe) && labNum(r.hold_sharpe) && r.test_sharpe > r.hold_sharpe ? "beat" : ""}">${labF2(r.test_sharpe)}</td>
+      <td>${labF2(r.hold_sharpe)}</td><td class="${r.timing_significant ? "beat" : ""}">${labP(r.p_timing)}</td>
+      <td class="g ${r.passes ? "pass" : "fail"}">${r.passes ? "PASS" : "—"}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function labWFunnelHtml(e) {
+  const fs = (e && e.funnel) || [], stop = fs.findIndex((x) => x.status !== "pass");
+  return fs.map((x, i) => {
+    const mk = x.status === "pass" ? ["ok", "✓"] : x.status === "fail" ? ["no", "✗"] : ["na", "–"];
+    return `<div class="fr ${i === stop ? "stop" : stop >= 0 && i > stop ? "after" : ""}" title="${esc(`${x.step}: ${x.detail}`)}"><span class="m ${mk[0]}">${mk[1]}</span><span class="s">${esc(x.step)}</span>${i === stop ? `<span class="tag">STOPS</span>` : `<span class="n">${x.status === "n/a" ? "N/A" : i + 1}</span>`}</div>`;
+  }).join("");
+}
+
+/* ---------- LAB robustness: ported from the approved prototype (robust.html).
+   Builders return strings; the canvases take a measured width and height so the
+   render test can draw them at a fixed size. ---------- */
+
+const LAB_RB = { up: [0x23, 0xd1, 0x8b], down: [0xff, 0x5c, 0x5c], mid: [0x1c, 0x1e, 0x22], amber: "#ffa62b", blue: "#5fa8dc" };
+const LAB_RB_STALE = "STALE — code changed since this robustness run; ROBUST to score it";
+const labPc = (v, d = 0) => (labNum(v) ? (v * 100).toFixed(d) + "%" : "—");
+const labSet = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v}`).join(", ");
+const labRbStep = (e, key) => ((e && e.funnel) || []).find((f) => (key instanceof RegExp ? key.test(f.step) : f.step.includes(key))) || null;
+
+const LAB_RB_TIPS = {
+  map: (e) => `Scores every pair of settings${e && e.grid ? ` (${e.grid.cells} runs)` : ""} before and after the split. Catches a setting that only works as a lucky spike; it can't prove a smooth map isn't smooth noise.`,
+  wf: () => "Re-picks the best settings on a past window, then trades only the next unseen window, over and over. Catches settings that stop working once chosen; it can't add an edge that isn't there.",
+  mc: (e) => `Replays the same trades in ${e && e.trade_mc ? fmt.i(e.trade_mc.n_paths) : ""} random orders with ${e && e.trade_mc ? labPc(e.trade_mc.skip) : ""} of them missed. Shows how deep a fall these trades can give; it can't tell whether the edge is real.`,
+  re: (e) => `Places ${e && e.random_entry ? e.random_entry.n_entries : "the same number of"} entries with the same holding times at random dates, ${e && e.random_entry ? fmt.i(e.random_entry.n) : ""} times. Catches timing no better than chance; it can't see how many models were tried.`,
+  jt: (e) => `Nudges every setting by up to ${e && e.jitter ? labPc(e.jitter.pct) : "10%"}, ${e && e.jitter ? e.jitter.n : 50} times, and rescores the test period. Catches a model that only works at exact numbers; it can't save one that is wrong everywhere.`,
+  pbo: (e) => `Cuts history into ${e && e.pbo ? e.pbo.s : 16} slices and, over every way of splitting them, asks how often the build winner lands in the bottom half out of sample. Catches overfit from picking the best cell; it only sees the settings on this map. The Lab's own rule, not a published threshold: pass below 0.30; 0.30 to 0.60 is a coin flip; above 0.60 likely overfit.`,
+  cx: () => "Runs the same code, same settings, on the cross-check symbol (the market's peer unless you pick one). The funnel step asks only for a positive test Sharpe there; the gate beside it is that symbol's own DSR and timing test. Peers move together, so passing is weak evidence.",
+  fn: () => "Ten checks in order. The first failure is where the model stops; an unmeasured check never counts as a pass.",
+};
+
+function labDiv(v, lim) {
+  const t = Math.max(-1, Math.min(1, v / (lim || 1))), b = t >= 0 ? LAB_RB.up : LAB_RB.down, u = Math.pow(Math.abs(t), 0.85);
+  return `rgb(${LAB_RB.mid.map((a, k) => Math.round(a + (b[k] - a) * u)).join(",")})`;
+}
+
+function labMk(f, stale = false) {
+  if (!f) return `<span class="mk"></span>`;
+  const [c, t] = f.status === "pass" ? ["ok", "✓ PASS"] : f.status === "fail" ? ["no", "✗ FAIL"] : ["na", "– N/A"];
+  if (stale) return `<span class="mk stale" data-tip="${esc(`${LAB_RB_STALE}. The old code read ${t}: ${f.detail}`)}">STALE</span>`;
+  return `<span class="mk ${c}" data-tip="${esc(f.detail)}">${t}</span>`;
+}
+
+const labNa = (f, fallback = "not measured") => `<div class="na"><b>N/A</b>${esc(f ? f.detail : fallback)}</div>`;
+
+function labRbHist(vals, lo, hi, nb) {
+  const c = new Array(nb).fill(0), w = (hi - lo) / nb || 1;
+  vals.forEach((v) => { const k = Math.min(nb - 1, Math.max(0, Math.floor((v - lo) / w))); c[k]++; });
+  return c;
+}
+
+function labNice(lo, hi, n = 4) {
+  if (!(hi > lo)) return [lo];
+  const raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log10(raw))), s = [1, 2, 2.5, 5, 10].find((m) => m * p >= raw) * p;
+  const out = []; for (let v = Math.ceil(lo / s) * s; v <= hi + 1e-9; v += s) out.push(+v.toFixed(6)); return out;
+}
+
+/* ---- parameter map ---- */
+function labMapLim(g) {
+  return Math.max(...[...g.build_sharpe, ...g.test_sharpe].flat().filter(labNum).map(Math.abs), 0.01);
+}
+
+function labHeatSvg(W, H, M, which, g, lim) {
+  const nx = g.xs.length, ny = g.ys.length, ml = 30, mr = 4, mt = 3, mb = 28;
+  const cw = (W - ml - mr) / nx, ch = (H - mt - mb) / ny;
+  const X = (i) => ml + i * cw, Y = (j) => mt + (ny - 1 - j) * ch;
+  const dec = cw >= 27 ? 2 : cw >= 19 ? 1 : 0, txt = ch >= 11 && dec > 0;
+  let s = "";
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+    const v = M[i][j], ok = labNum(v);
+    const tipT = `${g.x} ${g.xs[i]} · ${g.y} ${g.ys[j]}\nbuild SR ${labF2(g.build_sharpe[i][j])} · CAGR ${labPct(g.build_cagr[i][j])}\ntest SR ${labF2(g.test_sharpe[i][j])} · CAGR ${labPct(g.test_cagr[i][j])}`;
+    s += `<rect class="c" x="${X(i) + 0.5}" y="${Y(j) + 0.5}" width="${Math.max(cw - 1, 0.5)}" height="${Math.max(ch - 1, 0.5)}" fill="${ok ? labDiv(v, lim) : "#24262a"}" data-tip="${esc(tipT)}"/>`;
+    if (txt && ok) s += `<text x="${X(i) + cw / 2}" y="${Y(j) + ch / 2 + 3}" text-anchor="middle" style="fill:rgba(230,225,214,${Math.abs(v) / lim > 0.55 ? 0.92 : 0.62});font-size:${ch >= 14 ? 8.5 : 7.5}px;pointer-events:none">${v.toFixed(dec).replace(/^(-?)0\./, "$1.")}</text>`;
+  }
+  const xs = Math.max(1, Math.ceil(22 / cw)), ys = Math.max(1, Math.ceil(11 / ch));
+  for (let i = 0; i < nx; i += xs) s += `<text x="${X(i) + cw / 2}" y="${H - mb + 11}" text-anchor="middle">${esc(g.xs[i])}</text>`;
+  for (let j = 0; j < ny; j += ys) s += `<text x="${ml - 4}" y="${Y(j) + ch / 2 + 3}" text-anchor="end">${esc(g.ys[j])}</text>`;
+  s += `<text x="${ml + (W - ml - mr) / 2}" y="${H - 3}" text-anchor="middle" style="fill:var(--blue);letter-spacing:.12em">${esc(g.x.toUpperCase())} →</text>`;
+  s += `<text x="9" y="${mt + (H - mt - mb) / 2}" text-anchor="middle" transform="rotate(-90 9 ${mt + (H - mt - mb) / 2})" style="fill:var(--blue);letter-spacing:.12em">${esc(g.y.toUpperCase())} →</text>`;
+  const pk = g.peak, df = g.default;
+  s += `<rect x="${X(pk.i) - 0.5}" y="${Y(pk.j) - 0.5}" width="${cw + 1}" height="${ch + 1}" fill="none" stroke="${LAB_RB.blue}" stroke-width="1.6" ${which === "test" ? 'stroke-dasharray="3 2"' : ""} pointer-events="none"/>`;
+  s += `<rect x="${X(df.i) + 2}" y="${Y(df.j) + 2}" width="${Math.max(cw - 4, 1)}" height="${Math.max(ch - 4, 1)}" fill="none" stroke="${LAB_RB.amber}" stroke-width="1.6" pointer-events="none"/>`;
+  return `<svg width="${W}" height="${H}">${s}</svg>`;
+}
+
+function labMapPanel(e, dim = "2d", show3 = false, stale = false) {
+  const g = e.grid, f = labRbStep(e, "isolated peak"), n = (e.settings || []).length;
+  const seg = (on3) => `<span class="seg" id="lab-dim"><button data-d="2d" class="${dim === "2d" || !on3 ? "on" : ""}">2D</button><button data-d="3d" class="${dim === "3d" && on3 ? "on" : ""}"${on3 ? "" : " disabled"}>3D</button></span>`;
+  const head = (scale, meta, metaTip, on3) => `<div class="panel-head">
+      <span class="panel-title">PARAMETER MAP<span class="q" data-tip-k="map">?</span></span>
+      <span class="ph-r">${labMk(f, stale)}${scale}<span class="panel-meta"${metaTip ? ` data-tip="${esc(metaTip)}"` : ""}>${meta}</span>${seg(on3)}</span></div>`;
+  if (!g) {
+    const note = String(e.map_note || "");
+    return `<div class="panel rb-map" data-p="map">${head("", `${n} SETTING${n === 1 ? "" : "S"} · NOT MEASURED`, "", false)}
+      <div class="pb"><div class="na" style="align-items:center;text-align:center"><b>NO MAP · ${n ? `${n} SETTING DECLARED, THE MAP NEEDS TWO` : "THE MODEL DECLARES NO SETTINGS"}</b><span>${esc(note.split(" ('")[0])}, for example</span>
+        <code style="color:var(--amber);border:1px solid var(--stroke);padding:3px 8px;font:10.5px var(--mono)">${esc((note.match(/'([^']+)'/) || [, ""])[1])}</code>
+        <span>Plateau, PBO${n ? "" : ", jitter"} and walk-forward need the map too, so they show N/A; an unmeasured check does not pass.</span></div></div></div>`;
+  }
+  const lim = labMapLim(g), pl = e.plateau || {}, pk = g.peak, df = g.default;
+  const fl = (cls, lab, c, pv) => `<span class="k"><i class="${cls}"></i>${lab}</span><span class="sv" data-tip="build ${labF2(c.build_sharpe)} → test ${labF2(c.test_sharpe)}">${esc(labSet(c.settings))}</span><span class="t" data-tip="${esc(`${pv.verdict}\n${pv.neighbours} neighbours · median ${labF2(pv.median)} · ${labPc(pv.share_positive)} positive`)}">${esc(pv.verdict)}</span>`;
+  const held = Object.keys(e.held || {}).length ? `<span class="k"><i></i>HELD</span><span class="sv">${esc(labSet(e.held))}</span><span class="t">${esc(e.map_note || "")}</span>` : "";
+  const foot = `<div class="mapfoot">${pl.default ? fl("aw", "AS WRITTEN", df, pl.default) : ""}${pl.peak ? fl("pk", "BUILD PEAK", pk, pl.peak) : ""}${held}</div>`;
+  const scale = `<span class="scale" data-tip="Same diverging scale on both maps, centred on Sharpe 0: red below, green above">${labF2(-lim)}<svg class="ramp" viewBox="0 0 120 6" preserveAspectRatio="none">${Array.from({ length: 40 }, (_, k) => `<rect x="${k * 3}" y="0" width="3.2" height="6" fill="${labDiv(-lim + (2 * lim * (k + 0.5)) / 40, lim)}"/>`).join("")}</svg>+${labF2(lim)}</span>`;
+  const meta = `${g.cells} CELLS · ALL COUNTED`;
+  const metaTip = `${g.xs.length} values of ${g.x} × ${g.ys.length} values of ${g.y}; every cell is a run and every run raises the trial count${e.map_note ? `\n${e.map_note}` : ""}`;
+  const yr = esc(String(e.split || "").slice(0, 4));
+  const body = dim === "2d"
+    ? `<div class="maps">
+        <div class="hm"><h5>BUILD · BEFORE ${yr}<span>as written ${labF2(df.build_sharpe)} · peak ${labF2(pk.build_sharpe)}</span></h5><div class="cv" id="lab-hm-b"></div></div>
+        <div class="hm"><h5>TEST · ${yr}→<span>as written ${labF2(df.test_sharpe)} · build peak ${labF2(pk.test_sharpe)}</span></h5><div class="cv" id="lab-hm-t"></div></div>
+      </div>${foot}`
+    : `<div class="v3" id="lab-v3"><div class="v3-l"><i style="background:${labDiv(lim, lim)}"></i>BUILD SHARPE SURFACE<br><i style="background:#e6e1d6;opacity:.5"></i>ZERO PLANE${show3 ? `<br><i style="background:${LAB_RB.blue}"></i>TEST (WIREFRAME)` : ""}<br>drag to turn · scroll to zoom</div>
+        <span class="v3-t seg"><button data-t="1" class="${show3 ? "on" : ""}">+ TEST SURFACE</button></span><div id="lab-v3h" style="position:absolute;inset:0"></div></div>${foot}`;
+  return `<div class="panel rb-map" data-p="map">${head(scale, meta, metaTip, true)}<div class="pb">${body}</div></div>`;
+}
+
+/* ---- walk-forward ---- */
+function labWfPanel(e, stale = false) {
+  const w = e.walk_forward, f = labRbStep(e, "walk-forward");
+  const head = `<div class="panel-head"><span class="panel-title">WALK-FORWARD<span class="q" data-tip-k="wf">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
+  const d = w && w.rolling && w.rolling.default;
+  if (!d) return `<div class="panel wf" data-p="wf">${head}<div class="pb">${labNa(f)}</div></div>`;
+  const cl = w.rolling.cluster, an = (w.anchored || {}).default;
+  const IS = [...new Set(cl.map((c) => c.is_years))], OOS = [...new Set(cl.map((c) => c.oos_months))];
+  const lim = Math.max(...cl.map((c) => Math.abs(c.oos_sharpe)).filter(labNum), 0.01);
+  const cell = (c) => {
+    if (!c || !labNum(c.oos_sharpe)) return `<td class="cell">—</td>`;
+    const def = c.is_years === d.is_years && c.oos_months === d.oos_months;
+    return `<td class="cell ${def ? "def" : ""}" style="background:${labDiv(c.oos_sharpe, lim * 1.6)}" data-tip="${esc(`${c.is_years}y in-sample / ${c.oos_months}m out · ${c.windows} windows\nOOS Sharpe ${labF2(c.oos_sharpe)} · OOS CAGR ${labPct(c.oos_cagr)}\nWFE ${labF2(c.wfe)} (OOS return ÷ in-sample return) · ${labPc(c.share_profitable)} of windows profitable\npick changed ${c.pick_changes}× · test-era OOS Sharpe ${labF2(c.test_oos_sharpe)} over ${c.test_windows} windows`)}">${labF2(c.oos_sharpe)} <em>·</em> <span class="${c.wfe >= 0.5 ? "up" : ""}">${labF2(c.wfe)}</span></td>`;
+  };
+  const end = (q) => (q && q.equity && q.equity.length ? q.equity[q.equity.length - 1][1].toFixed(2) : "—");
+  const one = labOne(e.currency);
+  return `<div class="panel wf" data-p="wf">${head}<div class="pb"><table class="tbl"><thead><tr><th data-tip="Each cell: out-of-sample Sharpe · walk-forward efficiency (out-of-sample return ÷ in-sample return; needs ≥ 0.50). Amber frame = the 3y/12m cut the funnel uses.">IN ╲ OUT</th>${OOS.map((o) => `<th style="text-align:center">${o}M OUT</th>`).join("")}</tr></thead><tbody>
+    ${IS.map((y) => `<tr><td class="txt">${y}Y</td>${OOS.map((o) => cell(cl.find((c) => c.is_years === y && c.oos_months === o))).join("")}</tr>`).join("")}</tbody></table>
+    <div class="wfc" id="lab-wfc"><div class="wfl"><span class="m">OOS ${d.is_years}Y/${d.oos_months}M STITCHED</span><span class="h">BUY &amp; HOLD</span></div></div>
+    <div class="ln" data-tip="${esc(`${f ? f.detail : ""}\nOOS Sharpe ${labF2(d.oos_sharpe)} · ${d.windows.length} windows · picks changed ${d.pick_changes}×\nbuy & hold over the same dates ${one} → ${end({ equity: d.hold_equity })}`)}">rolling ${d.is_years}y/${d.oos_months}m ${one} → <b>${end(d)}</b> · WFE <b>${labF2(d.wfe)}</b></div>
+    ${an ? `<div class="ln" data-tip="${esc(`anchored: the in-sample window keeps its start and grows\n${an.windows.length} windows · picks changed ${an.pick_changes}× · ${one} → ${end(an)}`)}">anchored ${an.is_years}y/${an.oos_months}m SR <b>${labF2(an.oos_sharpe)}</b> · WFE <b>${labF2(an.wfe)}</b></div>` : ""}</div></div>`;
+}
+
+/* ---- trade Monte Carlo ---- */
+function labMcPanel(e) {
+  const m = e.trade_mc;
+  const head = `<div class="panel-head"><span class="panel-title">MONTE CARLO · TRADES<span class="q" data-tip-k="mc">?</span></span><span class="ph-r"><span class="mk info">PATH RISK</span></span></div>`;
+  if (!m || !m.equity) return `<div class="panel" data-p="mc">${head}<div class="pb">${labNa(null, (m && m.reason) || "no trades to resample")}</div></div>`;
+  return `<div class="panel" data-p="mc">${head}<div class="pb"><div class="cv" id="lab-mc-c"></div><div class="cv" id="lab-mc-d" style="flex:0 0 22px"></div>
+    <div class="ln wrap">actual max DD <b class="down">${labPct(m.actual_max_dd)}</b> at the <b>${labNum(m.actual_dd_percentile) ? m.actual_dd_percentile.toFixed(1) : "—"}th</b> percentile; P(below start) <b>${labPc(m.prob_below_start, 1)}</b></div>
+    <div class="vt">${esc(m.verdict)}</div></div></div>`;
+}
+
+function labMcSvg(m, W, H, ccy = "") {
+  const q = m.equity, act = (m.actual_equity || []).filter(labNum), nb = q.p50.length;
+  const n = Math.max(nb, act.length);
+  const lo = Math.min(...q.p5, ...act, 1), hi = Math.max(...q.p95, ...act, 1), ml = 30, mr = 6, mt = 4, mb = 14;
+  const X = (i) => ml + (i / Math.max(n - 1, 1)) * (W - ml - mr);
+  const Y = (v) => mt + (1 - (Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo) || 1)) * (H - mt - mb);
+  const line = (a) => a.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(" ");
+  let s = `<polygon points="${line(q.p95)} ${q.p5.map((v, i) => [X(i), Y(v)]).reverse().map((p) => p.map((z) => z.toFixed(1)).join(",")).join(" ")}" fill="rgba(255,166,43,0.13)"/>`;
+  s += `<line x1="${ml}" x2="${W - mr}" y1="${Y(1)}" y2="${Y(1)}" stroke="#63605a" stroke-dasharray="2 3"/>`;
+  s += `<polyline points="${line(q.p95)}" fill="none" stroke="rgba(255,166,43,0.45)" stroke-width="1"/><polyline points="${line(q.p5)}" fill="none" stroke="rgba(255,166,43,0.45)" stroke-width="1"/>`;
+  s += `<polyline points="${line(q.p50)}" fill="none" stroke="${LAB_RB.amber}" stroke-width="1.5"/>`;
+  if (act.length > 1) {
+    s += `<polyline class="actual" points="${line(act)}" fill="none" stroke="var(--text)" stroke-width="1.3"/>`;
+    s += `<text x="${ml + 52}" y="${mt + 7}" style="fill:var(--text);letter-spacing:.1em">— ACTUAL</text>`;
+  }
+  [lo, 1, hi].forEach((v) => { s += `<text x="${ml - 4}" y="${Y(v) + 3}" text-anchor="end">${v.toFixed(2)}</text>`; });
+  s += `<text x="${X(nb - 1) - 2}" y="${Y(q.p95[nb - 1]) - 3}" text-anchor="end" style="fill:var(--amber)">p95</text><text x="${X(nb - 1) - 2}" y="${Y(q.p50[nb - 1]) - 3}" text-anchor="end" style="fill:var(--amber)">p50</text><text x="${X(nb - 1) - 2}" y="${Y(q.p5[nb - 1]) - 3}" text-anchor="end" style="fill:var(--amber)">p5</text>`;
+  labNice(0, n - 1, 3).filter(Number.isInteger).filter((t) => X(n - 1) - X(t) > 56 || t === 0)
+    .forEach((t, k) => { s += `<text x="${X(t)}" y="${H - 2}" text-anchor="${k === 0 ? "start" : "middle"}">${t}</text>`; });
+  s += `<text x="${X(n - 1)}" y="${H - 2}" text-anchor="end" style="fill:var(--blue);letter-spacing:.08em">${n - 1} TRADES</text>`;
+  s += `<text x="${ml + 2}" y="${mt + 7}" style="fill:var(--blue);letter-spacing:.1em">${ccy ? `${labCcyTag(ccy)} · ` : ""}LOG</text>`;
+  const tip = `${fmt.i(m.n_paths)} paths · ${m.trades_per_path} of ${m.n_trades} test trades each (${labPc(m.skip)} skipped)\nfinal ${labOne(ccy)} → p5 ${labF2(m.final.p5)} · p50 ${labF2(m.final.p50)} · p95 ${labF2(m.final.p95)}\nwhite: the real ${m.n_trades} trades in order, ${labOne(ccy)} → ${labF2(act[act.length - 1])}`;
+  return `<svg width="${W}" height="${H}" data-tip="${esc(tip)}">${s}</svg>`;
+}
+
+function labDdSvg(m, W2) {
+  const ml = 30, mr = 6, dd = m.max_dd, a = Math.min(dd.p5, m.actual_max_dd) * 1.08 || -0.01, z = 0;
+  const DX = (v) => ml + ((v - a) / (z - a)) * (W2 - ml - mr);
+  return `<svg width="${W2}" height="22" data-tip="${esc(`max drawdown across the resampled paths: p5 ${labPct(dd.p5)} · p50 ${labPct(dd.p50)} · p95 ${labPct(dd.p95)}; actual ${labPct(m.actual_max_dd)}`)}">
+    <text x="${ml - 4}" y="12" text-anchor="end" style="fill:var(--blue)">DD</text>
+    <line x1="${ml}" x2="${W2 - mr}" y1="9" y2="9" stroke="var(--stroke)"/>
+    <rect x="${DX(dd.p5)}" y="6" width="${Math.max(DX(dd.p95) - DX(dd.p5), 0)}" height="6" fill="rgba(255,92,92,0.22)"/>
+    <line x1="${DX(dd.p50)}" x2="${DX(dd.p50)}" y1="4" y2="14" stroke="rgba(255,92,92,0.7)"/>
+    <line x1="${DX(m.actual_max_dd)}" x2="${DX(m.actual_max_dd)}" y1="2" y2="16" stroke="var(--text)" stroke-width="1.5"/>
+    <text x="${DX(dd.p5)}" y="21" text-anchor="middle">${labPc(dd.p5)}</text><text x="${DX(dd.p95)}" y="21" text-anchor="middle">${labPc(dd.p95)}</text>
+    <text x="${DX(m.actual_max_dd) + 4}" y="8" style="fill:var(--text)">ACTUAL</text></svg>`;
+}
+
+/* ---- random entry ---- */
+function labRePanel(e, stale = false) {
+  const r = e.random_entry, f = labRbStep(e, "random entries");
+  const head = `<div class="panel-head"><span class="panel-title">RANDOM ENTRY<span class="q" data-tip-k="re">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
+  if (!r || !labNum(r.p) || !(r.null_sharpes || []).length) return `<div class="panel" data-p="re">${head}<div class="pb">${labNa(f)}</div></div>`;
+  return `<div class="panel" data-p="re">${head}<div class="pb"><div class="cv" id="lab-re-c"></div>
+    <div class="ln">beats <b>${Math.round(r.percentile)}%</b> · p <b>${labP(r.p)}</b> · needs &lt; 0.05</div>
+    <div class="vt">${esc(r.verdict)}</div></div></div>`;
+}
+
+function labReSvg(r, W, H) {
+  const v = r.null_sharpes, lo = Math.min(...v, r.model_sharpe), hi = Math.max(...v, r.model_sharpe), nb = 36;
+  const c = labRbHist(v, lo, hi, nb), cm = Math.max(...c, 1), ml = 6, mr = 6, mt = 14, mb = 13, bw = (W - ml - mr) / nb;
+  if (H < mt + mb + 8) return "";
+  const X = (x) => ml + ((x - lo) / (hi - lo || 1)) * (W - ml - mr);
+  let s = c.map((k, i) => { const h = (k / cm) * (H - mt - mb), x0 = lo + (i * (hi - lo)) / nb;
+    return `<rect x="${(ml + i * bw + 0.5).toFixed(1)}" y="${(H - mb - h).toFixed(1)}" width="${Math.max(bw - 1, 0.5).toFixed(1)}" height="${h.toFixed(1)}" fill="${x0 + (hi - lo) / nb <= r.model_sharpe ? "#3a3833" : "#24262a"}"/>`; }).join("");
+  s += `<line x1="${ml}" x2="${W - mr}" y1="${H - mb + 0.5}" y2="${H - mb + 0.5}" stroke="var(--stroke)"/>`;
+  if (lo < 0 && hi > 0) s += `<line x1="${X(0)}" x2="${X(0)}" y1="${mt - 4}" y2="${H - mb}" stroke="#63605a" stroke-dasharray="2 2"/>`;
+  const mx = X(r.model_sharpe);
+  s += `<line x1="${mx}" x2="${mx}" y1="${mt - 6}" y2="${H - mb}" stroke="${LAB_RB.amber}" stroke-width="1.5"/>`;
+  s += `<text x="${mx + (mx > W * 0.7 ? -4 : 4)}" y="${mt + 1}" text-anchor="${mx > W * 0.7 ? "end" : "start"}" style="fill:var(--amber)">MODEL ${labF2(r.model_sharpe)}</text>`;
+  labNice(lo, hi, 4).forEach((t) => { s += `<text x="${X(t)}" y="${H - 2}" text-anchor="middle">${t.toFixed(1)}</text>`; });
+  return `<svg width="${W}" height="${H}" data-tip="${esc(`${fmt.i(r.n)} runs placing ${r.n_entries} entries at random dates with the model's own holding times (${fmt.i(r.bars_held)} bars in market)\nnull Sharpe p5 ${labF2(r.null.p5)} · p50 ${labF2(r.null.p50)} · p95 ${labF2(r.null.p95)}`)}">${s}</svg>`;
+}
+
+/* ---- jitter ---- */
+function labJtPanel(e, stale = false) {
+  const j = e.jitter, f = labRbStep(e, "jitter");
+  const head = `<div class="panel-head"><span class="panel-title">JITTER ${j ? "±" + labPc(j.pct) : ""}<span class="q" data-tip-k="jt">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
+  if (!j || !j.test) return `<div class="panel" data-p="jt">${head}<div class="pb">${labNa(f)}</div></div>`;
+  const t = j.test;
+  return `<div class="panel" data-p="jt">${head}<div class="pb"><div class="cv" id="lab-jt-c"></div>
+    <div class="ln" data-tip="test Sharpe across the jittered versions: min…max, median, share above zero">↔ <b>${labF2(t.min)}</b>…<b>${labF2(t.max)}</b> · med <b>${labF2(t.median)}</b> · <b class="${t.share_positive === 1 ? "up" : t.share_positive < 0.5 ? "down" : ""}">${labPc(t.share_positive)}</b> &gt; 0</div>
+    <div class="vt">${esc(f ? f.detail : "")}</div></div></div>`;
+}
+
+function labJtSvg(e, W, H) {
+  const j = e.jitter, t = j.test, vals = j.draws.map((d) => d.test_sharpe).filter(labNum), aw = (e.run || {}).test_sharpe;
+  const lo = Math.min(0, t.min, labNum(aw) ? aw : 0), hi = Math.max(0, t.max, labNum(aw) ? aw : 0), pad = (hi - lo) * 0.06 || 0.05, a = lo - pad, z = hi + pad;
+  const ml = 6, mr = 6, X = (x) => ml + ((x - a) / (z - a)) * (W - ml - mr), cy = Math.max(22, H / 2 + 2);
+  let s = `<line x1="${ml}" x2="${W - mr}" y1="${cy}" y2="${cy}" stroke="var(--stroke)"/>`;
+  s += `<line x1="${X(0)}" x2="${X(0)}" y1="${cy - 14}" y2="${cy + 14}" stroke="#63605a" stroke-dasharray="2 2"/><text x="${X(0)}" y="${cy + 24}" text-anchor="middle">0</text>`;
+  s += `<rect x="${X(t.min)}" y="${cy - 10}" width="${Math.max(X(t.max) - X(t.min), 1)}" height="20" fill="rgba(255,166,43,0.07)"/>`;
+  vals.forEach((v, i) => { const off = (((i * 37) % 19) - 9) * 0.85;
+    s += `<circle cx="${X(v).toFixed(1)}" cy="${(cy + off).toFixed(1)}" r="1.9" fill="${v >= 0 ? LAB_RB.amber : "#ff5c5c"}" opacity=".8"/>`; });
+  [t.min, t.median, t.max].forEach((v) => { s += `<line x1="${X(v)}" x2="${X(v)}" y1="${cy + 10}" y2="${cy + 14}" stroke="var(--text-dim)"/>`; });
+  if (labNum(aw)) {
+    const ax = X(aw), right = ax > W * 0.62;
+    s += `<line x1="${ax}" x2="${ax}" y1="${cy - 20}" y2="${cy + 10}" stroke="var(--text)" stroke-width="1.5"/><text x="${ax + (right ? -4 : 4)}" y="${cy - 14}" text-anchor="${right ? "end" : "start"}" style="fill:var(--text)">AS WRITTEN ${labF2(aw)}</text>`;
+  }
+  labNice(a, z, 4).forEach((v) => { if (Math.abs(v) > 1e-9) s += `<text x="${X(v)}" y="${cy + 24}" text-anchor="middle">${v.toFixed(1)}</text>`; });
+  return `<svg width="${W}" height="${H}" data-tip="${esc(`${j.distinct ?? j.n} distinct versions with every setting nudged by up to ${labPc(j.pct)} from ${labSet(j.start)}\ntest Sharpe min ${labF2(t.min)} · median ${labF2(t.median)} · max ${labF2(t.max)}\nbuild Sharpe min ${labF2(j.build.min)} · median ${labF2(j.build.median)} · max ${labF2(j.build.max)}`)}">${s}</svg>`;
+}
+
+/* ---- PBO ---- */
+function labPboPanel(e, stale = false) {
+  const p = e.pbo, f = labRbStep(e, "PBO");
+  const head = `<div class="panel-head"><span class="panel-title">PBO<span class="q" data-tip-k="pbo">?</span></span><span class="ph-r">${labMk(f, stale)}</span></div>`;
+  if (!p || !labNum(p.pbo)) return `<div class="panel" data-p="pbo">${head}<div class="pb">${labNa(f)}</div></div>`;
+  const bar = Number(((f && f.step.match(/< ?([\d.]+)/)) || [, 0.3])[1]);
+  return `<div class="panel" data-p="pbo">${head}<div class="pb"><div style="display:flex;gap:10px;flex:1 1 auto;min-height:0">
+      <div style="flex:0 0 auto;display:flex;flex-direction:column;justify-content:center">
+        <div style="font-size:26px;line-height:1;color:var(--amber)">${labF2(p.pbo)}</div>
+        <div class="ln" style="font-size:9px;letter-spacing:.1em;color:var(--blue)" data-tip-k="pbo">PBO · NEEDS &lt; ${bar.toFixed(2)}</div>
+        <div class="ln">P(OOS loss) <b>${labPc(p.prob_oos_loss, 1)}</b></div></div>
+      <div class="cv" id="lab-pbo-c"></div></div>
+    <div class="vt">${esc(p.verdict)}</div></div></div>`;
+}
+
+function labPboSvg(p, W, H) {
+  const v = p.logits || [], m = Math.max(...v.map(Math.abs), 0.1), lo = -m, hi = m, nb = 24, c = labRbHist(v, lo, hi, nb), cm = Math.max(...c, 1);
+  const ml = 2, mr = 2, mt = 12, mb = 12, bw = (W - ml - mr) / nb, X = (x) => ml + ((x - lo) / (hi - lo)) * (W - ml - mr);
+  if (H < mt + mb + 8) return "";
+  let s = `<rect x="${ml}" y="${mt - 2}" width="${X(0) - ml}" height="${H - mt - mb + 2}" fill="rgba(255,92,92,0.09)"/>`;
+  s += c.map((k, i) => { const h = (k / cm) * (H - mt - mb), x0 = lo + (i * (hi - lo)) / nb;
+    return `<rect x="${(ml + i * bw + 0.5).toFixed(1)}" y="${(H - mb - h).toFixed(1)}" width="${Math.max(bw - 1, 0.5).toFixed(1)}" height="${h.toFixed(1)}" fill="${x0 < 0 ? "rgba(255,92,92,0.55)" : "#3a3833"}"/>`; }).join("");
+  s += `<line x1="${X(0)}" x2="${X(0)}" y1="${mt - 4}" y2="${H - mb}" stroke="var(--text-dim)"/>`;
+  s += `<text x="${X(0) - 3}" y="${mt + 4}" text-anchor="end" style="fill:var(--down)">λ ≤ 0 · OVERFIT</text><text x="${X(0) + 3}" y="${mt + 4}" style="fill:var(--text-faint)">λ &gt; 0</text>`;
+  [lo, 0, hi].forEach((t) => { s += `<text x="${X(t)}" y="${H - 2}" text-anchor="${t === lo ? "start" : t === hi ? "end" : "middle"}">${t.toFixed(1)}</text>`; });
+  return `<svg width="${W}" height="${H}" data-tip="${esc(`${p.n_configs} configurations · ${p.s} slices · ${fmt.i(p.n_splits)} build/test splits (${v.length} logits drawn)\nλ is the out-of-sample rank of the build winner, as a logit; λ ≤ 0 means it fell to the bottom half`)}">${s}</svg>`;
+}
+
+/* ---- cross-check ---- */
+function labCxPanel(e, stale = false, want = null, wantRow = null) {
+  const c = e.cross, f = labRbStep(e, /on the cross-check|on the other index/), ran = c ? c.symbol : null;
+  const other = !!want && !!ran && want !== ran;
+  const title = other ? want : ran;
+  const head = `<div class="panel-head"><span class="panel-title">CROSS-CHECK${title ? " · " + esc(title) : ""}<span class="q" data-tip-k="cx">?</span></span><span class="ph-r">${other
+    ? `<span class="mk stale" data-tip="${esc(`the funnel's cross-check step was scored against ${ran}`)}">STALE</span>` : labMk(f, stale)}</span></div>`;
+  if (!c && !other) return `<div class="panel" data-p="cx">${head}<div class="pb">${labNa(f)}</div></div>`;
+  const s = other ? wantRow : c;
+  if (!s) {
+    return `<div class="panel" data-p="cx">${head}<div class="pb"><div class="na"><b>NOT RUN</b>${esc(want)} has no run of ${esc(labName(e.model))} yet; the funnel's step used ${esc(ran)}. RUN scores it on ${esc(want)}, ROBUST re-scores the funnel against it.</div></div></div>`;
+  }
+  const k = (l, v, cls, sub) => `<div style="min-width:0"><div style="color:var(--blue);font-size:9px;letter-spacing:.1em">${l}</div><div style="font-size:15px;color:var(--amber)" class="${cls}">${v}</div><div style="font-size:9.5px;color:var(--text-faint);white-space:nowrap">${sub}</div></div>`;
+  return `<div class="panel" data-p="cx">${head}<div class="pb"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:2px">
+      ${k("TEST SR", labF2(s.test_sharpe), s.test_sharpe < 0 ? "down" : s.test_sharpe > s.hold_sharpe ? "up" : "", `hold ${labF2(s.hold_sharpe)}`)}
+      ${k("DSR", labF2(s.dsr), s.dsr > 0.95 ? "up" : "", `at N=${esc((s.trials || {}).n ?? "—")}`)}
+      ${k("TIMING p", labP(s.p_timing), s.timing_significant ? "up" : "", "needs &lt; 0.05")}</div>
+    <div class="ln" style="margin-top:auto">build SR ${labF2(s.build_sharpe)} · gate there <b class="${s.passes ? "up" : "down"}">${s.passes ? "PASS" : "FAIL"}</b></div>
+    ${other ? `<div class="cxn" data-tip="${esc(`The numbers above are ${want}'s own run of this model. The funnel's cross-check step was scored against ${ran}.`)}">funnel ran vs ${esc(ran)} · ROBUST to score vs ${esc(want)}</div>`
+      : `<div class="vt" data-tip="${esc(c.verdict)}">${esc(c.verdict)}</div>`}</div></div>`;
+}
+
+function labRbNote(e, o) {
+  const out = [];
+  if (o.synthetic) out.push(`<div class="rb-note bad">SYNTHETIC PRICES · ${esc(o.note || (e.data || {}).note || "offline")} · none of this says anything about ${esc(e.symbol)}</div>`);
+  if (o.stale) out.push(`<div class="rb-note stale">${LAB_RB_STALE}. The panels below score the previous code.</div>`);
+  return out.join("");
+}
+
+function labRbHtml(e, o = {}) {
+  const st = !!o.stale;
+  return labRbNote(e, o) + labMapPanel(e, o.dim || "2d", !!o.show3, st)
+    + `<div class="hs" data-k="r2" data-s="-1" data-min="90" data-def="206" data-g=".rb-map" data-gmin="170" data-p2="r2"></div>`
+    + `<div class="rb-row r2" data-p="r2" data-row="1">${labWfPanel(e, st)}${labMcPanel(e)}${labRePanel(e, st)}</div>`
+    + `<div class="hs" data-k="r3" data-s="-1" data-min="80" data-def="152" data-g=".rb-map" data-gmin="170" data-p2="r3"></div>`
+    + `<div class="rb-row r3" data-p="r3" data-row="1">${labJtPanel(e, st)}${labPboPanel(e, st)}${labCxPanel(e, st, o.cross || null, o.crossRow || null)}</div>`;
+}
+
+function labRbEmptyHtml(state, sel) {
+  const who = `${esc(labName(sel.model))} on ${esc(sel.sym)}`;
+  const say = !sel.model ? "No model selected."
+    : state && state.loading ? "Reading the latest robustness run…"
+    : state && state.err ? `The robustness run did not load: ${esc(state.err)}`
+    : `No robustness run for ${who} yet.`;
+  return `<div class="rb-empty"><b>ROBUSTNESS</b><p>${say}</p>
+    <p class="faint">ROBUST searches the model's declared settings on the build period, walks it forward, jitters it, replays its trades, places random entries and runs it on the cross-check: ten checks in order. Every setting it shows is counted in the trial ledger.</p>
+    ${sel.model ? `<button class="tb pri lab-robust" data-robust="1">ROBUST</button>` : ""}</div>`;
+}
+
+function labFunnelHtml(e, stale = false, sel = {}) {
+  if (!e) return { meta: "—", body: `<div class="fn-empty">No robustness run for ${esc(labName(sel.model))} on ${esc(sel.sym || "")}. ROBUST runs the ten checks; an unmeasured check never passes.</div>` };
+  const fs = e.funnel || [], stop = fs.findIndex((f) => f.status !== "pass");
+  const meta = stale ? `<span class="stale" title="${LAB_RB_STALE}">STALE</span> · OLD CODE SURVIVED ${e.survived} OF ${fs.length}`
+    : `SURVIVES <b style="color:var(--amber)">${e.survived}</b> OF ${fs.length}`;
+  const rows = fs.map((f, i) => {
+    const m = f.status === "pass" ? ["ok", "✓"] : f.status === "fail" ? ["no", "✗"] : ["na", "–"];
+    const cls = i === stop ? "stop" : stop >= 0 && i > stop ? "after" : "";
+    const right = i === stop ? `<span class="tag">STOPS HERE</span>` : f.status === "n/a" ? `<span class="n">N/A</span>` : `<span class="n">${i + 1}</span>`;
+    return `<div class="fr ${cls}" data-tip="${esc(`${f.step}: ${f.detail}`)}"><span class="m ${m[0]}">${m[1]}</span><span class="s">${esc(f.step)}</span>${right}<span class="d">${esc(f.detail)}</span></div>`;
+  }).join("");
+  return { meta, body: `<div class="fn-list${stale ? " stale" : ""}">${rows}</div>` };
+}
+
+function labRbVerdictHtml(e, stale = false) {
+  if (!e || !e.verdict) return "";
+  const v = String(e.verdict);
+  return `<label>ROBUSTNESS VERDICT</label>${stale ? `<b class="stale">STALE.</b> The previous code: ` : ""}${esc(v.charAt(0).toUpperCase() + v.slice(1))}.`;
+}
+
+function labRbMeta(e, synthetic = false, stale = false) {
+  if (!e) return "NO ROBUSTNESS RUN";
+  const secs = labNum((e.seconds || {}).total) ? `${e.seconds.total.toFixed(2)} s · ` : "";
+  return `RUN ${esc(String(e.ts || "").slice(0, 16).replace("T", " "))} UTC · ${secs}SHA ${esc(String(e.code_sha256 || "").slice(0, 8))} · SPLIT ${esc(e.split)}`
+    + (synthetic ? ` · <span class="down">SYNTHETIC</span>` : "") + (stale ? ` · <span class="stale">STALE</span>` : "");
+}
+
+function labRbLedgerHtml(e, board) {
+  if (!e || !e.trials_added) return "";
+  const sym = e.symbol, ta = e.trials_added[sym] || {};
+  if (!labNum(ta.after) || !labNum(ta.before)) return "";
+  const added = ta.after - ta.before;
+  const parts = [["grid", "map"], ["walk_forward", "walk-forward"], ["jitter", "jitter"], ["run", "run"]]
+    .filter(([k]) => ta[k]).map(([k, l]) => `${ta[k]} ${l}`).join(" · ");
+  const now = ((((board || {}).symbols || {})[sym] || {}).trials || {}).n;
+  const why = added ? `${parts}; ${ta.after} when this run finished`
+    : (e.settings || []).length ? `all of it was counted before (same code); ${ta.after} when this run finished`
+    : "no settings declared, so nothing was swept";
+  return `<div class="lg-add">+<b>${added}</b> trials from this robustness run · every ${esc(sym)} model now judged against <b>${labNum(now) ? now : ta.after}</b>
+    <small>${why}</small></div>`;
+}
+
+function labRbPlan(m, sym, cross = null) {
+  const ds = (m && m.settings) || [], other = cross || "its cross-check";
+  const map = ds.length >= 2 ? ds[0].values.length * ds[1].values.length : 0;
+  const wf = ds.length >= 2 ? 7 : 0, jit = ds.length ? 50 : 0, total = map + wf + jit + 1;
+  const what = ds.length >= 2
+    ? `searches ${fmt.i(map)} settings (${ds[0].values.length} ${ds[0].name} × ${ds[1].values.length} ${ds[1].name})${ds.length > 2 ? `, ${ds.slice(2).map((d) => d.name).join(", ")} held at default` : ""}`
+    : ds.length === 1 ? `has 1 setting, so no map: it only jitters ${ds[0].name}` : "declares no settings, so it searches nothing";
+  const parts = [map && `${fmt.i(map)} map`, wf && `${wf} walk-forward`, jit && `up to ${jit} jitter`, "1 run"].filter(Boolean).join(" + ");
+  return { map, wf, jit, total,
+    text: `ROBUST on ${sym} ${what}; it adds up to ${fmt.i(total)} trials on ${sym} (${parts}) and 1 on ${other}, fewer where the same code was counted before. Click CONFIRM to run.` };
+}
+
+const LAB_LIFT_END = true;
+
+const LAB_NEW = "# hypothesis: \nlong_when(close > sma(close, 50))\nexit_when(close < sma(close, 50))\n";
+const LAB = { models: [], board: null, sel: { model: null, sym: null }, cross: null, inst: null, refused: null, typed: "",
+              tag: { synthetic: false, note: "" }, prov: null, drafts: {}, curves: new Map(), full: new Map(), busy: false,
+              chart: null, sM: null, sH: null, cur: null, tab: "eq", rob: new Map(), dim: "2d", show3: false, v3: null,
+              wfChart: null, arm: null, kv: "series", lbf: "this", costs: "market", split: "2020-01-01", seq: 0,
+              home: null, defaults: [], markets: [], audit: new Map(), pinLabels: {}, pending: null,
+              panes: { sizes: {}, collapsed: {}, pins: null }, layout: null };
+
+const labInstCache = new Map();
+function labInstGet(sym) {
+  const k = String(sym || "").trim().toUpperCase();
+  if (!labInstCache.has(k)) {
+    labInstCache.set(k, getJSON(`/api/lab/instrument/${encodeURIComponent(k)}`)
+      .catch((e) => { labInstCache.delete(k); throw e; }));
+  }
+  return labInstCache.get(k);
+}
+
+/* ---------- LAB panes: sizes, collapsed panels and pins live in the named
+   workspace layout on the server (/api/layout), beside the widgets. ---------- */
+const LAB_PANES_LIFT_START = true;
+
+function labPanesFrom(body) {
+  const l = (body && body.lab) || {};
+  return { sizes: { ...(l.sizes || {}) }, collapsed: { ...(l.collapsed || {}) },
+           pins: Array.isArray(l.pins) ? l.pins.filter((x) => typeof x === "string").slice(0, 24) : null };
+}
+
+async function labPanesLoad(name) {
+  let body = null, failed = false;
+  try { body = await getJSON(`/api/layout?name=${encodeURIComponent(name)}`); } catch { failed = true; }
+  LAB.layout = { name, failed };
+  LAB.panes = labPanesFrom(body);
+  if (failed) toast(`Workspace layout "${name}" did not load: Lab pane sizes will not be saved until it does`, "warn");
+  return LAB.panes;
+}
+
+async function labPanesSaveNow() {
+  clearTimeout(LAB.panesTimer);
+  LAB.panesTimer = 0;
+  const L = LAB.layout;
+  if (!L || L.failed) return null;
+  const lab = { sizes: { ...LAB.panes.sizes }, collapsed: { ...LAB.panes.collapsed }, pins: LAB.panes.pins };
+  try { await postJSON(`/api/layout/lab?name=${encodeURIComponent(L.name)}`, lab); }
+  catch (e) { toast(`Lab pane sizes not saved: ${e.message || e}`, "warn"); }
+  return lab;
+}
+
+function labPanesSave() {
+  clearTimeout(LAB.panesTimer);
+  LAB.panesTimer = setTimeout(labPanesSaveNow, 400);
+}
+
+const LAB_PANES_LIFT_END = true;
+
+const LAB_MEASURE = { cl: ".c-left", cr: ".c-right", lg: ".p-ledger", ed: ".ed .editor", fn: ".p-fn", pp: ".p-pipe",
+                      sub: ".p-sub", r2: ".rb-row.r2", r3: ".rb-row.r3" };
+const labRoot = () => document.querySelector(".lab");
+const labStacked = () => innerWidth < 1280;
+
+function labSetSize(k, v) {
+  const root = labRoot();
+  if (!root) return;
+  if (v === null) { root.style.removeProperty(`--${k}`); delete LAB.panes.sizes[k]; }
+  else { root.style.setProperty(`--${k}`, Math.round(v) + "px"); LAB.panes.sizes[k] = Math.round(v); }
+}
+
+function labCurSize(sp) {
+  const k = sp.dataset.k;
+  if (LAB.panes.sizes[k] !== undefined) return LAB.panes.sizes[k];
+  const el = labRoot().querySelector(LAB_MEASURE[k]), r = el && el.getBoundingClientRect();
+  if (r && (r.width || r.height)) return k === "cl" || k === "cr" ? r.width : r.height;
+  return +sp.dataset.def;
+}
+
+function labLimits(sp) {
+  const min = +sp.dataset.min, k = sp.dataset.k, root = labRoot();
+  if (k === "cl" || k === "cr") {
+    const W = $("#lab-cols").clientWidth, other = root.querySelector(`.vs[data-k="${k === "cl" ? "cr" : "cl"}"]`);
+    return [min, Math.max(min, W - labCurSize(other) - 2 - 480)];
+  }
+  const g = sp.parentElement.querySelector(sp.dataset.g);
+  const room = g && !g.classList.contains("collapsed") ? g.getBoundingClientRect().height - (+sp.dataset.gmin) : 0;
+  return [min, Math.max(min, labCurSize(sp) + room)];
+}
+
+const labCollTarget = (p) => { const r = p.parentElement.closest("[data-row]"); return r && !p.dataset.row ? r : p; };
+
+function labAddControls() {
+  document.querySelectorAll(".lab [data-p]").forEach((p) => {
+    if (p.dataset.row) return;
+    const head = p.querySelector(":scope > .panel-head, :scope > .tabs");
+    if (!head || head.querySelector(":scope > .pc")) return;
+    head.appendChild(elv("span", "pc", `<button data-act="col" title="Collapse to the title bar">▾</button><button data-act="max" title="Maximise (Esc returns)">⤢</button>`));
+  });
+}
+
+function labToggleCollapse(p, force) {
+  const t = labCollTarget(p), id = t.dataset.p, on = force !== undefined ? force : !t.classList.contains("collapsed");
+  if (p.classList.contains("maxed")) labToggleMax(p);
+  t.classList.toggle("collapsed", on);
+  if (on) LAB.panes.collapsed[id] = true; else delete LAB.panes.collapsed[id];
+  labPanesSave();
+  labRelayout();
+}
+
+function labToggleMax(p) {
+  const root = labRoot(), on = !p.classList.contains("maxed");
+  root.querySelectorAll(".maxed").forEach((x) => x.classList.remove("maxed"));
+  if (on) { labCollTarget(p).classList.remove("collapsed"); p.classList.add("maxed"); root.scrollTop = 0; }
+  root.classList.toggle("has-max", on);
+  labRelayout();
+}
+
+function labRelayout() {
+  const root = labRoot();
+  if (!root) return;
+  root.querySelectorAll("[data-p]").forEach((p) => {
+    const c = labCollTarget(p).classList.contains("collapsed");
+    const b = p.querySelector(":scope > .panel-head > .pc button[data-act=col], :scope > .tabs > .pc button[data-act=col]");
+    if (b) { b.textContent = c ? "▸" : "▾"; b.title = c ? "Expand" : "Collapse to the title bar"; }
+  });
+  root.querySelectorAll(".fill").forEach((x) => x.classList.remove("fill"));
+  [[".c-left", ".p-models"], [".c-mid", ".res"], [".c-right", ".p-lb"], ["#lab-eq", ".p-eq"], ["#lab-rb", ".rb-map"]].forEach(([c, g]) => {
+    const col = root.querySelector(c), gr = col && col.querySelector(`:scope > ${g}`);
+    if (!gr || !gr.classList.contains("collapsed")) return;
+    const open = [...col.children].filter((x) => x.dataset.p && !x.classList.contains("collapsed"));
+    if (open.length) open[open.length - 1].classList.add("fill");
+  });
+  root.querySelectorAll(".hs").forEach((sp) => {
+    const t = root.querySelector(`[data-p="${sp.dataset.p2}"]`), g = sp.parentElement.querySelector(sp.dataset.g);
+    sp.classList.toggle("off", !!(t && t.classList.contains("collapsed")) || !!(g && g.classList.contains("collapsed")));
+  });
+  requestAnimationFrame(() => { const e = labRbRes(); if (e && LAB.tab === "rb" && $("#lab-rb")) labRbDraw(e, true); labSplit(); });
+}
+
+function labPanesApply() {
+  const root = labRoot();
+  if (!root) return;
+  Object.entries(LAB.panes.sizes).forEach(([k, v]) => { if (LAB_MEASURE[k] && labNum(v)) root.style.setProperty(`--${k}`, v + "px"); });
+  labAddControls();
+  root.querySelectorAll("[data-p]").forEach((p) => { p.classList.toggle("collapsed", !!LAB.panes.collapsed[p.dataset.p]); });
+  labRelayout();
+}
+
+function labPaneWire(view) {
+  const root = view.querySelector(".lab"), tip = view.querySelector("#lab-sz");
+  root.addEventListener("pointerdown", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (!sp || sp.classList.contains("off") || (labStacked() && sp.classList.contains("vs"))) return;
+    ev.preventDefault();
+    const v = sp.classList.contains("vs"), start = v ? ev.clientX : ev.clientY, s0 = labCurSize(sp), sign = +sp.dataset.s;
+    const [lo, hi] = labLimits(sp);
+    sp.classList.add("drag");
+    document.body.classList.add("lab-dragging", v ? "dv" : "dh");
+    try { sp.setPointerCapture(ev.pointerId); } catch {}
+    const move = (e) => {
+      const n = Math.max(lo, Math.min(hi, s0 + sign * ((v ? e.clientX : e.clientY) - start)));
+      labSetSize(sp.dataset.k, n);
+      tip.style.display = "block";
+      tip.textContent = `${Math.round(n)} PX${n <= lo ? " · MIN" : n >= hi ? " · MAX" : ""}`;
+      tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY + 12) + "px";
+    };
+    const up = () => {
+      sp.classList.remove("drag");
+      document.body.classList.remove("lab-dragging", "dv", "dh");
+      tip.style.display = "none";
+      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", up);
+      labPanesSave(); labRelayout();
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  });
+  root.addEventListener("dblclick", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (sp) { labSetSize(sp.dataset.k, null); labPanesSave(); labRelayout(); return; }
+    const head = ev.target.closest(".panel-head, .tabs");
+    if (!head || ev.target.closest("button, input, select, .seg, .tools, .pc")) return;
+    const p = head.parentElement;
+    if (p && p.dataset.p && root.contains(p)) labToggleMax(p);
+  });
+  root.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".pc button");
+    if (!b) return;
+    const p = b.closest("[data-p]:not([data-row])") || b.closest("[data-p]");
+    if (!p) return;
+    if (b.dataset.act === "col") labToggleCollapse(p);
+    else if (b.dataset.act === "max") labToggleMax(p);
+  });
+  root.addEventListener("mouseover", (ev) => { const sp = ev.target.closest(".vs, .hs"); if (sp && !sp.title) sp.title = "Drag to resize · double-click resets"; });
+  onView(window, "keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if ($("#lab-pop") && $("#lab-pop").classList.contains("on")) { labAuditPop(false); return; }
+    const m = root.querySelector(".maxed");
+    if (m) labToggleMax(m);
+  });
+  onView(window, "resize", () => {
+    root.querySelectorAll(".vs").forEach((sp) => {
+      const k = sp.dataset.k;
+      if (LAB.panes.sizes[k] === undefined) return;
+      const [lo, hi] = labLimits(sp);
+      labSetSize(k, Math.max(lo, Math.min(hi, LAB.panes.sizes[k])));
+    });
+  });
+  onTeardown(() => { if (LAB.panesTimer) labPanesSaveNow(); });
+}
+
+/* ---------- LAB view ---------- */
+
+/* The bar frequency is per visit: only LAB --bars and the 1D/1M segments ask for minute
+   bars; every other way in (chart LAB, SAVE TO LAB, presets, swarm, the rail) is daily. */
+async function renderLab(view, params = {}) {
+  LAB.bars = String(params.bars || "1d").toLowerCase();
+  if (LAB.bars !== "1d") return renderLabBars(view, params);
+  view.classList.add("lab-view");
+  view.innerHTML = `<div class="lab">
+  <div class="lab-synth" id="lab-synth" hidden></div>
+  <div class="lab-cols" id="lab-cols">
+  <section class="col c-left">
+    <div class="panel grow p-models" data-p="models">
+      <div class="panel-head"><span class="panel-title">MODELS</span><span class="panel-meta" id="lab-mcount">—</span></div>
+      <div class="newm" id="lab-new">+ NEW MODEL</div>
+      <div class="mlist" id="lab-mlist">${loading("reading the lab")}</div>
+    </div>
+    <div class="hs" data-k="lg" data-s="-1" data-min="70" data-def="340" data-g=".p-models" data-gmin="90" data-p2="ledger"></div>
+    <div class="panel p-ledger" data-p="ledger">
+      <div class="panel-head"><span class="panel-title">TRIAL LEDGER</span><span class="panel-meta">THIS DATA</span></div>
+      <div class="ledger" id="lab-ledger"></div>
+    </div>
+  </section>
+  <div class="vs" data-k="cl" data-s="1" data-min="180" data-def="232"></div>
+  <section class="col c-mid">
+    <div class="ed" data-p="editor">
+      <div class="panel-head">
+        <span class="panel-title" id="lab-fname">—</span>
+        <span class="tools">
+          <button class="tb" id="lab-save" title="Save this model (⌘S)">SAVE</button>
+          <button class="tb" id="lab-runall" title="Run every saved model on the pinned symbols (⇧⌘↵)">RUN ALL</button>
+          <button class="tb lab-robust" id="lab-robust" title="Search the settings, walk forward, jitter and cross-check this model on the symbol; asks before it runs">ROBUST</button>
+          <button class="tb pri" id="lab-run" title="Run this model on the symbol and its cross-check (⌘↵)">RUN ⌘↵</button>
+        </span>
+      </div>
+      <div class="symstrip" id="lab-strip">
+        <span class="ss-k">SYMBOL</span>
+        <input class="ss-in" id="lab-sym" list="lab-syms" spellcheck="false" autocomplete="off" title="Any symbol: NIFTY, RELIANCE, AAPL, ^GSPC, BTC-USD, GC=F, or a qualified NSE:INFY / US:INFY">
+        <span class="ss-badge" id="lab-badge" title="Market · kind · currency, from the instrument the symbol resolves to">—</span>
+        <span class="ss-res" id="lab-res" hidden></span>
+        <span class="ss-vs">VS</span>
+        <input class="ss-in x" id="lab-xin" list="lab-syms" spellcheck="false" autocomplete="off" title="Cross-check: the same code and settings run here too. Defaults to the market's peer; type any symbol to override.">
+        <span class="ss-sep"></span>
+        <span class="ss-g"><span class="ss-k" title="The cost table a RUN charges. The preset is part of the run's fingerprint, so changing it makes the next RUN a new trial.">COSTS</span>
+        <span class="seg" id="lab-costs"><button data-c="market" title="Dated costs of the market: India futures STT, exchange, stamp, SEBI, GST; US SEC Section 31 and FINRA TAF; others a stated bps">MARKET</button><button data-c="flat" title="5 bps commission + 5 bps slippage a side, the Lab's stage-1 costs">FLAT 5+5</button></span></span>
+        <span class="ss-g"><span class="ss-k" title="Bar frequency: minute bars open the intraday Lab (LAB SYM --bars 1m)">BARS</span>
+        <span class="seg" id="lab-bars"><button data-b="1d" class="on">1D</button><button data-b="1m">1M</button></span></span>
+        <span class="ss-sep"></span>
+        <span class="ss-k pk">PINNED</span>
+        <span class="ss-pins" id="lab-pins"></span>
+        <select class="ss-home" id="lab-home" title="Home market: a bare ticker reads here first, and the default symbols come from it"></select>
+        <button class="dchip" id="lab-dchip" title="The data audit of the stored series: click for the checks">—</button>
+      </div>
+      <datalist id="lab-syms"></datalist>
+      <div class="lab-msg" id="lab-msg" hidden></div>
+      <div class="hyp" id="lab-hyp"></div>
+      <div class="editor"><div class="gutter" id="lab-gutter"></div><textarea class="code" id="lab-code" spellcheck="false"></textarea></div>
+      <div class="lint" id="lab-lint" hidden></div>
+    </div>
+    <div class="hs" data-k="ed" data-s="1" data-min="40" data-def="118" data-g=".res" data-gmin="190" data-p2="editor"></div>
+    <div class="res" data-p="res">
+      <div class="tabs" id="lab-tabs"><button data-tab="eq">EQUITY</button><button data-tab="rb">ROBUSTNESS</button><span class="tm" id="lab-tm">—</span></div>
+      <div class="refuse" id="lab-refuse" hidden></div>
+      <div class="eqp lab-pane" id="lab-eq">
+        <div class="panel p-eq" data-p="eq">
+          <div class="panel-head"><span class="panel-title" id="lab-eq-t">EQUITY · LONG/FLAT · NEXT-DAY FILLS</span><span class="panel-meta" id="lab-range">—</span></div>
+          <div class="chart" id="lab-chart">
+            <div class="legend"><span class="m">MODEL</span><span class="h">BUY &amp; HOLD</span><span class="t">TEST STARTS</span></div>
+            <div class="split" id="lab-split"></div><div class="split-l" id="lab-split-l">BUILD ◂ ▸ TEST</div>
+            <div class="nochart" id="lab-nochart" hidden></div>
+          </div>
+          <div class="kvbar">
+            <span class="seg" id="lab-kvseg"><button data-v="series" id="lab-kv-idx">SERIES</button><button data-v="tradable">TRADABLE</button></span>
+            <span class="cap" id="lab-kvcap">—</span>
+          </div>
+          <div class="kvs" id="lab-kvs"></div>
+        </div>
+        <div class="hs" data-k="sub" data-s="-1" data-min="60" data-def="176" data-g=".p-eq" data-gmin="210" data-p2="subrow"></div>
+        <div class="subrow p-sub" data-p="subrow" data-row="1">
+          <div class="panel" data-p="sub">
+            <div class="panel-head"><span class="panel-title">COST STRESS · PER YEAR</span><span class="panel-meta">TEST PERIOD</span></div>
+            <div class="sb sub" id="lab-sub"></div>
+          </div>
+          <div class="panel rg" data-p="rg">
+            <div class="panel-head"><span class="panel-title" id="lab-rg-t">REGIMES</span><span class="panel-meta" id="lab-rg-m"></span></div>
+            <div class="sb" id="lab-rg"></div>
+          </div>
+        </div>
+      </div>
+      <div class="rb" id="lab-rb" hidden></div>
+    </div>
+  </section>
+  <div class="vs" data-k="cr" data-s="-1" data-min="360" data-def="472"></div>
+  <section class="col c-right">
+    <div class="panel grow p-lb" data-p="lb">
+      <div class="panel-head"><span class="panel-title" id="lab-lbt">LEADERBOARD · TEST 2020→</span>
+        <span class="ph-r"><span class="seg" id="lab-lbseg"><button data-f="this" title="This symbol">THIS</button><button data-f="pinned" title="The pinned symbols, grouped">PINNED</button><button data-f="all" title="Every symbol, grouped; each group ranked by its own DSR">ALL</button></span><span class="panel-meta" id="lab-lbm">RANKED BY DSR <span id="lab-prov"></span></span></span></div>
+      <div class="lb">
+        <table class="tbl"><thead><tr><th>MODEL</th><th>SYMBOL</th><th title="${LAB_DSR_TIP}">DSR</th><th>TEST SR</th><th>BUILD SR</th><th>HOLD SR</th><th title="${LAB_TIMING_TIP}">${LAB_P}</th><th>GATE</th></tr></thead>
+        <tbody id="lab-lb"></tbody></table>
+      </div>
+    </div>
+    <div class="hs" data-k="fn" data-s="-1" data-min="60" data-def="300" data-g=".p-lb" data-gmin="110" data-p2="fn"></div>
+    <div class="panel p-fn" data-p="fn">
+      <div class="panel-head"><span class="panel-title">SURVIVAL FUNNEL<span class="q" data-tip-k="fn">?</span></span><span class="panel-meta" id="lab-fn-m">—</span></div>
+      <div class="fn" id="lab-fn"></div>
+    </div>
+    <div class="hs" data-k="pp" data-s="-1" data-min="60" data-def="206" data-g=".p-lb" data-gmin="110" data-p2="pipe"></div>
+    <div class="panel p-pipe" data-p="pipe">
+      <div class="panel-head"><span class="panel-title">PATH TO LIVE</span><span class="ph-r"><span class="panel-meta" id="lab-pipe-m">—</span><button class="tb" id="lab-promote" disabled title="Only a run whose gate reads PASS can be promoted">PROMOTE</button></span></div>
+      <div class="pipe-b"><div class="pipe" id="lab-pipe"></div><div class="why" id="lab-why"></div><div class="why vd" id="lab-vd" hidden></div></div>
+    </div>
+  </section>
+  </div><div class="lab-tip" id="lab-tip"></div><div class="lab-sz" id="lab-sz"></div><div class="lab-pop" id="lab-pop"></div></div>`;
+  labChrome();
+  labWire();
+  labRbWire(view);
+  labPaneWire(view);
+  LAB.pending = { model: params.model || null, cross: params.cross ? String(params.cross).toUpperCase() : null,
+                  robust: !!params.robust, draft: !!params.draft };
+  try {
+    const [m, b, mk] = await Promise.all([getJSON("/api/lab/models"), getJSON("/api/lab/board"),
+      getJSON("/api/markets").catch(() => null), labPanesLoad(state.wsName || "main")]);
+    if (!document.body.contains(view)) return;
+    LAB.models = [...m.models, ...LAB.models.filter((x) => x.draft && !m.models.some((y) => y.name === x.name))];
+    labTake(m);
+    labTake(b);
+    if (mk) { LAB.home = mk.home; LAB.defaults = mk.defaults || []; LAB.markets = mk.markets || []; }
+  } catch (e) {
+    if (!document.body.contains(view)) return;
+    $("#lab-mlist").innerHTML = "";
+    labMsg(`the lab did not load: ${e.message}`, "bad");
+    return;
+  }
+  labPanesApply();
+  labHomeSelect();
+  await labPinsInit();
+  if (!$("#lab-code")) return;
+  const want = String(params.symbol || state.symbol || LAB.defaults[0] || "").toUpperCase();
+  const p = LAB.pending;
+  await labSetSym(want, { model: p.model, cross: p.cross });
+  if (!$("#lab-code")) return;
+  if (p.draft) labNewDraft();
+  if (p.robust && LAB.sel.model) labRobust();
+  LAB.pending = null;
+}
+
+function labChrome() {
+  const top = $(".top-status");
+  if (top) {
+    const box = elv("span", "lab-top", `<span class="status-sep"></span><span class="status-cell">LAB</span>
+      <span class="status-sep"></span><span class="status-cell" id="lab-chip">—</span>
+      <span class="status-sep"></span><span class="status-cell"><span class="lab-tag" id="lab-tag">—</span></span>`);
+    top.appendChild(box);
+    onTeardown(() => box.remove());
+  }
+  const sb = $("#statusbar"), credit = sb && sb.querySelector("a");
+  if (credit) {
+    const span = elv("span", "", "LAB"), sep = elv("span", "status-sep");
+    span.id = "sb-lab";
+    span.title = "Panes: drag a rule to resize, double-click it to reset; ▾ collapses a panel, ⤢ maximises it (Esc returns)";
+    [span, sep].forEach((x) => sb.insertBefore(x, credit));
+    onTeardown(() => { [span, sep].forEach((x) => x.remove()); });
+  }
+  const hint = $(".cmdline .cl-hint");
+  if (hint) {
+    const was = hint.innerHTML;
+    hint.innerHTML = "LAB <b>SYM</b> [model] [vs SYM] · ⌘↵ <b>RUN</b> · ⇧⌘↵ RUN ALL · ⌘S SAVE";
+    onTeardown(() => { hint.innerHTML = was; });
+  }
+  const inp = $("#cl-input");
+  if (inp && !inp.value && document.activeElement !== inp) {
+    inp.value = "LAB";
+    onView(inp, "focus", () => { if (/^LAB\b/.test(inp.value)) inp.select(); });
+    onTeardown(() => { if (/^LAB\b/.test(inp.value)) inp.value = ""; });
+  }
+}
+
+function labWire() {
+  $("#lab-save").onclick = () => labSave();
+  $("#lab-run").onclick = () => labRun(false);
+  $("#lab-runall").onclick = () => labRun(true);
+  $("#lab-new").onclick = labNewModel;
+  $("#lab-promote").onclick = () => labPromote();
+  $("#lab-bars").onclick = (e) => { const b = e.target.closest("button[data-b]"); if (b && b.dataset.b !== "1d") show("lab", { symbol: LAB.sel.sym || undefined, model: LAB.sel.model || undefined, bars: b.dataset.b }); };
+  const code = $("#lab-code");
+  code.addEventListener("input", () => {
+    const name = LAB.sel.model, m = LAB.models.find((x) => x.name === name);
+    if (!m) return;
+    if (code.value === m.code && !m.draft) delete LAB.drafts[name];
+    else LAB.drafts[name] = code.value;
+    labGutter(code.value);
+    labFname();
+    $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, LAB.board, LAB.sel, LAB.drafts, labCols());
+    labWireRows();
+  });
+  code.addEventListener("scroll", () => { $("#lab-gutter").scrollTop = code.scrollTop; });
+  code.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey) return;
+    e.preventDefault();
+    code.setRangeText("    ", code.selectionStart, code.selectionEnd, "end");
+    code.dispatchEvent(new Event("input"));
+  });
+  onView(window, "keydown", (e) => {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    if (e.key === "Enter") { e.preventDefault(); labRun(e.shiftKey); }
+    else if (e.key === "s" || e.key === "S") { e.preventDefault(); labSave(); }
+  });
+  const si = $("#lab-sym");
+  si.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Enter") { labSetSym(si.value); si.blur(); }
+    else if (e.key === "Escape") { si.value = LAB.sel.sym || ""; si.blur(); }
+  });
+  si.addEventListener("change", () => { if (si.value.trim().toUpperCase() !== LAB.sel.sym && document.activeElement !== si) labSetSym(si.value); });
+  const xi = $("#lab-xin");
+  xi.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") { xi.value = LAB.cross || ""; xi.blur(); return; }
+    if (e.key !== "Enter") return;
+    labSetCross(xi.value);
+    xi.blur();
+  });
+  $("#lab-costs").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-c]");
+    if (!b || b.dataset.c === LAB.costs) return;
+    labRbDisarm();
+    LAB.costs = b.dataset.c;
+    labStrip();
+    labPaintResult();
+    labMsg(`costs: ${LAB.costs === "flat" ? "FLAT 5 + 5 bps a side" : "the market's dated cost table"} for the next RUN. The preset is in a run's fingerprint, so a RUN with it is a new trial on ${LAB.sel.sym || "the symbol"}; the result names the cost table it was charged.`, "warn");
+  });
+  $("#lab-kvseg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-v]");
+    if (!b) return;
+    LAB.kv = b.dataset.v;
+    labPaintKv(labRow(LAB.board, LAB.sel.model, LAB.sel.sym));
+  });
+  $("#lab-lbseg").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-f]");
+    if (!b) return;
+    LAB.lbf = b.dataset.f;
+    labPaint();
+  });
+  $("#lab-pins").addEventListener("click", (e) => {
+    const x = e.target.closest("[data-x]");
+    if (x) { LAB.panes.pins = LAB.panes.pins.filter((s) => s !== x.dataset.x); labPanesSave(); labStrip(); labPaint(); return; }
+    if (e.target.closest("#lab-pin-add")) return labPinAdd();
+    const c = e.target.closest(".chip[data-s]");
+    if (c) labSetSym(c.dataset.s);
+  });
+  $("#lab-home").addEventListener("change", (e) => labSetHome(e.target.value));
+  $("#lab-dchip").onclick = () => labAuditPop();
+  onView(document, "pointerdown", (ev) => {
+    const pop = $("#lab-pop");
+    if (pop && pop.classList.contains("on") && !ev.target.closest("#lab-pop, #lab-dchip")) labAuditPop(false);
+  });
+}
+
+function labWireRows() {
+  document.querySelectorAll("#lab-mlist .mrow").forEach((el) => { el.onclick = () => labSelect(el.dataset.m, LAB.sel.sym); });
+  document.querySelectorAll("#lab-lb tr[data-m]").forEach((el) => {
+    el.onclick = () => (el.dataset.s === LAB.sel.sym ? labSelect(el.dataset.m, el.dataset.s) : labSetSym(el.dataset.s, { model: el.dataset.m }));
+  });
+}
+
+const labCols = () => [LAB.sel.sym, LAB.cross].filter(Boolean);
+
+function labTake(resp) {
+  if (resp.board) LAB.board = resp.board;
+  if (resp.board || resp.synthetic) LAB.tag = { synthetic: labSynthetic(resp), note: resp.data_note || "" };
+  if (resp.prov) LAB.prov = resp.prov;
+  (resp.runs || []).forEach((r) => { if (r && r.id) LAB.full.set(r.id, r); });
+}
+
+function labMsg(text, kind = "", html = false) {
+  const el = $("#lab-msg");
+  if (!el) return;
+  el.hidden = !text;
+  el.className = `lab-msg ${kind}`;
+  if (html) el.innerHTML = text || ""; else el.textContent = text || "";
+}
+
+function labBusy(on, what = "") {
+  LAB.busy = on;
+  if (on) labRbDisarm();
+  ["#lab-save", "#lab-run", "#lab-runall"].forEach((q) => { const b = $(q); if (b) b.disabled = on; });
+  document.querySelectorAll(".lab .lab-robust").forEach((b) => { b.disabled = on; });
+  if (on) labMsg(`${what}…`, "busy");
+}
+
+function labGutter(code) {
+  $("#lab-gutter").innerHTML = String(code).split("\n").map((_, i) => i + 1).join("<br>");
+}
+
+function labFname() {
+  const name = LAB.sel.model, el = $("#lab-fname");
+  if (!el) return;
+  const m = LAB.models.find((x) => x.name === name);
+  el.innerHTML = name ? `models/${esc(name)}.shn${m && (m.draft || Object.hasOwn(LAB.drafts, name))
+    ? ` <span class="hl">· EDITED, NOT SAVED</span>` : ""}` : "—";
+}
+
+/* ---- symbol, cross-check, pins, home market ---- */
+
+async function labSetSym(raw, o = {}) {
+  const typed = String(raw || "").trim().toUpperCase();
+  if (!typed || !$("#lab-code")) return;
+  const my = ++LAB.seq;
+  labRbDisarm();
+  let inst = null, err = null;
+  try { inst = await labInstGet(typed); } catch (e) { err = e.message; }
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  LAB.typed = typed;
+  if (!inst) {
+    LAB.inst = null;
+    LAB.refused = { sym: typed, error: err };
+    LAB.cross = null;
+    labMsg(`${typed} refused: ${err}`, "bad");
+    labSelect(LAB.models.some((x) => x.name === o.model) ? o.model : LAB.sel.model || (LAB.models[0] || {}).name || null, typed);
+    return;
+  }
+  LAB.refused = null;
+  if (LAB.inst && LAB.inst.id !== inst.id) LAB.split = "2020-01-01";
+  LAB.inst = inst;
+  const sym = inst.label;
+  const x = o.cross ? await labInstGet(o.cross).catch(() => null) : null;
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  LAB.cross = x && x.id !== inst.id ? x.label : inst.peer_label || null;
+  if (SYM_RE.test(sym)) { state.symbol = sym; if (state.view === "lab") syncHash(); }
+  if (o.cross && !x) labMsg(`cross-check ${o.cross} refused; using ${LAB.cross || "none"}`, "warn");
+  else if (labResolved(inst, typed).kind === "bad") labMsg(inst.resolved, "bad");
+  else labMsg("");
+  labAuditLoad(inst);
+  const model = await labResolveModel(o.model);
+  if (my !== LAB.seq || !$("#lab-code")) return;
+  labSelect(model || LAB.sel.model || (LAB.models[0] || {}).name || null, sym);
+}
+
+async function labSetCross(raw) {
+  const t = String(raw || "").trim().toUpperCase();
+  if (!t) return;
+  let x;
+  try { x = await labInstGet(t); } catch (e) { labMsg(`cross-check ${t} refused: ${e.message}`, "bad"); labStrip(); return; }
+  if (!$("#lab-code")) return;
+  if (LAB.inst && x.id === LAB.inst.id) { labMsg(`The cross-check must be another instrument than ${LAB.sel.sym}.`, "warn"); labStrip(); return; }
+  labRbDisarm();
+  LAB.cross = x.label;
+  labMsg(x.id === (LAB.inst || {}).peer ? "" : `cross-check ${x.label} (${labBadge(x).replace(/<[^>]+>/g, "")}): RUN scores the model there too; ROBUST re-scores the funnel against it`, "");
+  labSelect(LAB.sel.model, LAB.sel.sym);
+}
+
+async function labResolveModel(name) {
+  if (!name) return null;
+  const hit = labModelMatch(LAB.models, name);
+  if (hit) return hit;
+  let presets = [];
+  try { presets = (await getJSON("/api/lab/presets")).presets || []; } catch {}
+  const pr = presets.find((p) => p.name === String(name).toLowerCase());
+  if (!pr) { labMsg(`no model named ${name}; the models are ${LAB.models.map((m) => labName(m.name)).join(", ")}`, "warn"); return null; }
+  try {
+    const r = await postJSON(`/api/lab/models/${encodeURIComponent(pr.name)}`, { code: pr.code }, "PUT");
+    LAB.models.push(r.model);
+    LAB.models.sort((a, b) => a.name.localeCompare(b.name));
+    labMsg(`opened the ${pr.name} preset as models/${pr.name}.shn: long/flat, settings declared; its runs count from now`, "warn");
+    return pr.name;
+  } catch (e) { labMsg(`preset ${pr.name} not opened: ${e.message}`, "bad"); return null; }
+}
+
+async function labPinsInit() {
+  if (!Array.isArray(LAB.panes.pins)) {
+    const ids = await Promise.all((LAB.defaults || []).map((s) => labInstGet(s).then((i) => i.id).catch(() => null)));
+    LAB.panes.pins = ids.filter(Boolean);
+  }
+  await Promise.all(LAB.panes.pins.map((id) => labInstGet(id).then((i) => { LAB.pinLabels[id] = i.label; }).catch(() => {})));
+}
+
+function labPinAdd() {
+  const el = $("#lab-pin-add");
+  if (!el || el.querySelector("input")) return;
+  el.innerHTML = `+<input list="lab-syms" value="${LAB.inst && !LAB.panes.pins.includes(LAB.inst.id) ? esc(LAB.sel.sym) : ""}" placeholder="SYMBOL">`;
+  const inp = el.querySelector("input");
+  inp.focus(); inp.select();
+  inp.addEventListener("keydown", async (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") return labStrip();
+    if (e.key !== "Enter") return;
+    const t = inp.value.trim().toUpperCase();
+    if (!t) return labStrip();
+    try {
+      const i = await labInstGet(t);
+      if (!LAB.panes.pins.includes(i.id)) { LAB.panes.pins.push(i.id); LAB.pinLabels[i.id] = i.label; labPanesSave(); }
+      labMsg("");
+    } catch (err) { labMsg(`${t} not pinned: ${err.message}`, "bad"); }
+    labStrip(); labPaint();
+  });
+  inp.addEventListener("blur", () => setTimeout(() => { if ($("#lab-pin-add") && document.activeElement !== inp) labStrip(); }, 150));
+}
+
+function labHomeSelect() {
+  const el = $("#lab-home");
+  if (!el) return;
+  const ms = (LAB.markets || []).filter((m) => m.home_ok);
+  el.hidden = !ms.length;
+  el.innerHTML = ms.map((m) => `<option value="${esc(m.code)}"${m.code === LAB.home ? " selected" : ""}>HOME ${esc(m.code)}</option>`).join("");
+}
+
+async function labSetHome(code) {
+  if (!code || code === LAB.home) return;
+  let mk;
+  try { mk = await postJSON("/api/markets/home", { market: code }, "PUT"); }
+  catch (e) { labMsg(`home market not changed: ${e.message}`, "bad"); labHomeSelect(); return; }
+  LAB.home = mk.home; LAB.defaults = mk.defaults || []; LAB.markets = mk.markets || LAB.markets;
+  labInstCache.clear();
+  LAB.rob.clear(); LAB.audit.clear();
+  LAB.pinLabels = {};
+  try { labTake(await getJSON("/api/lab/board")); } catch {}
+  await labPinsInit();
+  if (!$("#lab-code")) return;
+  labHomeSelect();
+  toast(`HOME MARKET ${mk.home}: bare tickers read there first; defaults ${LAB.defaults.join(", ")}`);
+  await labSetSym(LAB.inst ? LAB.inst.id : LAB.defaults[0], { model: LAB.sel.model });
+}
+
+function labStrip() {
+  const si = $("#lab-sym");
+  if (!si) return;
+  const ref = !!LAB.refused, inst = LAB.inst;
+  if (document.activeElement !== si) si.value = LAB.sel.sym || "";
+  si.classList.toggle("bad", ref);
+  const b = $("#lab-badge");
+  b.innerHTML = ref ? "REFUSED" : labBadge(inst);
+  b.classList.toggle("bad", ref);
+  b.title = inst ? `${inst.id} · ${inst.market_name} · ${inst.currency} · ${inst.periods_per_year} bars a year${inst.tradable ? ` · traded as ${inst.tradable}` : ""}` : "";
+  const rs = labResolved(inst, LAB.typed), re = $("#lab-res");
+  re.hidden = !rs.text;
+  re.className = `ss-res ${rs.kind}`;
+  re.innerHTML = rs.text;
+  re.title = rs.note || "";
+  const xi = $("#lab-xin");
+  if (document.activeElement !== xi) xi.value = LAB.cross || "";
+  $("#lab-costs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.c === LAB.costs));
+  $("#lab-pins").innerHTML = labPinsHtml(LAB.panes.pins || [], inst && inst.id, LAB.pinLabels);
+  const opts = new Set([...Object.values(LAB.pinLabels), ...(((LAB.board || {}).rows) || []).map((r) => r.symbol), ...(LAB.defaults || [])]);
+  $("#lab-syms").innerHTML = [...opts].map((s) => `<option value="${esc(s)}"></option>`).join("");
+  const dc = $("#lab-dchip"), a = inst ? LAB.audit.get(inst.id) : null;
+  dc.innerHTML = ref ? `<b>DATA</b><span class="no">✗</span> refused · nothing stored` : labAuditChip(a);
+  const inp = $("#cl-input");
+  if (inp && document.activeElement !== inp && /^LAB\b/i.test(inp.value || "LAB")) {
+    inp.value = `LAB ${LAB.sel.sym || ""}${LAB.cross ? ` VS ${LAB.cross}` : ""}`.trim();
+  }
+}
+
+async function labAuditLoad(inst) {
+  if (!inst || LAB.audit.has(inst.id)) return;
+  LAB.audit.set(inst.id, null);
+  let a;
+  try { a = await getJSON(`/api/lab/audit/${encodeURIComponent(inst.id)}`); } catch (e) { a = { error: e.message }; }
+  LAB.audit.set(inst.id, a);
+  if (LAB.inst && LAB.inst.id === inst.id && $("#lab-strip")) { labStrip(); labTopChip(); if ($("#lab-pop").classList.contains("on")) labAuditPop(true); }
+}
+
+function labAuditPop(force) {
+  const pop = $("#lab-pop"), dc = $("#lab-dchip");
+  if (!pop) return;
+  const on = force === undefined ? !pop.classList.contains("on") : force;
+  pop.classList.toggle("on", on);
+  dc.classList.toggle("open", on);
+  if (!on) return;
+  const inst = LAB.inst, a = LAB.refused ? { error: LAB.refused.error } : inst ? LAB.audit.get(inst.id) : null;
+  pop.innerHTML = labAuditHtml(a, inst, LAB.sel.sym || "");
+  const b = dc.getBoundingClientRect();
+  pop.style.top = (b.bottom + 4) + "px";
+  pop.style.left = Math.max(12, Math.min(b.right - 440, innerWidth - 452)) + "px";
+}
+
+function labTopChip() {
+  const chip = $("#lab-chip");
+  if (!chip) return;
+  const r = labRow(LAB.board, LAB.sel.model, LAB.sel.sym);
+  chip.innerHTML = LAB.refused ? `${esc(LAB.sel.sym)} · REFUSED` : labDataChip(LAB.sel.sym, LAB.inst, LAB.inst && LAB.audit.get(LAB.inst.id), r);
+  chip.title = LAB.tag.note;
+}
+
+/* ---- paint ---- */
+
+function labPaint() {
+  const synth = LAB.tag.synthetic, b = LAB.board;
+  const s = $("#lab-synth");
+  if (s) { s.hidden = !synth; s.textContent = synth ? `SYNTHETIC PRICES · ${LAB.tag.note}` : ""; }
+  labTopChip();
+  const tag = $("#lab-tag");
+  if (tag) {
+    tag.className = `lab-tag ${synth ? "bad" : ""}`;
+    tag.textContent = synth ? "SYNTHETIC · NOT REAL PRICES" : "SAVED RUNS · LOCAL STORE";
+    tag.title = LAB.tag.note;
+  }
+  const sb = $("#sb-lab");
+  if (sb) sb.textContent = labStatusText(b, synth, LAB.models);
+  $("#lab-mcount").textContent = `${LAB.models.length} FILES`;
+  $("#lab-mlist").innerHTML = labModelsHtml(LAB.models, b, LAB.sel, LAB.drafts, labCols());
+  $("#lab-ledger").innerHTML = labLedgerHtml(b, LAB.sel, LAB.models, labRbRes(), labCols());
+  const f = { filter: LAB.lbf, pins: LAB.panes.pins || [], id: LAB.inst && LAB.inst.id, refused: !!LAB.refused };
+  $("#lab-lb").innerHTML = labBoardHtml(b, LAB.sel, LAB.models, f);
+  $("#lab-lbseg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.f === LAB.lbf));
+  const shown = labBoardRows(b, LAB.sel, f), n = new Set(shown.map((r) => r.symbol)).size;
+  $("#lab-lbm").title = `${shown.length} rows${n > 1 ? `; ${n} symbols, each deflated at its own trial count and ranked within its own group: a DSR on a lightly searched symbol is not comparable with one on a heavily searched symbol` : ""}`;
+  const split = (labRow(b, LAB.sel.model, LAB.sel.sym) || ((b || {}).rows || [])[0] || {}).split || LAB.split;
+  $("#lab-lbt").textContent = `LEADERBOARD · TEST ${String(split).slice(0, 4)}→`;
+  $("#lab-prov").innerHTML = iM(LAB.prov, "LAB GATE");
+  labStrip();
+  labWireRows();
+}
+
+function labSelect(model, sym) {
+  if (LAB.arm && LAB.arm.key !== labRbKey(model, sym)) labRbDisarm();
+  LAB.sel = { model, sym };
+  const m = LAB.models.find((x) => x.name === model);
+  const code = m ? (Object.hasOwn(LAB.drafts, model) ? LAB.drafts[model] : m.code) : "";
+  const ta = $("#lab-code");
+  if (!ta) return;
+  if (ta.value !== code) { ta.value = code; ta.scrollTop = 0; }
+  ta.disabled = !m;
+  labGutter(code);
+  labFname();
+  const hyp = $("#lab-hyp");
+  hyp.className = `hyp ${m && m.hypothesis ? "" : "none"}`;
+  hyp.innerHTML = `<label>HYPOTHESIS</label>${m && m.hypothesis ? esc(m.hypothesis)
+    : "none written. Add a '# hypothesis:' line saying what should happen; RUN refuses without one."}`;
+  const lint = [...((m && m.lint) || []), ...labHypLint(m && m.hypothesis, LAB.inst)];
+  const le = $("#lab-lint");
+  le.hidden = !lint.length;
+  le.innerHTML = lint.map((w) => `<div>▸ ${esc(w)}</div>`).join("")
+    + (lint.length && Object.hasOwn(LAB.drafts, model) ? `<div class="faint">checked on the saved version; SAVE to re-check</div>` : "");
+  labPaint();
+  labPaintResult();
+  labRbPaint();
+  labRbLoad(model, sym, false);
+}
+
+function labPaintResult() {
+  const model = LAB.sel.model, sym = LAB.sel.sym, ref = !!LAB.refused;
+  const m = LAB.models.find((x) => x.name === model);
+  const r = ref ? null : labRow(LAB.board, model, sym), stale = labStale(m, r);
+  const rf = $("#lab-refuse");
+  if (!rf) return;
+  rf.hidden = !ref;
+  rf.innerHTML = ref ? `<b>${esc(sym)} REFUSED</b><span>The Lab would not read it, so nothing ran and nothing was counted:</span><code>${esc(LAB.refused.error)}</code>
+    <span>A ticker the Lab takes: NIFTY, RELIANCE, AAPL, ^GSPC, BTC-USD, GC=F, EURUSD=X, or a qualified NSE:INFY / US:INFY.</span>` : "";
+  $("#lab-tabs").querySelectorAll("button").forEach((b) => { b.disabled = ref; });
+  labTabSet();
+  const ccy = (LAB.inst && LAB.inst.currency) || (r && r.currency) || "";
+  $("#lab-eq-t").innerHTML = `EQUITY · ${labOne(ccy)} START${ccy ? ` (${esc(ccy)})` : ""} · LONG/FLAT · ${r ? esc(labCostShort(r.costs)) : LAB.costs === "flat" ? "FLAT 5 + 5 BPS A SIDE" : "MARKET COSTS"} · NEXT-DAY FILLS`;
+  $("#lab-eq-t").title = r && r.costs ? r.costs.name : "";
+  labPaintKv(r, stale);
+  $("#lab-sub").innerHTML = r ? labStressHtml(r) + labYearsHtml(r) : `<div class="empty">Not run on ${esc(sym)} yet.</div>`;
+  labPaintRegimes(r);
+  $("#lab-pipe-m").textContent = model ? `${labName(model).toUpperCase()} · ${sym}` : "—";
+  $("#lab-pipe").innerHTML = labPipeHtml(r, stale);
+  const pr = $("#lab-promote");
+  if (pr) { const ok = !!(r && r.passes && !stale && !LAB.tag.synthetic); pr.disabled = !ok; pr.title = ok ? "Freeze this run as a paper forward run (FWD)" : "Only a run whose gate reads PASS can be promoted"; }
+  $("#lab-why").innerHTML = ref ? `<b>Not run on ${esc(sym)}.</b> The Lab refused the symbol; nothing was counted.`
+    : labWhyHtml(r, sym, LAB.tag.synthetic || !!(r && r.data && r.data.synthetic), stale);
+  labCurves(r);
+}
+
+function labPaintKv(r, stale) {
+  const idx = !!LAB.inst && LAB.inst.kind === "index";
+  if (stale === undefined) stale = labStale(LAB.models.find((x) => x.name === LAB.sel.model), r);
+  $("#lab-kv-idx").textContent = idx ? "INDEX" : "SERIES";
+  $("#lab-kvseg").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x.dataset.v === LAB.kv));
+  const cap = $("#lab-kvcap");
+  cap.innerHTML = labKvCaption(r, LAB.inst, LAB.kv, LAB.costs);
+  cap.title = cap.textContent;
+  const box = $("#lab-kvs");
+  const tr = LAB.kv === "tradable" && r && r.tradable && r.tradable.available;
+  box.className = `kvs${LAB.kv === "tradable" && !tr ? " tr" : ""}`;
+  box.innerHTML = LAB.kv === "tradable" ? labTradableHtml(r, LAB.inst) : labKvHtml(r, stale);
+}
+
+function labPaintRegimes(r) {
+  const t = $("#lab-rg-t");
+  if (!t) return;
+  const full = r && (LAB.full.get(r.id) || LAB.curves.get(r.id));
+  const rg = full && full.regimes;
+  const mk = (rg && rg.market) || (LAB.inst && LAB.inst.market) || "";
+  t.textContent = rg && !rg.registry ? `REGIMES · NO DATED RULES FOR ${mk}` : `REGIMES · ${rg ? `${rg.registry.toUpperCase()} ` : ""}DATED RULES`;
+  const synth = r && r.data && r.data.synthetic;
+  $("#lab-rg-m").innerHTML = synth ? `<span class="down">SYNTHETIC</span>` : rg ? `${(rg.rows || []).length} SPAN${(rg.rows || []).length === 1 ? "" : "S"}` : "";
+  $("#lab-rg").innerHTML = r && !full ? `<div class="ft">reading the run's regime table…</div>` : labRegimesHtml(rg, r, LAB.inst);
+}
+
+async function labCurves(r) {
+  if (!r) return labDraw(null);
+  let c = LAB.curves.get(r.id);
+  const still = () => { const now = labRow(LAB.board, LAB.sel.model, LAB.sel.sym); return now && now.id === r.id && $("#lab-chart"); };
+  if (!c) {
+    labDraw(r, null, "LOADING CURVES");
+    try {
+      c = await getJSON(`/api/lab/curves/${encodeURIComponent(r.id)}`);
+    } catch (e) {
+      if (still()) labDraw(r, null, "CURVES DID NOT LOAD");
+      labMsg(`the equity curve did not load: ${e.message}`, "bad");
+      return;
+    }
+    LAB.curves.set(r.id, c);
+    if (LAB.curves.size > 48) LAB.curves.delete(LAB.curves.keys().next().value);
+  }
+  if (still()) { labDraw(r, c); labPaintRegimes(r); }
+}
+
+function labDraw(r, c, note = "") {
+  const host = $("#lab-chart");
+  if (!host) return;
+  const none = $("#lab-nochart");
+  const say = LAB.refused ? `${LAB.sel.sym} REFUSED · NOTHING RAN` : !r ? (LAB.sel.model ? `NOT RUN ON ${LAB.sel.sym} · PRESS RUN` : "NO MODEL SELECTED") : c ? "" : note || "NO CURVES";
+  none.hidden = !say;
+  none.textContent = say;
+  if (!LAB.chart) {
+    LAB.chart = mkChart(host, {
+      rightPriceScale: { ...chartTheme.rightPriceScale, mode: 1 },
+      timeScale: { ...chartTheme.timeScale, timeVisible: false },
+    });
+    LAB.sH = LAB.chart.addSeries(LWC.LineSeries, { color: "#63605a", lineWidth: 1, priceLineVisible: false, lastValueVisible: true });
+    LAB.sM = LAB.chart.addSeries(LWC.LineSeries, { color: "#ffa62b", lineWidth: 2, priceLineVisible: false, lastValueVisible: true });
+    LAB.chart.timeScale().subscribeVisibleTimeRangeChange(labSplit);
+    const ro = new ResizeObserver(labSplit);
+    ro.observe(host);
+    onTeardown(() => { ro.disconnect(); LAB.chart = LAB.sM = LAB.sH = LAB.cur = null; });
+  }
+  const pts = (a) => (a || []).filter(([, v]) => labNum(v) && v > 0).map(([t, v]) => ({ time: t, value: v }));
+  const eq = c ? pts(c.equity) : [];
+  LAB.cur = r && eq.length ? { split: r.split, eq } : null;
+  LAB.sH.setData(c ? pts(c.hold_equity) : []);
+  LAB.sM.setData(eq);
+  if (eq.length) LAB.chart.timeScale().fitContent();
+  const synth = LAB.tag.synthetic || !!(c && c.data && c.data.synthetic);
+  $("#lab-range").innerHTML = eq.length ? `${esc(eq[0].time)} → ${esc(eq[eq.length - 1].time)} · LOG SCALE${
+    synth ? ` · <span class="down">SYNTHETIC</span>` : ""}` : esc(note) || "—";
+  requestAnimationFrame(labSplit);
+}
+
+function labSplit() {
+  const line = $("#lab-split"), lbl = $("#lab-split-l");
+  if (!line || !lbl) return;
+  let x = null;
+  if (LAB.chart && LAB.cur) {
+    const p = LAB.cur.eq.find((q) => q.time >= LAB.cur.split);
+    if (p) x = LAB.chart.timeScale().timeToCoordinate(p.time);
+  }
+  const ok = x !== null && x !== undefined;
+  line.style.display = lbl.style.display = ok ? "" : "none";
+  if (ok) { line.style.left = x + "px"; lbl.style.left = (x - 44) + "px"; }
+}
+
+/* ---- save, run, new model ---- */
+
+async function labSaveCore(name) {
+  const code = Object.hasOwn(LAB.drafts, name) ? LAB.drafts[name] : $("#lab-code").value;
+  const r = await postJSON(`/api/lab/models/${encodeURIComponent(name)}`, { code }, "PUT");
+  const i = LAB.models.findIndex((m) => m.name === name);
+  if (i >= 0) LAB.models[i] = r.model; else LAB.models.push(r.model);
+  delete LAB.drafts[name];
+  labTake(r);
+  return r.model;
+}
+
+async function labSave() {
+  const name = LAB.sel.model;
+  if (!name || LAB.busy) return;
+  labBusy(true, `saving models/${name}.shn`);
+  let msg, kind = "";
+  try {
+    const m = await labSaveCore(name);
+    msg = `saved models/${name}.shn`;
+    if (!m.hypothesis) { msg += " · it has no hypothesis line, so RUN will refuse it"; kind = "warn"; }
+  } catch (e) {
+    msg = `not saved: ${e.message}`;
+    kind = "bad";
+  }
+  labBusy(false);
+  if (!$("#lab-code")) return;
+  labSelect(LAB.sel.model, LAB.sel.sym);
+  labMsg(msg, kind);
+}
+
+function labOffer(rs) {
+  const r = (rs || []).find((x) => x && x.split_offer);
+  return r ? { sym: r.symbol, at: r.split_offer } : null;
+}
+
+/* A model whose header writes "# bars: 1m" is a minute-bar model: the daily RUN and ROBUST
+   would ignore that header, score it on daily bars and count the trial. */
+function labMinuteOf(name) {
+  const code = Object.hasOwn(LAB.drafts, name) ? LAB.drafts[name] : (LAB.models.find((x) => x.name === name) || {}).code;
+  return s5BarsOf(code);
+}
+
+async function labMinuteRefuse(name) {
+  const b = labMinuteOf(name);
+  if (!b) return false;
+  if (Object.hasOwn(LAB.drafts, name)) {
+    try { await labSaveCore(name); } catch (e) { labMsg(`not saved: ${e.message}`, "bad"); return true; }
+    if (!$("#lab-code")) return true;
+    labSelect(name, LAB.sel.sym);
+  }
+  labMsg(`not run: ${esc(name)} writes <b># bars: ${esc(b)}</b>, a minute-bar model. The daily Lab would score it on daily bars and count the trial. <button class="tb" id="lab-tomin">OPEN IN LAB · ${esc(b.toUpperCase())}</button>`, "warn", true);
+  const btn = $("#lab-tomin");
+  if (btn) btn.onclick = () => show("lab", { symbol: LAB.sel.sym || undefined, model: name, bars: b });
+  return true;
+}
+
+async function labRun(all) {
+  const name = LAB.sel.model;
+  if (LAB.busy || (!all && !name) || LAB.refused) return;
+  if (!all && await labMinuteRefuse(name)) return;
+  const pins = (LAB.panes.pins || []).slice();
+  const syms = all ? pins : labCols();
+  if (!syms.length) { labMsg(all ? "nothing pinned: pin a symbol with + first" : "no symbol", "warn"); return; }
+  labBusy(true, all ? `running every model on ${syms.map((s) => LAB.pinLabels[s] || s).join(", ")}` : `running ${name} on ${syms.join(" and ")}`);
+  let msg = "", kind = "", offer = null;
+  try {
+    if (name && Object.hasOwn(LAB.drafts, name)) await labSaveCore(name);
+    const body = { split: LAB.split, costs: LAB.costs };
+    if (all) {
+      const ran = new Set(), sk = [];
+      for (let i = 0; i < syms.length; i += 4) {
+        const r = await postJSON("/api/lab/run_all", { ...body, symbols: syms.slice(i, i + 4) });
+        labTake(r);
+        r.ran.forEach((x) => ran.add(x));
+        sk.push(...(r.skipped || []));
+      }
+      msg = `ran ${ran.size} model${ran.size === 1 ? "" : "s"} on ${syms.length} pinned symbol${syms.length === 1 ? "" : "s"} · costs ${LAB.costs.toUpperCase()}`
+        + (sk.length ? `; skipped ${sk.map((s) => `${s.model}: ${s.error}`).join("; ")}` : "");
+      kind = sk.length ? "warn" : "";
+    } else {
+      const r = await postJSON("/api/lab/run", { ...body, model: name, symbols: syms });
+      labTake(r);
+      offer = labOffer(r.runs);
+      const n = (r.runs || []).map((x) => `${x.symbol} N=${(x.trials || {}).n}`).join(", ");
+      const tables = [...new Set((r.runs || []).map((x) => labCostShort(x.costs)))].join("; ");
+      msg = `ran ${name} · counted in the ledger (${n}) · charged ${tables}`;
+    }
+    const left = Object.keys(LAB.drafts);
+    if (left.length) { msg += ` · unsaved edits to ${left.join(", ")} were not run`; kind = "warn"; }
+  } catch (e) {
+    msg = `not run: ${e.message}`;
+    kind = "bad";
+  }
+  labBusy(false);
+  if (!$("#lab-code")) return;
+  labSelect(LAB.sel.model, LAB.sel.sym);
+  if (kind !== "bad") labRbLoad(LAB.sel.model, LAB.sel.sym, true);
+  if (offer) labOfferMsg(msg, offer);
+  else labMsg(msg, kind);
+}
+
+function labOfferMsg(msg, offer) {
+  labMsg(`${esc(msg)} · <b>${esc(offer.sym)}</b> has too little history before ${esc(LAB.split)} to search on. <button class="tb" id="lab-offer">SPLIT AT ${esc(offer.at)}</button> leaves enough on both sides; a new split is a new trial.`, "warn", true);
+  const b = $("#lab-offer");
+  if (b) b.onclick = () => { LAB.split = offer.at; labMsg(`split ${offer.at} for the next RUN and ROBUST: a new trial on every symbol it runs`, "warn"); };
+}
+
+function labNewDraft(base = "model") {
+  let k = 1, name = `${base}_${k}`;
+  while (LAB.models.some((m) => m.name === name)) name = `${base}_${++k}`;
+  LAB.models.push({ name, code: LAB_NEW, hypothesis: null, params: null, lint: [], draft: true });
+  LAB.drafts[name] = LAB_NEW;
+  labSelect(name, LAB.sel.sym);
+  labMsg(`new model ${name} on ${LAB.sel.sym}: write the hypothesis for ${LAB.sel.sym} first, then SAVE`, "warn");
+  const ta = $("#lab-code");
+  if (ta) { ta.focus(); ta.setSelectionRange(14, 14); }
+}
+
+function labNewModel(tpl) {
+  const code0 = typeof tpl === "string" ? tpl : LAB_NEW;
+  const box = $("#lab-new");
+  if (!box || box.querySelector("input")) return;
+  box.innerHTML = `<input class="lab-newin" placeholder="name: a-z 0-9 _" maxlength="40" spellcheck="false">`;
+  const inp = box.querySelector("input");
+  const done = () => { box.textContent = "+ NEW MODEL"; };
+  inp.focus();
+  inp.addEventListener("blur", () => setTimeout(done, 0));
+  inp.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") return done();
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const name = inp.value.trim();
+    if (!/^[a-z0-9_]{1,40}$/.test(name)) { labMsg("model name: 1 to 40 lowercase letters, digits or _", "bad"); return; }
+    if (!LAB.models.some((m) => m.name === name)) {
+      LAB.models.push({ name, code: code0, hypothesis: null, params: null, lint: [], draft: true });
+      LAB.drafts[name] = code0;
+    }
+    done();
+    labSelect(name, LAB.sel.sym);
+    labMsg(`new model ${name}: write the hypothesis first, then SAVE`, "warn");
+    const ta = $("#lab-code");
+    ta.focus();
+    ta.setSelectionRange(14, 14);
+  });
+}
+
+/* ---------- LAB robustness: tab, ROBUST with a confirm, latest saved run ---------- */
+
+const labRbKey = (m, s) => `${m}|${s}`;
+
+function labRbState() {
+  return LAB.rob.get(labRbKey(LAB.sel.model, LAB.sel.sym)) || null;
+}
+
+function labRbRes() {
+  const st = labRbState();
+  return st && st.res ? st.res : null;
+}
+
+function labRbTake(resp) {
+  const res = resp.robustness;
+  return { res, synthetic: !!resp.synthetic || !!((res && res.data) || {}).synthetic,
+           note: resp.data_note || ((res && res.data) || {}).note || "", prov: resp.prov || null };
+}
+
+async function labRbLoad(model, sym, force) {
+  if (!model || LAB.refused) return;
+  const k = labRbKey(model, sym), had = LAB.rob.get(k);
+  if (had && !force && (had.res || had.none || had.loading)) return;
+  if (!had || !had.res) LAB.rob.set(k, { loading: true });
+  if (labRbKey(LAB.sel.model, LAB.sel.sym) === k) labRbPaint();
+  let next;
+  try {
+    next = labRbTake(await getJSON(`/api/lab/robustness/${encodeURIComponent(model)}/${encodeURIComponent(sym)}`));
+  } catch (e) {
+    next = /no robustness run/i.test(e.message) ? { none: true } : had && had.res ? had : { err: e.message };
+  }
+  LAB.rob.set(k, next);
+  if (labRbKey(LAB.sel.model, LAB.sel.sym) === k && $("#lab-rb")) labRbPaint();
+}
+
+function labRbWire(view) {
+  const root = view.querySelector(".lab"), tip = $("#lab-tip");
+  root.addEventListener("mouseover", (ev) => {
+    const t = ev.target.closest("[data-tip],[data-tip-k]");
+    if (!t) { tip.style.display = "none"; return; }
+    const k = t.dataset.tipK, txt = t.dataset.tip || (LAB_RB_TIPS[k] ? LAB_RB_TIPS[k](labRbRes()) : "");
+    if (!txt) { tip.style.display = "none"; return; }
+    tip.textContent = txt;
+    tip.style.display = "block";
+  });
+  root.addEventListener("mousemove", (ev) => {
+    if (tip.style.display !== "block") return;
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = ev.clientX + 14, y = ev.clientY + 14;
+    if (x + w > innerWidth - 6) x = ev.clientX - w - 12;
+    if (y + h > innerHeight - 6) y = ev.clientY - h - 12;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  });
+  root.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+  root.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-robust]");
+    if (b && !b.disabled) labRobust();
+  });
+  $("#lab-robust").onclick = () => labRobust();
+  document.querySelectorAll("#lab-tabs button[data-tab]").forEach((b) => { b.onclick = () => labTab(b.dataset.tab); });
+  let rz = 0;
+  const ro = new ResizeObserver(() => {
+    cancelAnimationFrame(rz);
+    rz = requestAnimationFrame(() => { const e = labRbRes(); if (e && LAB.tab === "rb" && $("#lab-rb")) labRbDraw(e, true); });
+  });
+  ro.observe($("#lab-rb"));
+  onTeardown(() => { ro.disconnect(); labRbDispose(); labRbDisarm(); });
+  labTabSet();
+}
+
+function labTabSet() {
+  document.querySelectorAll("#lab-tabs button[data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === LAB.tab));
+  const eq = $("#lab-eq"), rb = $("#lab-rb"), root = $(".lab");
+  if (!eq || !rb) return;
+  eq.hidden = LAB.tab !== "eq" || !!LAB.refused;
+  rb.hidden = LAB.tab !== "rb" || !!LAB.refused;
+  root.classList.toggle("rbt", LAB.tab === "rb");
+  if (LAB.tab !== "rb" || LAB.refused) labRbDispose();
+}
+
+function labTab(t) {
+  if (t === LAB.tab) return;
+  LAB.tab = t;
+  labTabSet();
+  if (t === "rb") {
+    labRbPaint();
+    labRbLoad(LAB.sel.model, LAB.sel.sym, true);
+  } else {
+    requestAnimationFrame(labSplit);
+  }
+}
+
+function labRbDispose() {
+  if (LAB.v3) { try { LAB.v3.dispose(); } catch {} LAB.v3 = null; }
+  if (LAB.wfChart) { try { LAB.wfChart.remove(); } catch {} LAB.wfChart = null; }
+}
+
+function labRbPaint() {
+  if (!$("#lab-rb")) return;
+  const st = labRbState(), e = st && st.res ? st.res : null;
+  const m = LAB.models.find((x) => x.name === LAB.sel.model), stale = !!e && labStale(m, e);
+  const synth = !!(st && st.synthetic);
+  $("#lab-ledger").innerHTML = labLedgerHtml(LAB.board, LAB.sel, LAB.models, e, labCols());
+  const fn = labFunnelHtml(e, stale, LAB.sel);
+  $("#lab-fn-m").innerHTML = fn.meta + (e && st.prov ? ` ${iM(st.prov, "ROBUSTNESS")}` : "");
+  $("#lab-fn").innerHTML = LAB.refused ? `<div class="fn-empty">Nothing to check: ${esc(LAB.sel.sym)} never loaded.</div>` : fn.body;
+  const vd = $("#lab-vd");
+  vd.hidden = !e;
+  vd.innerHTML = labRbVerdictHtml(e, stale);
+  $("#lab-tm").innerHTML = LAB.refused ? "REFUSED · NOTHING RAN" : st && st.loading ? "READING THE LATEST ROBUSTNESS RUN" : labRbMeta(e, synth, stale);
+  labRbArmLabel();
+  if (LAB.tab !== "rb" || LAB.refused) return;
+  labRbDispose();
+  const host = $("#lab-rb");
+  if (!e) {
+    host.innerHTML = labRbEmptyHtml(st, LAB.sel);
+    labRbArmLabel();
+    if (LAB.busy) host.querySelectorAll(".lab-robust").forEach((b) => { b.disabled = true; });
+    return;
+  }
+  const want = LAB.cross && e.cross && e.cross.symbol !== LAB.cross ? LAB.cross : null;
+  host.innerHTML = labRbHtml(e, { dim: LAB.dim, show3: LAB.show3, stale, synthetic: synth, note: st.note,
+                                  cross: want, crossRow: want ? labRow(LAB.board, e.model, want) : null });
+  host.querySelectorAll("#lab-dim button").forEach((b) => {
+    b.onclick = () => { if (b.disabled || LAB.dim === b.dataset.d) return; LAB.dim = b.dataset.d; labRbPaint(); };
+  });
+  const t3 = host.querySelector("#lab-v3 .v3-t button");
+  if (t3) t3.onclick = () => { LAB.show3 = !LAB.show3; labRbPaint(); };
+  labPanesApply();
+  labRbDraw(e, false);
+}
+
+function labRbSvg(sel, fn) {
+  const el = $(sel);
+  if (!el) return;
+  const W = Math.max(10, el.clientWidth), H = Math.max(10, el.clientHeight);
+  el.innerHTML = fn(W, H);
+}
+
+function labRbDraw(e, resize) {
+  const g = e.grid;
+  if (g && LAB.dim === "2d") {
+    const lim = labMapLim(g);
+    labRbSvg("#lab-hm-b", (W, H) => labHeatSvg(W, H, g.build_sharpe, "build", g, lim));
+    labRbSvg("#lab-hm-t", (W, H) => labHeatSvg(W, H, g.test_sharpe, "test", g, lim));
+  }
+  if (e.trade_mc && e.trade_mc.equity && $("#lab-mc-c")) {
+    labRbSvg("#lab-mc-c", (W, H) => labMcSvg(e.trade_mc, W, H, e.currency));
+    labRbSvg("#lab-mc-d", (W) => labDdSvg(e.trade_mc, W));
+  }
+  if ($("#lab-re-c")) labRbSvg("#lab-re-c", (W, H) => labReSvg(e.random_entry, W, H));
+  if ($("#lab-jt-c")) labRbSvg("#lab-jt-c", (W, H) => labJtSvg(e, W, H));
+  if ($("#lab-pbo-c")) labRbSvg("#lab-pbo-c", (W, H) => labPboSvg(e.pbo, W, H));
+  if (resize) return;
+  if (g && LAB.dim === "3d") labRbMount3d(g);
+  labRbWfChart(e);
+}
+
+function labRbMount3d(g) {
+  const host = $("#lab-v3h");
+  if (!host) return;
+  if (!window.Viz3D || !window.Viz3D.mountSharpeSurface) {
+    host.innerHTML = `<div class="na" style="height:100%;align-items:center">3D module not loaded</div>`;
+    setTimeout(() => { if (window.Viz3D && LAB.tab === "rb" && LAB.dim === "3d" && $("#lab-v3h")) labRbPaint(); }, 300);
+    return;
+  }
+  const T = (M) => g.ys.map((_, j) => g.xs.map((_, i) => M[i][j]));
+  const surfaces = [{ grid: T(g.build_sharpe), solid: true }];
+  if (LAB.show3) surfaces.push({ grid: T(g.test_sharpe), solid: false });
+  LAB.v3 = window.Viz3D.mountSharpeSurface(host, {
+    xs: g.xs, zs: g.ys, surfaces, xLabel: g.x.toUpperCase(), zLabel: g.y.toUpperCase(),
+    marks: [{ i: g.default.i, j: g.default.j, color: 0xffa62b, label: "AS WRITTEN" },
+            { i: g.peak.i, j: g.peak.j, color: 0x5fa8dc, label: "BUILD PEAK" }],
+  });
+}
+
+function labRbWfChart(e) {
+  const host = $("#lab-wfc"), d = (((e.walk_forward || {}).rolling) || {}).default;
+  if (!host || !d) return;
+  LAB.wfChart = LWC.createChart(host, {
+    autoSize: true,
+    layout: { background: { type: "solid", color: "transparent" }, textColor: "#63605a", fontSize: 9, fontFamily: "'SF Mono', ui-monospace, Menlo, monospace", attributionLogo: false },
+    grid: { vertLines: { visible: false }, horzLines: { color: "rgba(255,255,255,0.035)" } },
+    rightPriceScale: { visible: false, mode: 1, scaleMargins: { top: 0.22, bottom: 0.04 } },
+    timeScale: { borderVisible: false, fixLeftEdge: true, fixRightEdge: true },
+    crosshair: { vertLine: { color: "rgba(240,168,38,0.45)", labelBackgroundColor: "#3a2c0c" }, horzLine: { visible: false, labelVisible: false } },
+    handleScroll: false, handleScale: false,
+  });
+  const pts = (a) => (a || []).filter(([, v]) => labNum(v) && v > 0).map(([t, v]) => ({ time: t, value: v }));
+  const hold = pts(d.hold_equity);
+  if (hold.length) {
+    LAB.wfChart.addSeries(LWC.LineSeries, { color: "#63605a", lineWidth: 1, priceLineVisible: false, lastValueVisible: false }).setData(hold);
+  }
+  LAB.wfChart.addSeries(LWC.LineSeries, { color: "#ffa62b", lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false }).setData(pts(d.equity));
+  LAB.wfChart.timeScale().fitContent();
+}
+
+function labRbArmLabel() {
+  const key = labRbKey(LAB.sel.model, LAB.sel.sym), on = !!LAB.arm && LAB.arm.key === key;
+  document.querySelectorAll(".lab .lab-robust").forEach((b) => {
+    b.classList.toggle("arm", on);
+    b.textContent = on ? "CONFIRM ROBUST" : "ROBUST";
+    b.disabled = LAB.busy || !LAB.sel.model || !!LAB.refused;
+  });
+  const run = $("#lab-run");
+  if (run) run.disabled = LAB.busy || !!LAB.refused;
+}
+
+function labRbDisarm() {
+  if (!LAB.arm) return;
+  clearTimeout(LAB.arm.timer);
+  const said = LAB.arm.text;
+  LAB.arm = null;
+  const msg = $("#lab-msg");
+  if (msg && msg.textContent === said) labMsg("");
+  labRbArmLabel();
+}
+
+async function labRobust() {
+  const name = LAB.sel.model, sym = LAB.sel.sym, key = labRbKey(name, sym);
+  if (!name || LAB.busy || LAB.refused) return;
+  if (await labMinuteRefuse(name)) { labRbDisarm(); return; }
+  if (!LAB.arm || LAB.arm.key !== key || Object.hasOwn(LAB.drafts, name)) {
+    labRbDisarm();
+    if (Object.hasOwn(LAB.drafts, name)) {
+      labBusy(true, `saving models/${name}.shn`);
+      try { await labSaveCore(name); } catch (e) { labBusy(false); labMsg(`not saved: ${e.message}`, "bad"); return; }
+      labBusy(false);
+      if (!$("#lab-code")) return;
+      labSelect(name, sym);
+    }
+    const m = LAB.models.find((x) => x.name === name);
+    const text = `${labRbPlan(m, sym, LAB.cross).text} Costs ${LAB.costs.toUpperCase()}.`;
+    LAB.arm = { key, text, timer: setTimeout(labRbDisarm, 15000) };
+    labMsg(text, "warn");
+    labRbArmLabel();
+    return;
+  }
+  labRbDisarm();
+  labBusy(true, `robustness: searching ${name} on ${sym}, then the cross-check ${LAB.cross || ""}`);
+  let msg = "", kind = "";
+  try {
+    const r = await postJSON("/api/lab/robustness", { model: name, symbol: sym, cross: LAB.cross || null,
+                                                       split: LAB.split, costs: LAB.costs });
+    const got = labRbTake(r), res = got.res;
+    LAB.rob.set(labRbKey(res.model, res.symbol), got);
+    labTake(await getJSON("/api/lab/board"));
+    const ta = res.trials_added || {}, own = ta[res.symbol] || {};
+    const other = Object.keys(ta).filter((s) => s !== res.symbol)
+      .map((s) => `+${ta[s].after - ta[s].before} on ${s}`).join(", ");
+    msg = `robustness on ${res.symbol}: ${res.verdict} · +${own.after - own.before} trials on ${res.symbol}`
+      + `${other ? `, ${other}` : ""} · ${labNum((res.seconds || {}).total) ? res.seconds.total.toFixed(2) : "—"} s`;
+    if (got.synthetic) { msg += " · synthetic prices"; kind = "warn"; }
+  } catch (e) {
+    msg = `robustness not run: ${e.message}`;
+    kind = "bad";
+  }
+  labBusy(false);
+  if (!$("#lab-code")) return;
+  LAB.tab = "rb";
+  labTabSet();
+  labSelect(LAB.sel.model, LAB.sel.sym);
+  labMsg(msg, kind);
+}
+
+/* ---- command verbs: LAB SYM [model] [vs SYM], ROBUST, RUN / RUN ALL, and the old BT/WF/MC/BTL/SWARM ---- */
+
+function labCommand(args, o = {}) {
+  args = [...(args || [])];
+  let bars = null;
+  const bi = args.findIndex((t) => /^--bars(=|$)/i.test(t));
+  if (bi >= 0) {
+    const eq = String(args[bi]).split("=")[1];
+    bars = String(eq || args[bi + 1] || "").toLowerCase();
+    args.splice(bi, eq ? 1 : 2);
+    if (!s5BarsOk(bars, LI.bars)) { toast(`--bars takes ${["1d", ...(LI.bars.length ? LI.bars : S5_BARS.slice(1))].join(", ")} (got "${bars}")`, "err"); return null; }
+  }
+  const p = labParseCmd(args, LAB.models);
+  const inMin = state.view === "lab" && !!$("#li-root");
+  if (bars && bars !== (inMin ? LAB.bars : "1d")) {
+    show("lab", { symbol: p.symbol || undefined, model: p.model, bars });
+    return p;
+  }
+  if (inMin) {
+    if (!p.symbol) { if (p.model) liSelect(p.model); return p; }
+    show("lab", { symbol: p.symbol, model: p.model, bars: LAB.bars });
+    return p;
+  }
+  if (state.view === "lab" && $("#lab-code")) {
+    if (p.symbol) {
+      labSetSym(p.symbol, { model: p.model, cross: p.cross }).then(() => { if (o.robust && LAB.sel.model) labRobust(); });
+      return p;
+    }
+    const go = async () => {
+      if (p.cross) await labSetCross(p.cross);
+      if (p.model) { const m = await labResolveModel(p.model); if (m) labSelect(m, LAB.sel.sym); }
+      if (o.robust && LAB.sel.model) labRobust();
+    };
+    go();
+    return p;
+  }
+  show("lab", { symbol: p.symbol || undefined, model: p.model, cross: p.cross, robust: !!o.robust });
+  return p;
+}
+
+function labRunCmd(args) {
+  if (state.view === "lab" && $("#li-root")) { liRun(); return; }
+  if (state.view === "optlab" && $("#ol-root")) { olRun(); return; }
+  if (state.view !== "lab" || !$("#lab-code")) { toast("RUN works in the Lab: type LAB first", "err"); return; }
+  labRun((args || []).some((t) => /^all$/i.test(t)));
+}
+
+function labMoved(cmd, args) {
+  toast(`${cmd.toUpperCase()} has moved to the Lab: models are scored there with the gate, and ROBUST does the walk-forward, Monte Carlo and settings search. The rule builder stays as BLD.`);
+  labCommand(args);
+}
+/* ---- end command verbs ---- */
+
+/* ---------- STAGE 5: OPT LAB (options lab), LAB on minute bars, FWD (paper forward runs).
+   Every figure comes from the API; anything non-finite prints as "—". ---------- */
+
+const S5_LIFT_START = true;
+const S5_MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const s5ok = (v) => v !== null && v !== undefined && v !== "" && typeof v !== "boolean" && Number.isFinite(+v);
+const s5sg = (v, sign) => (v < 0 ? "−" : sign && v > 0 ? "+" : "");
+const s5f = (v, d = 2, sign = false) => (s5ok(v) ? s5sg(+v, sign) + Math.abs(+v).toFixed(d) : "—");
+const s5glyph = (ccy) => LAB_GLYPH[ccy] || (ccy ? `${ccy} ` : "");
+const s5money = (v, ccy, sign = false) => (s5ok(v)
+  ? s5sg(+v, sign) + s5glyph(ccy) + Math.round(Math.abs(+v)).toLocaleString(ccy === "INR" ? "en-IN" : "en-US") : "—");
+const s5pct = (v, d = 1, sign = false) => (s5ok(v) ? s5sg(+v, sign) + Math.abs(v * 100).toFixed(d) + "%" : "—");
+const s5cls = (v) => (!s5ok(v) ? "" : v < 0 ? "neg" : v > 0 ? "pos" : "");
+const s5ord = (n) => { const r = Math.round(n), s = ["th", "st", "nd", "rd"], v = r % 100; return r + (s[(v - 20) % 10] || s[v] || s[0]); };
+const s5dmy = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || "")); return m ? `${m[3]}-${S5_MON[+m[2] - 1]}-${m[1]}` : "—"; };
+const s5name = (m) => String(m || "").replace(/^\d+_/, "").replace(/_/g, " ");
+
+function s5k(v, ccy) {
+  if (!s5ok(v)) return "—";
+  const a = Math.abs(v), g = s5glyph(ccy), sg = v < 0 ? "−" : "";
+  const u = ccy === "INR" ? [[1e7, "Cr"], [1e5, "L"], [1e3, "k"]] : [[1e9, "B"], [1e6, "M"], [1e3, "k"]];
+  const hit = u.find(([d]) => a >= d);
+  return sg + g + (hit ? (a / hit[0]).toFixed(hit[1] === "k" ? 0 : 1) + hit[1] : String(Math.round(a)));
+}
+
+function s5scale(d0, d1, r0, r1) { return (v) => r0 + ((v - d0) / ((d1 - d0) || 1)) * (r1 - r0); }
+
+function s5ticks(lo, hi, n = 4) {
+  const span = hi - lo || 1, mag = 10 ** Math.floor(Math.log10(span / n));
+  const st = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => span / s <= n + 1) || span / n;
+  const out = [];
+  for (let v = Math.ceil(lo / st) * st; v <= hi + 1e-9; v += st) out.push(+v.toFixed(10));
+  return out;
+}
+
+function s5spark(vals, now) {
+  const v = vals.filter(Number.isFinite);
+  if (v.length < 2) return "";
+  const lo = Math.min(...v), hi = Math.max(...v), W = 100, H = 16;
+  const x = (i) => (i / (vals.length - 1)) * W, y = (a) => H - 1 - ((a - lo) / ((hi - lo) || 1)) * (H - 2);
+  const d = vals.map((a, i) => (Number.isFinite(a) ? `${i ? "L" : "M"}${x(i).toFixed(1)},${y(a).toFixed(1)}` : "")).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="#63605a" stroke-width="1" vector-effect="non-scaling-stroke"/><circle cx="${W}" cy="${y(now).toFixed(1)}" r="1.6" fill="#ffa62b"/></svg>`;
+}
+
+function s5heat(v, lim) {
+  const t = Math.max(-1, Math.min(1, v / (lim || 1))), a = [0x1a, 0x1c, 0x20], c = t >= 0 ? [0x23, 0xd1, 0x8b] : [0xff, 0x5c, 0x5c];
+  const u = Math.pow(Math.abs(t), 0.7);
+  return `rgb(${a.map((x, k) => Math.round(x + (c[k] - x) * u * 0.85)).join(",")})`;
+}
+
+/* The last year of a daily series ending at its last finite value: the window, today's value
+   and the share of the window at or below it. */
+function s5window(dates, vals, days = 365) {
+  let last = -1;
+  for (let i = vals.length - 1; i >= 0; i--) if (s5ok(vals[i])) { last = i; break; }
+  if (last < 0) return null;
+  const end = Date.parse(dates[last]), from = end - days * 864e5, w = [];
+  let first = null;
+  for (let i = 0; i <= last; i++) {
+    const t = Date.parse(dates[i]);
+    if (t > from && s5ok(vals[i])) { w.push(+vals[i]); if (!first) first = dates[i]; }
+  }
+  const now = +vals[last];
+  return { vals: w, now, date: dates[last], first, n: w.length, pct: (100 * w.filter((x) => x <= now).length) / w.length };
+}
+
+/* SABR rows per fitted expiry from the API's grid, each row cut to the k range that expiry
+   quotes (the API's k_min/k_max), so the mesh never shows the model where the market has no
+   price. Older responses without the range fall back to the quoted points. */
+function s5Surface(S, maxDte = 100) {
+  const be = ((S && S.grid) || {}).by_expiry || { k: [], dte: [], iv: [] };
+  const fitted = ((S && S.expiries) || []).filter((e) => e.fit).sort((a, b) => a.t - b.t);
+  const pts = (S && S.points) || [];
+  const rng = {};
+  pts.forEach((p) => { const r = rng[p.expiry] || (rng[p.expiry] = [Infinity, -Infinity]); r[0] = Math.min(r[0], p.k); r[1] = Math.max(r[1], p.k); });
+  const xs = be.k || [];
+  const named = Array.isArray(be.expiry) && be.expiry.length === (be.iv || []).length;
+  const rows = (named ? be.expiry : fitted.map((e) => e.expiry)).map((ex, j) => {
+    const e = fitted.find((x) => x.expiry === ex);
+    if (!e) return null;
+    const lo = s5ok((be.k_min || [])[j]) ? be.k_min[j] : s5ok(e.k_min) ? e.k_min : (rng[ex] || [Infinity])[0];
+    const hi = s5ok((be.k_max || [])[j]) ? be.k_max[j] : s5ok(e.k_max) ? e.k_max : (rng[ex] || [0, -Infinity])[1];
+    const iv = ((be.iv || [])[j] || []).map((v, i) => (s5ok(v) && xs[i] >= lo - 1e-9 && xs[i] <= hi + 1e-9 ? v * 100 : null));
+    return { e, iv, lo, hi };
+  }).filter((r) => r && r.iv.filter(s5ok).length >= 2).sort((a, b) => a.e.t - b.e.t);
+  let front = rows.filter((r) => r.e.dte <= maxDte);
+  if (front.length < 2) front = rows.slice(0, 2);
+  const raw = front.map((r) => {
+    const ps = pts.filter((p) => p.expiry === r.e.expiry);
+    return { dte: r.e.dte, expiry: r.e.expiry, k: ps.map((p) => p.k), iv: ps.map((p) => p.iv * 100) };
+  });
+  return { xs, zs: front.map((r) => r.e.dte), mesh: front.map((r) => r.iv), raw, rows: front,
+           fitted, refused: ((S && S.expiries) || []).filter((e) => !e.fit), beyond: rows.length - front.length };
+}
+
+const S5_FIGS = [["ATM IV · 30D", "atm_iv_30d", "%"], ["RISK REV · 25Δ", "rr25_30d", ""],
+                 ["BUTTERFLY · 25Δ", "bf25_30d", ""], ["TERM · 60D−30D", "term_slope_30_60", ""]];
+
+function s5Figs(H) {
+  return S5_FIGS.map(([label, key, u]) => ({
+    label, key, u, def: ((H && H.definitions) || {})[key] || "",
+    w: H && Array.isArray(H[key]) ? s5window(H.dates || [], H[key].map((v) => (s5ok(v) ? v * 100 : null))) : null,
+  }));
+}
+
+function s5FigsHtml(figs, why = "", wait = false) {
+  return figs.map((x) => {
+    if (wait) return `<div><span class="k">${x.label}</span><span class="v nd">···</span><span class="s s5-wait in">reading a year of history</span></div>`;
+    if (!x.w) return `<div data-tip="${esc(x.def || why)}"><span class="k">${x.label}</span><span class="v nd">NO DATA</span><span class="s">${esc(why || x.def)}</span></div>`;
+    return `<div data-tip="${esc(`${x.def} · percentile over ${x.w.n} sessions from ${x.w.first} to ${x.w.date}`)}"><span class="k">${x.label}</span>`
+      + `<span class="v">${s5f(x.w.now, 2, x.key !== "atm_iv_30d")}${x.u}</span><span class="s">${s5ord(x.w.pct)} PCT · 1Y</span>${s5spark(x.w.vals, x.w.now)}</div>`;
+  }).join("");
+}
+
+function s5SurfVerdict(figs) {
+  const g = Object.fromEntries(figs.map((x) => [x.key, x.w]));
+  const word = (p, hi, lo, mid) => (p >= 70 ? hi : p <= 30 ? lo : mid);
+  const atm = g.atm_iv_30d, rr = g.rr25_30d, sl = g.term_slope_30_60, v = [];
+  if (atm) v.push(`30-day vol is <b class="am">${word(atm.pct, "high", "low", "middling")}</b> for the year`);
+  if (rr) v.push(rr.now < 0 ? `puts priced over calls, skew <b class="am">${word(rr.pct, "flatter", "steeper", "about usual")}</b>${rr.pct >= 70 || rr.pct <= 30 ? " than usual" : ""}` : "calls priced over puts");
+  if (sl) v.push(sl.now < 0 ? `the curve is <b class="am">inverted</b> (60-day below 30-day)` : "the curve slopes up");
+  return v.length ? v.join("; ").replace(/^./, (c) => c.toUpperCase()) + "." : "";
+}
+
+/* Today's position of an option model, picked from the day's quotes the way the runner picks
+   them: expiry nearest the entry DTE, ATM = quoted strike nearest the forward, else by delta. */
+function s5Legs(spec, S) {
+  const st = spec.structure, s = spec.strikes || {}, sign = spec.side === "short" ? -1 : 1, want = (spec.entry || {}).dte;
+  const ex = ((S && S.expiries) || []).filter((e) => e.dte >= 1 && s5ok(e.forward));
+  if (!ex.length) return { error: "no expiry with a forward on this day" };
+  const near = ex.reduce((a, e) => (Math.abs(e.dte - want) < Math.abs(a.dte - want) ? e : a));
+  const P = (e, right) => (S.points || []).filter((p) => p.expiry === e.expiry && (!right || p.right === right));
+  const close = (ps, f) => (ps.length ? ps.reduce((a, p) => (f(p) < f(a) ? p : a)).strike : null);
+  const atm = (e) => close(P(e), (p) => Math.abs(p.strike - e.forward));
+  const pick = (e, right, d, pts) => {
+    const sg = right === "CE" ? 1 : -1;
+    if (s.by === "points") return close(P(e, right), (p) => Math.abs(p.strike - (e.forward + sg * (pts || 0))));
+    return close(P(e, right).filter((p) => s5ok(p.delta)), (p) => Math.abs(p.delta - sg * d));
+  };
+  const wing = (e, right, k) => {
+    const sg = right === "CE" ? 1 : -1, ps = P(e, right).filter((p) => sg * (p.strike - k) > 0);
+    if (s5ok(s.wing_points)) return close(ps, (p) => Math.abs(p.strike - (k + sg * s.wing_points)));
+    return close(ps.filter((p) => s5ok(p.delta)), (p) => Math.abs(p.delta - sg * s.wing_delta));
+  };
+  const iv = (e, k, right) => { const ps = P(e).filter((p) => p.strike === k); const p = ps.find((q) => q.right === right) || ps[0]; return p ? p.iv : null; };
+  const leg = (e, right, k, qty) => ({ expiry: e.expiry, right, strike: k, qty, dte: e.dte, forward: e.forward, iv: iv(e, k, right) });
+  let legs = null;
+  if (st === "straddle") { const k = atm(near); legs = k == null ? null : [leg(near, "CE", k, sign), leg(near, "PE", k, sign)]; }
+  else if (st === "strangle" || st === "iron_condor") {
+    const kc = pick(near, "CE", s.delta, s.points), kp = pick(near, "PE", s.delta, s.points);
+    legs = kc == null || kp == null || kc <= kp ? null : [leg(near, "CE", kc, sign), leg(near, "PE", kp, sign)];
+    if (legs && st === "iron_condor") {
+      const wc = wing(near, "CE", kc), wp = wing(near, "PE", kp);
+      legs = wc == null || wp == null ? null : [...legs, leg(near, "CE", wc, -sign), leg(near, "PE", wp, -sign)];
+    }
+  } else if (st === "vertical") {
+    const r = s.right, k = pick(near, r, s.delta, s.points), w = k == null ? null : wing(near, r, k);
+    legs = w == null ? null : [leg(near, r, k, sign), leg(near, r, w, -sign)];
+  } else if (st === "calendar") {
+    const far = ex.filter((e) => e.dte > near.dte);
+    const x = far.length ? far.reduce((a, e) => (Math.abs(e.dte - s.far_dte) < Math.abs(a.dte - s.far_dte) ? e : a)) : null;
+    const k = x ? atm(near) : null;
+    legs = k == null ? null : [leg(near, s.right, k, -sign), leg(x, s.right, k, sign)];
+  }
+  if (!legs) return { error: `no ${st.replace("_", " ")} could be picked from the ${S.date} quotes` };
+  const ks = [...new Set(legs.map((l) => l.strike))].map((k) => k.toLocaleString("en-US"));
+  return { legs, expiry: near.expiry, dte: near.dte, forward: near.forward,
+           desc: `${spec.side} ${st.replace("_", " ")} ${ks.join("/")}`.toUpperCase() };
+}
+
+function s5Days(dte) {
+  const n = Math.max(0, Math.floor(dte));
+  if (n <= 10) return Array.from({ length: n + 1 }, (_, i) => i);
+  return [...new Set(Array.from({ length: 11 }, (_, i) => Math.round((i * n) / 10)))];
+}
+
+/* The newest run that matches: the API lists runs in file order (oldest first) and a new run
+   is appended; ISO stamps compare as text, and a tie goes to the later entry. */
+function s5Latest(runs, pred) {
+  let best = null;
+  (runs || []).forEach((r) => { if (pred(r) && (!best || String(r.ts || "") >= String(best.ts || ""))) best = r; });
+  return best;
+}
+
+/* A stored minute-bar run with today's verdict: the list row is re-judged at the shared trial
+   count, the stored record is not. Today's DSR, PASS and N replace the at-run ones, which are
+   kept; a run with no saved returns to re-judge keeps its own and says so. */
+function s5Rejudge(rec, hit) {
+  if (!rec || !hit || !hit.trials) return rec;
+  const at = { dsr: rec.dsr, passes: !!rec.passes, trials: rec.trials || {} };
+  if (!s5ok(hit.dsr)) return { ...rec, at_run: { ...at, only: true } };
+  return { ...rec, dsr: hit.dsr, passes: !!hit.passes, trials: hit.trials, at_run: at };
+}
+
+/* What the verdict line says about the gate when the stored words were written at an older
+   trial count: today's count rules, the at-run words are named as such. */
+function s5WhyNow(r) {
+  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
+  const A = r.at_run, n = (r.trials || {}).n, n0 = A && (A.trials || {}).n;
+  if (!A || A.only || n === n0 || r.passes) return why;
+  const keep = A.passes ? [] : why.split(/;\s*(?:and\s+)?/).filter((x) => x && !/sharpe does not survive/i.test(x));
+  const dsr = s5ok(r.dsr) && r.dsr > 0.95 ? [] : [`the deflated Sharpe ${s5f(r.dsr, 2)} is under the 0.95 bar at today's ${n ?? "—"} trials (${s5f(A.dsr, 2)} at ${n0 ?? "—"} when run)`];
+  return [...keep, ...dsr].join("; and ") || why;
+}
+
+const S5_BARS = ["1d", "1m", "5m", "15m", "30m"];
+const s5BarsOk = (b, offered) => ["1d", ...((offered || []).length ? offered : S5_BARS.slice(1))].includes(String(b || "").toLowerCase());
+const s5BarsOf = (code) => { const b = String(s5Directive(code, "bars") || "").toLowerCase(); return b && b !== "1d" ? b : null; };
+
+function s5StratParts(r, ccy, atRun = false) {
+  const b = r.build || {}, t = r.test || {};
+  const sum = (a, k) => { const v = [b, t].map((x) => (x[a] || {})[k]).filter(s5ok); return v.length ? v.reduce((p, q) => p + q, 0) : null; };
+  const trades = [b.trades, t.trades].filter(s5ok).reduce((p, q) => p + q, 0);
+  const net = sum("close", "pnl"), sp = sum("spread", "pnl");
+  const used = (r.fills || {}).used || {}, nAll = Object.values(used).reduce((p, q) => p + q, 0);
+  const nAss = Object.entries(used).filter(([k]) => /^assumed/i.test(k)).reduce((p, [, v]) => p + v, 0);
+  const yrs = (r.per_year || []).map((y) => y.return).filter(s5ok);
+  const roc = yrs.length ? yrs.reduce((p, q) => p + q, 0) / yrs.length : null;
+  const basis = ((r.trades || [])[0] || {}).capital_basis || "";
+  const share = /(\d+(?:\.\d+)?)%\s+of the underlying notional/i.exec(basis);
+  const bLbl = (/notional/i.test(basis) ? (share ? `ON ${share[1]}% OF NOTIONAL` : "ON NOTIONAL") : /premium/i.test(basis) ? "ON PREMIUM AT RISK"
+    : /max loss/i.test(basis) ? "ON STATED MAX LOSS" : "BASIS NOT STATED") + (/^assumed/i.test(basis) ? " · ASSUMED BASIS" : "");
+  const pass = r.gate === "PASS";
+  const n = (r.trials || {}).n;
+  const why = String(r.verdict || "").replace(/^[a-z ]+:\s*/i, "").replace(/\s*\[[^\]]*\]\s*$/, "");
+  let said = "";
+  if (s5ok(net)) {
+    const spW = nAll && nAss === nAll ? "an assumed spread" : "the spread";
+    said = net >= 0 ? `It made money on closing prices${s5ok(sp) ? (sp >= 0 ? ` and still does after ${spW}` : ` but not after ${spW}`) : ""}`
+      : `It lost money on closing prices${s5ok(sp) && sp < net ? `, and more after ${spW}` : ""}`;
+  }
+  const ent = (r.spec || {}).entry || {}, entK = Object.keys(ent).filter((k) => ent[k] !== null && ent[k] !== undefined);
+  const cal = entK.length > 0 && entK.every((k) => /^(dte|dte_tol|weekday)$/.test(k));
+  const calWhat = [s5ok(ent.dte) ? `${ent.dte}${s5ok(ent.dte_tol) ? `±${ent.dte_tol}` : ""} days to expiry` : "", ent.weekday ? `on ${ent.weekday}` : ""].filter(Boolean).join(", ");
+  const verdict = `<b class="${pass ? "ok" : "no"}">${pass ? (atRun ? "Passed the gate at the run." : "Passes the gate.") : "Not tradable yet."}</b> `
+    + (said ? `${said}${pass ? "." : `, but ${s5Why(why, r, cal)}.`}` : esc(why));
+  const row = (k, v, extra = "") => `<div class="r"><span>${k}</span><span>${v}${extra}</span></div>`;
+  const money = (v) => `<span class="${s5cls(v)}">${s5money(v, ccy, true)}</span>`;
+  const usedTip = Object.entries(used).map(([k, v]) => `${k}: ${v} fills`).join("\n");
+  const kl = row(`TRADES · BUILD + TEST${r.data ? ` · ${esc(String(r.data.first).slice(0, 4))}→${esc(String(r.data.last).slice(0, 4))}` : ""}`, s5ok(trades) ? fmt.i(trades) : "—")
+    + row("NET P&amp;L · 1 LOT · AT CLOSE", money(net))
+    + row(`${nAss ? '<span class="lbl-assumed">ASSUMED</span>' : ""}WITH SPREAD`, money(sp))
+    + row("SHARPE · TEST", s5f(r.test_sharpe, 2))
+    + row(`DEFLATED SHARPE · ${esc(n ?? "—")} TRIAL${n === 1 ? "" : "S"}${atRun ? " AT RUN" : ""}`, `<span class="${s5ok(r.dsr) ? (r.dsr > 0.95 ? "pos" : "neg") : ""}">${s5f(r.dsr, 2)}</span>`,
+      atRun ? `<small data-tip="${esc(`gate and deflated Sharpe as judged when this run was made${r.ts ? ` (${String(r.ts).slice(0, 16).replace("T", " ")})` : ""}; option runs are not re-judged as more trials are counted, so a later trial on ${r.label || "the instrument"} raises the bar without changing this figure`)}">ⓘ</small>` : "")
+    + row("TIMING p · RANDOM ENTRY", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`,
+      cal && !r.timing_significant ? `<small data-tip="${esc(`The rule enters on the calendar only (${calWhat}), so a random entry date with the same structure and exits is the same bet: like buy-and-hold in the daily Lab, it fails this test by design. ${(r.timing || {}).method || ""}`)}">CALENDAR RULE · FAILS BY DESIGN ⓘ</small>` : `<small data-tip="${esc((r.timing || {}).method || "")}">ⓘ</small>`)
+    + row("MAX DRAWDOWN · TEST · 1 LOT", `<span class="neg">${s5money(((t.close || {}).max_drawdown), ccy)}</span>`)
+    + row("RETURN ON CAPITAL", s5ok(roc) ? `${s5f(roc * 100, 1, true)}%/yr` : "—", `<small data-tip="${esc(basis || "the run names no capital basis")}">${bLbl} ⓘ</small>`)
+    + `<div class="r"><span>SPREAD SOURCE</span><span class="txt" data-tip="${esc(usedTip)}">${!nAll ? "—" : nAss === nAll ? "assumed · no bid/ask stored" : nAss ? `partly measured · ${Math.round((100 * nAss) / nAll)}% assumed` : "measured"} ⓘ</span></div>`;
+  const lines = [r.hypothesis ? `<span class="faint">${esc(r.hypothesis)}</span>` : "", esc(r.describe || ""),
+    ...(r.assumptions || []).map((a) => (/assumed/i.test(a) ? `<span class="lbl-assumed">ASSUMED</span>${esc(a.replace(/^assumed:\s*/i, ""))}` : esc(a))),
+    esc((r.costs || {}).name || ""), esc(`fills: ${((r.fills || {}).basis || []).join(" and ")}`),
+    r.data ? esc(`data: ${r.data.first} → ${r.data.last}, ${r.data.sessions} sessions; split ${r.split}`) : ""].filter(Boolean);
+  const spec = `<div class="hyp" style="cursor:pointer" id="ol-rules-h"><b>RULES ▸</b>written down before the run · click</div><div id="ol-rules-b" hidden>`
+    + lines.map((x) => `<li>${x}</li>`).join("") + `</div>`;
+  const eq = (r.trades || []).filter((x) => x.exit).sort((a, c) => (a.exit < c.exit ? -1 : a.exit > c.exit ? 1 : 0));
+  let a = 0, c = 0;
+  const curve = eq.map((x) => { a += s5ok(x.pnl_close) ? x.pnl_close : 0; c += s5ok(x.pnl_spread) ? x.pnl_spread : 0; return [x.exit, a, c]; });
+  const spreadWord = !nAll ? "WITH SPREAD" : nAss === nAll ? "ASSUMED SPREAD" : nAss ? `SPREAD ${Math.round((100 * nAss) / nAll)}% ASSUMED` : "MEASURED SPREAD";
+  return { verdict, kl, spec, curve, assumedSpread: nAss > 0, spreadWord, trades };
+}
+
+/* The API's rejection reasons, deflation first in the approved wording (only where the Sharpe
+   sits at or under the luck bar: DSR <= 0.5); a calendar rule's timing failure is named as by
+   design rather than read as a finding. */
+function s5Why(why, r, cal) {
+  const parts = String(why || "").split(/;\s*(?:and\s+)?/).map((x) => x.trim()).filter(Boolean);
+  const n = (r.trials || {}).n, lbl = r.label || r.symbol || "";
+  const out = [], tail = [];
+  parts.forEach((x) => {
+    if (/sharpe does not survive/i.test(x)) {
+      const tr = `${esc(n ?? "—")} ${esc(lbl)} trial${n === 1 ? "" : "s"}`;
+      out.unshift(!s5ok(r.dsr) || r.dsr < 0.05 ? `the Sharpe is nowhere near what the best of ${tr} scores by luck (DSR ${s5f(r.dsr, 2)})`
+        : r.dsr <= 0.5 ? `the Sharpe is below what the best of ${tr} scores by luck (DSR ${s5f(r.dsr, 2)})`
+        : `the Sharpe beats what the best of ${tr} scores by luck, but the deflated Sharpe ${s5f(r.dsr, 2)} is under the 0.95 bar`);
+    }
+    else if (/timing/i.test(x) && cal) tail.push("a calendar rule fails the random-entry timing test by design");
+    else out.push(esc(x));
+  });
+  return [...out, ...tail].join("; ") || esc(why);
+}
+
+function s5GateRows(r) {
+  const n = (r.trials || {}).n;
+  return [
+    { name: "deflated Sharpe > 0.95", pass: s5ok(r.dsr) && r.dsr > 0.95, why: `DSR ${s5f(r.dsr, 2)} at ${n ?? "—"} trials (${(r.trials || {}).source || ""})` },
+    { name: "timing p < 0.05", pass: !!r.timing_significant, why: `p ${s5f(r.p_timing, 3)}: ${r.timing_method || ""}` },
+    { name: "net after costs > 0", pass: s5ok((r.test || {}).total_return) && r.test.total_return > 0, why: `test return after costs ${s5pct((r.test || {}).total_return, 2, true)}; before costs ${s5pct(r.gross_test_return, 2, true)}` },
+    { name: `test Sharpe > 0 (${String(r.split || "").slice(0, 4)}→)`, pass: s5ok(r.test_sharpe) && r.test_sharpe > 0, why: `test Sharpe ${s5f(r.test_sharpe, 2)}` },
+  ];
+}
+
+function s5GateHtml(rows) {
+  const ff = rows.findIndex((g) => !g.pass);
+  return rows.map((g, i) => `<div class="g ${i === ff ? "stop" : ff >= 0 && i > ff ? "after" : ""}" data-tip="${esc(g.why)}"><span class="m ${g.pass ? "ok" : "no"}">${g.pass ? "✓" : "✗"}</span><span class="t">${esc(g.name)}</span><span>${i === ff ? '<span class="tag">STOPS HERE</span>' : ""}</span></div>`).join("");
+}
+
+function s5Directive(code, key) {
+  const m = new RegExp(`^\\s*#\\s*${key}\\s*:\\s*(.*?)\\s*$`, "im").exec(String(code || ""));
+  return m ? m[1].split("#")[0].trim() : null;
+}
+
+function s5SetDirective(code, key, val) {
+  const re = new RegExp(`^[ \\t]*#[ \\t]*${key}[ \\t]*:.*$`, "im");
+  if (val === null || val === undefined) return re.test(code) ? code.replace(new RegExp(`^[ \\t]*#[ \\t]*${key}[ \\t]*:.*(\\r?\\n)?`, "im"), "") : code;
+  const line = `# ${key}: ${val}`;
+  if (re.test(code)) return code.replace(re, line);
+  const lines = String(code).split("\n");
+  let i = 0;
+  while (i < lines.length && /^\s*#/.test(lines[i])) i++;
+  lines.splice(i, 0, line);
+  return lines.join("\n");
+}
+
+const s5hm = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+const s5min = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || "")); return m ? +m[1] * 60 + +m[2] : null; };
+
+/* The chips a minute-bar model offers, read from its header: session filter, its own stop,
+   a target in multiples of that stop, a time exit before the session's close. */
+function s5Chips(code, settings, close) {
+  const set = Object.fromEntries((settings || []).map((s) => [s.name, s.default]));
+  String(code || "").split("\n").forEach((l) => { const m = /^\s*#\s*setting\s*:\s*(\w+)\s*=\s*([-\d.]+)/i.exec(l); if (m && !(m[1] in set)) set[m[1]] = +m[2]; });
+  const num = (v) => (v === null ? null : s5ok(v) ? +v : s5ok(set[v]) ? +set[v] : null);
+  const stopW = s5Directive(code, "stop"), stop = num(stopW && stopW.replace(/%$/, ""));
+  const tgtW = s5Directive(code, "target"), tgt = num(tgtW && tgtW.replace(/%$/, ""));
+  const exp = (s5Directive(code, "expiry") || "any").toLowerCase();
+  const fa = s5Directive(code, "flat_after"), cm = s5min(close);
+  const r = (x) => +x.toFixed(4);
+  const target = [{ v: null, l: "NONE", on: !tgtW || tgt === 0 }];
+  if (s5ok(stop) && stop > 0) [1, 2].forEach((m) => target.push({ v: r(stop * m), l: `${m}R`, on: s5ok(tgt) && Math.abs(tgt - stop * m) < 1e-9 }));
+  if (tgtW && !target.some((x) => x.on)) target.push({ v: tgtW, l: `AS WRITTEN ${tgtW}`, on: true });
+  const time = [{ v: null, l: "AT CLOSE", on: !fa }];
+  if (cm !== null) [30, 10].forEach((d) => { const t = s5hm(cm - d); time.push({ v: t, l: t, on: fa === t }); });
+  if (fa && !time.some((x) => x.on)) time.push({ v: fa, l: `AS WRITTEN ${fa}`, on: true });
+  return {
+    expiry: [{ v: "any", l: "ALL DAYS" }, { v: "skip", l: "SKIP EXPIRY DAYS" }, { v: "only", l: "EXPIRY DAYS ONLY" }].map((x) => ({ ...x, on: x.v === exp })),
+    stop: stopW ? `${stopW}${s5ok(stop) && !s5ok(stopW) ? ` = ${stop}` : ""}%` : "NONE",
+    target, time,
+  };
+}
+
+function s5ChipsHtml(c) {
+  const grp = (name, key, opts) => `<span class="cg"><span>${name}</span>${opts.map((o) => `<button data-k="${key}" data-v="${esc(o.v ?? "")}" class="${o.on ? "on" : ""}">${esc(o.l)}</button>`).join("")}</span>`;
+  return grp("SESSIONS", "expiry", c.expiry)
+    + `<span class="cg"><span>STOP</span><button class="fixed" data-tip="fixed in the model: edit the code to change it">${esc(c.stop)}</button></span>`
+    + grp("TARGET", "target", c.target) + grp("TIME EXIT", "flat_after", c.time)
+    + `<span class="cg-note" data-tip="every chip click edits the written model and runs it: one more trial in the ledger, and the deflated Sharpe uses the full count">EACH CLICK A COUNTED TRIAL ⓘ</span>`;
+}
+
+function s5FwdBand(row) {
+  if (row.alarm === true) return /decay|below/i.test(row.verdict || "") ? ["below", "BELOW BAND"] : ["above", "ABOVE BAND"];
+  if (row.alarm === false) return ["inside", "INSIDE BAND"];
+  const L = row.looks || [];
+  return L.length && row.next_look !== L[0] ? ["wait", "NO VERDICT"] : ["wait", "BEFORE FIRST LOOK"];
+}
+
+function s5FwdListHtml(runs, sel) {
+  return `<table class="fl"><thead><tr><th>MODEL</th><th>INSTRUMENT</th><th>BARS</th><th>SESSIONS / NEXT LOOK</th><th>VS BACKTEST BAND</th><th>P&amp;L · PAPER</th><th>PROMOTED</th></tr></thead><tbody>`
+    + runs.map((r) => {
+      const [c, l] = s5FwdBand(r), st = String(r.status || "");
+      const odd = st && st !== "active" ? `<span class="stt below" data-tip="${esc(st)}">${esc(st.split(":")[0].toUpperCase())}</span> ` : "";
+      const nx = "next_look" in r ? (s5ok(r.next_look) ? r.next_look : "all looks done") : "";
+      return `<tr data-id="${esc(r.id)}" class="${r.id === sel ? "on" : ""}"><td class="nm">${esc(s5name(r.model))}<small>${odd}${esc(r.id)}</small></td><td>${esc(r.instrument || r.symbol)}</td><td>${esc(r.bars)}</td>`
+        + `<td class="n">${s5ok(r.sessions) ? fmt.i(r.sessions) : "—"}${nx !== "" ? ` <span class="faint">/ ${esc(nx)}</span>` : ""}</td><td><span class="stt ${c}" data-tip="${esc(r.verdict || "")}">${l}</span></td>`
+        + `<td class="${s5cls(r.pnl)}">${s5money(r.pnl, r.currency, true)} <span class="faint">${s5pct(r.pnl_pct, 2, true)}</span></td><td class="faint">${s5dmy(r.promoted_at)}</td></tr>`;
+    }).join("") + `</tbody></table>`;
+}
+
+function s5FwdEmptyHtml() {
+  return `<div class="s5-empty"><h4>No forward runs yet.</h4>A forward run is a Lab model frozen at promotion and judged only on bars that arrive after it. Only a run whose gate reads PASS can be promoted; editing the model afterwards starts a new run.
+    <ol><li>Open a model in <code>LAB</code> and run it until the gate reads PASS.</li><li><code>PROMOTE</code> (or <code>FWD PROMOTE &lt;run&gt;</code>) freezes its code, settings, costs and bar frequency.</li><li><code>shunkan forward run-due</code> (from your own cron or launchd) or <code>RUN DUE</code> appends each session to the ledger. Verdicts come only at the looks fixed at promotion.</li></ol></div>`;
+}
+
+function s5LedgerRows(rows, ccy) {
+  const px = (r) => (s5ok(r.price) ? r.price : s5ok(r.close) ? r.close : null);
+  const note = (r) => r.why || r.verdict || r.detail || r.reason || (r.type === "mark" ? `equity ${s5money(r.equity, ccy)}` : r.type === "signal" ? `target ${r.target}` : "");
+  return rows.slice(-8).reverse().map((r) => `<tr><td class="ts">${esc(String(r.bar || r.at || r.session_bar || "").slice(0, 16))}</td><td class="ev">${esc(String(r.type || "").toUpperCase())}</td>`
+    + `<td>${esc([r.side, s5ok(r.qty) ? r.qty : ""].filter(Boolean).join(" "))}</td><td class="px">${s5ok(px(r)) ? (+px(r)).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ""}</td>`
+    + `<td class="no" title="${esc(note(r))}">${esc(note(r))}</td></tr>`).join("");
+}
+const S5_LIFT_END = true;
+
+/* ---- shared chrome, panes and tooltips for the stage-5 views ---- */
+
+function s5Chrome(name, hint, sb) {
+  const top = $(".top-status");
+  if (top) {
+    const box = elv("span", "lab-top", `<span class="status-sep"></span><span class="status-cell">${name}</span><span class="status-sep"></span><span class="status-cell" id="s5-chip">—</span>`);
+    top.appendChild(box);
+    onTeardown(() => box.remove());
+  }
+  const bar = $("#statusbar"), credit = bar && bar.querySelector("a");
+  if (credit) {
+    const span = elv("span", "", sb), sep = elv("span", "status-sep");
+    span.id = "s5-sb";
+    [span, sep].forEach((x) => bar.insertBefore(x, credit));
+    onTeardown(() => [span, sep].forEach((x) => x.remove()));
+  }
+  const h = $(".cmdline .cl-hint");
+  if (h) { const was = h.innerHTML; h.innerHTML = hint; onTeardown(() => { h.innerHTML = was; }); }
+}
+
+const s5Set = (id, html) => { const e = document.getElementById(id); if (e) e.innerHTML = html; return e; };
+const s5Sb = (text, tip) => { const e = $("#s5-sb"); if (e) { e.textContent = text; e.title = tip || text; } };
+
+function s5Panes(root, ns, onLayout) {
+  const P = LAB.panes, key = (k) => `${ns}.${k}`;
+  Object.entries(P.sizes).forEach(([k, v]) => { if (k.startsWith(ns + ".") && labNum(v)) root.style.setProperty(`--${k.slice(ns.length + 1)}`, v + "px"); });
+  const lay = () => requestAnimationFrame(() => onLayout && onLayout());
+  /* A collapsed panel hands its room to a neighbour: the last open panel of its column, or the
+     other row when a whole row is folded, so collapsing never leaves a blank band. */
+  const mark = () => {
+    root.querySelectorAll("[data-p]").forEach((p) => {
+      const b = p.querySelector(":scope > .panel-head > .pc button[data-act=col]");
+      if (b) b.textContent = p.classList.contains("collapsed") ? "▸" : "▾";
+    });
+    root.querySelectorAll(".s5-col").forEach((c) => {
+      const ps = [...c.querySelectorAll(":scope > .panel")], open = ps.filter((p) => !p.classList.contains("collapsed"));
+      ps.forEach((p) => p.classList.remove("take"));
+      if (open.length && !open.some((p) => p.classList.contains("grow"))) open[open.length - 1].classList.add("take");
+    });
+    root.querySelectorAll(":scope > .s5-row").forEach((r) => {
+      const ps = [...r.querySelectorAll(".panel")];
+      r.classList.toggle("folded", ps.length > 0 && ps.every((p) => p.classList.contains("collapsed")));
+    });
+  };
+  root.querySelectorAll("[data-p]").forEach((p) => {
+    const head = p.querySelector(":scope > .panel-head");
+    if (head && !head.querySelector(":scope > .pc")) head.appendChild(elv("span", "pc", `<button data-act="col" title="Collapse to the title bar">▾</button><button data-act="max" title="Maximise (Esc returns)">⤢</button>`));
+    p.classList.toggle("collapsed", !!P.collapsed[key(p.dataset.p)]);
+  });
+  mark();
+  const max = (p) => {
+    const on = !p.classList.contains("maxed");
+    root.querySelectorAll(".maxed").forEach((x) => x.classList.remove("maxed"));
+    if (on) p.classList.remove("collapsed");
+    p.classList.toggle("maxed", on);
+    root.classList.toggle("has-max", on);
+    mark(); lay();
+  };
+  const sz = root.querySelector(".lab-sz");
+  root.addEventListener("pointerdown", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (!sp || (innerWidth < 1280 && sp.classList.contains("vs"))) return;
+    const tgt = root.querySelector(sp.dataset.t);
+    if (!tgt) return;
+    ev.preventDefault();
+    const v = sp.classList.contains("vs"), k = sp.dataset.k, sign = +sp.dataset.s, min = +sp.dataset.min, mx = +sp.dataset.max || 1e9;
+    const r = tgt.getBoundingClientRect(), s0 = v ? r.width : r.height, start = v ? ev.clientX : ev.clientY;
+    const room = v ? root.clientWidth - 420 : root.clientHeight - 140;
+    sp.classList.add("drag");
+    document.body.classList.add("lab-dragging", v ? "dv" : "dh");
+    try { sp.setPointerCapture(ev.pointerId); } catch {}
+    const move = (e) => {
+      const n = Math.round(Math.max(min, Math.min(Math.min(mx, room), s0 + sign * ((v ? e.clientX : e.clientY) - start))));
+      root.style.setProperty(`--${k}`, n + "px");
+      P.sizes[key(k)] = n;
+      if (sz) { sz.style.display = "block"; sz.textContent = `${n} PX`; sz.style.left = (e.clientX + 12) + "px"; sz.style.top = (e.clientY + 12) + "px"; }
+      lay();
+    };
+    const up = () => {
+      sp.classList.remove("drag");
+      document.body.classList.remove("lab-dragging", "dv", "dh");
+      if (sz) sz.style.display = "none";
+      sp.removeEventListener("pointermove", move); sp.removeEventListener("pointerup", up); sp.removeEventListener("pointercancel", up);
+      labPanesSave(); lay();
+    };
+    sp.addEventListener("pointermove", move); sp.addEventListener("pointerup", up); sp.addEventListener("pointercancel", up);
+  });
+  root.addEventListener("dblclick", (ev) => {
+    const sp = ev.target.closest(".vs, .hs");
+    if (sp) { root.style.removeProperty(`--${sp.dataset.k}`); delete P.sizes[key(sp.dataset.k)]; labPanesSave(); lay(); return; }
+    const head = ev.target.closest(".panel-head");
+    if (!head || ev.target.closest("button, input, select, .seg, .pc")) return;
+    if (head.parentElement && head.parentElement.dataset.p) max(head.parentElement);
+  });
+  root.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".pc button"), p = b && b.closest("[data-p]");
+    if (!p) return;
+    if (b.dataset.act === "max") { max(p); return; }
+    if (p.classList.contains("maxed")) max(p);
+    const on = p.classList.toggle("collapsed");
+    if (on) P.collapsed[key(p.dataset.p)] = true; else delete P.collapsed[key(p.dataset.p)];
+    labPanesSave(); mark(); lay();
+  });
+  onView(window, "keydown", (e) => { if (e.key === "Escape") { const m = root.querySelector(".maxed"); if (m) max(m); } });
+  const tp = root.querySelector(".lab-tip");
+  root.addEventListener("mouseover", (ev) => {
+    const t = ev.target.closest("[data-tip]");
+    if (!t || !t.dataset.tip) { tp.style.display = "none"; return; }
+    tp.textContent = t.dataset.tip;
+    tp.style.display = "block";
+  });
+  root.addEventListener("mousemove", (ev) => {
+    if (tp.style.display !== "block") return;
+    const w = tp.offsetWidth, h = tp.offsetHeight;
+    let x = ev.clientX + 14, y = ev.clientY + 14;
+    if (x + w > innerWidth - 6) x = ev.clientX - w - 12;
+    if (y + h > innerHeight - 6) y = ev.clientY - h - 12;
+    tp.style.left = x + "px"; tp.style.top = y + "px";
+  });
+  root.addEventListener("mouseleave", () => { tp.style.display = "none"; });
+  let rz = 0;
+  const ro = new ResizeObserver(() => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => onLayout && onLayout()); });
+  ro.observe(root);
+  onTeardown(() => { ro.disconnect(); if (LAB.panesTimer) labPanesSaveNow(); });
+  /* A size or fold changed in the last moments before the tab closes would be lost with the
+     debounce; the beacon survives the unload. */
+  onView(window, "pagehide", () => {
+    const L = LAB.layout;
+    if (!LAB.panesTimer || !L || L.failed) return;
+    clearTimeout(LAB.panesTimer); LAB.panesTimer = 0;
+    const lab = { sizes: { ...LAB.panes.sizes }, collapsed: { ...LAB.panes.collapsed }, pins: LAB.panes.pins };
+    try { navigator.sendBeacon(`/api/layout/lab?name=${encodeURIComponent(L.name)}`, new Blob([JSON.stringify(lab)], { type: "application/json" })); } catch {}
+  });
+}
+
+function s5Box(host) { const r = host.getBoundingClientRect(); return { W: Math.max(60, r.width), H: Math.max(40, r.height) }; }
+
+/* ---------- OPT LAB ---------- */
+
+const OPTL = { sym: null, inst: null, S: null, Serr: null, H: null, Herr: null, models: [], model: null, runs: [],
+               run: null, runErr: null, busy: false, dim: "3d", day: 0, v3: null, scen: null, scenErr: null, pos: null, seq: 0 };
+
+async function renderOptLab(view, params = {}) {
+  view.classList.add("lab-view");
+  const sym = String(params.symbol || state.symbol || "").toUpperCase();
+  const my = ++OPTL.seq;
+  Object.assign(OPTL, { sym, inst: null, S: null, Serr: null, H: null, Herr: null, Merr: null, run: null, runErr: null, scen: null, scenErr: null, pos: null, day: 0, busy: false,
+                        wait: { S: true, H: true, M: true, run: true } });
+  view.innerHTML = `<div class="lab s5" id="ol-root">
+  <div class="s5-row top" id="ol-top">
+    <section class="s5-col grow">
+      <div class="panel grow" data-p="surf">
+        <div class="panel-head"><span class="panel-title" id="ol-surf-t">VOL SURFACE · <b>${esc(sym)}</b></span>
+          <span class="ph-r"><span class="panel-meta" id="ol-surf-m">—</span><span class="seg" id="ol-dim"><button data-d="3d">3D</button><button data-d="2d">2D SMILES</button></span></span></div>
+        <div class="vd1" id="ol-surf-v"><span class="s5-wait in">reading the ${esc(sym)} option surface</span></div>
+        <div class="pb" style="overflow:hidden"><div class="viz3d" id="ol-v3"></div><div class="ch" id="ol-v2" hidden></div>
+          <div class="v3key" id="ol-v3key"></div><div class="v3hint" id="ol-v3hint">DRAG TO ROTATE · SCROLL TO ZOOM</div></div>
+        <div class="kf" id="ol-figs" style="--n:4"></div>
+      </div>
+    </section>
+    <div class="vs" data-k="cr" data-s="-1" data-min="340" data-max="760" data-t="#ol-cr"></div>
+    <section class="s5-col r" id="ol-cr">
+      <div class="panel grow" data-p="strat">
+        <div class="panel-head"><span class="panel-title">STRATEGY ·</span><select class="s5-sel ttl" id="ol-model" title="Built-in option models: each is a written-down rule set"></select>
+          <span class="ph-r"><button class="tb pri" id="ol-run" title="Test this model over the stored option closes: a counted trial (⌘↵)">RUN ⌘↵</button></span></div>
+        <div class="vd1" id="ol-st-v">—</div>
+        <div class="kl" id="ol-st-k"></div>
+        <div class="pb" style="min-height:90px"><div class="ch" id="ol-eq"></div></div>
+        <div class="spec" id="ol-st-s" style="border-top:1px solid var(--stroke-soft);max-height:40%;overflow:auto"></div>
+      </div>
+    </section>
+  </div>
+  <div class="hs" data-k="top" data-s="1" data-min="300" data-t="#ol-top"></div>
+  <div class="s5-row fill">
+    <section class="s5-col grow">
+      <div class="panel grow" data-p="scen">
+        <div class="panel-head"><span class="panel-title" id="ol-sc-t">SCENARIO</span><span class="panel-meta" id="ol-sc-m">—</span></div>
+        <div class="pb" style="overflow:hidden"><div class="hmw"><div class="ctl" id="ol-sc-c"><span class="s5-wait in">waiting for the surface</span></div><div class="hm5" id="ol-hm"></div></div></div>
+      </div>
+    </section>
+  </div>
+  <div class="lab-tip"></div><div class="lab-sz"></div></div>`;
+  s5Chrome("OPT LAB", "OPT LAB <b>SYM</b> · ⌘↵ <b>RUN</b> · DAYS SLIDER · 3D / 2D", "OPT LAB");
+  onTeardown(() => { if (OPTL.v3) { OPTL.v3.dispose(); OPTL.v3 = null; } });
+  view.querySelectorAll("#ol-dim button").forEach((b) => { b.onclick = () => { OPTL.dim = b.dataset.d; olSurface(); }; });
+  $("#ol-run").onclick = () => olRun();
+  $("#ol-model").onchange = async (e) => {
+    OPTL.model = e.target.value; OPTL.day = 0;
+    e.target.title = ((OPTL.models.find((m) => m.name === OPTL.model) || {}).describe) || "";
+    olScenario();
+    await olPickRun();
+    if ($("#ol-root")) olStrategy();
+  };
+  onView(window, "keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); olRun(); } });
+  await labPanesLoad(state.wsName || "main");
+  if (my !== OPTL.seq || !$("#ol-root")) return;
+  s5Panes($("#ol-root"), "opt", olLayout);
+  if (!sym) { s5Set("ol-surf-v", `<b class="no">No symbol.</b> Type OPT LAB and a symbol, e.g. OPT LAB NIFTY.`); return; }
+  const enc = encodeURIComponent(sym), live = () => my === OPTL.seq && !!$("#ol-root");
+  const P = (u, o) => getJSON(u, o).catch((e) => ({ error: e.message }));
+  /* Each panel paints when its own call lands: the year of surface history can take seconds
+     on a cold store and must not hold the surface, the strategy or the scenario. */
+  OPTL.wait = { S: true, H: true, M: true, run: true };
+  const pS = P(`/api/options/surface/${enc}`), pH = P(`/api/options/surface/${enc}/history`, { timeoutMs: 120000 });
+  const pM = P("/api/options/models"), pR = getJSON("/api/options/runs").catch(() => ({ runs: [] }));
+  const pI = labInstGet(sym).catch((e) => ({ error: e.message }));
+  olHead(); olStrategy();
+  pH.then((H) => { if (!live()) return; OPTL.H = H.error ? null : H; OPTL.Herr = H.error || null; OPTL.wait.H = false; olHead(); });
+  pS.then((S) => {
+    if (!live()) return;
+    OPTL.S = S.error ? null : S; OPTL.Serr = S.error || null; OPTL.wait.S = false;
+    olHead(); olSurface(); if (!OPTL.wait.M) olScenario();
+  });
+  const [inst, M, R] = await Promise.all([pI, pM, pR]);
+  if (!live()) return;
+  OPTL.inst = inst.error ? null : inst;
+  OPTL.models = M.models || [];
+  OPTL.Merr = M.error || null;
+  OPTL.runs = R.runs || [];
+  OPTL.wait.M = false;
+  if (!OPTL.models.some((m) => m.name === OPTL.model)) OPTL.model = (OPTL.models[0] || {}).name || null;
+  if (OPTL.inst && SYM_RE.test(OPTL.inst.label)) state.symbol = OPTL.inst.label;
+  $("#ol-model").innerHTML = OPTL.models.map((m) => `<option value="${esc(m.name)}"${m.name === OPTL.model ? " selected" : ""}>${esc(s5name(m.name).toUpperCase())}</option>`).join("");
+  $("#ol-model").title = ((OPTL.models.find((m) => m.name === OPTL.model) || {}).describe) || "";
+  olHead(); olStrategy();
+  if (!OPTL.wait.S) olScenario();
+  await olPickRun();
+  if (!live()) return;
+  OPTL.wait.run = false;
+  olStrategy();
+}
+
+const olCcy = () => (OPTL.run && OPTL.run.currency) || (OPTL.inst && OPTL.inst.currency) || "";
+const olLabel = () => (OPTL.inst && OPTL.inst.label) || OPTL.sym;
+
+async function olPickRun() {
+  const id = OPTL.inst && OPTL.inst.id;
+  const hit = s5Latest(OPTL.runs, (r) => r.model === OPTL.model && r.instrument === id);
+  OPTL.run = null; OPTL.runErr = null;
+  if (!hit) return;
+  try { OPTL.run = await getJSON(`/api/options/runs/${encodeURIComponent(hit.id)}`); } catch (e) { OPTL.runErr = e.message; }
+}
+
+const s5cap = (t) => String(t || "").replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, ".");
+
+function olHead() {
+  const S = OPTL.S, I = OPTL.inst, W = OPTL.wait || {}, figs = s5Figs(OPTL.H);
+  const kind = I ? LAB_KIND[I.kind] || String(I.kind || "").toUpperCase() : "";
+  const noHist = /no stored history/i.test(OPTL.Herr || "") || /no stored history/i.test((S && S.history) || "");
+  const when = S ? (S.history === "stored" ? `EOD ${s5dmy(S.date).toUpperCase()}` : `${esc(String(S.history || "").toUpperCase())} · ${s5dmy(S.date).toUpperCase()}`)
+    : W.S ? "READING" : [noHist ? "LIVE CHAIN ONLY" : "", /offline/i.test(OPTL.Serr || "") ? "OFFLINE" : "NO SURFACE"].filter(Boolean).join(" · ");
+  s5Set("s5-chip", I ? `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} OPTIONS · ${esc(I.currency)} · ${when}` : W.M ? `${esc(OPTL.sym)} · …` : `${esc(OPTL.sym)} · REFUSED`);
+  s5Sb(S ? `${S.history === "stored" ? "STORE" : "LIVE"} · ${String(S.source || "").split(/[,(]/)[0].trim()}` : W.S ? "OPT LAB" : "NO SURFACE");
+  const sv = s5Surface(S || {});
+  const beta = ((sv.fitted[0] || {}).fit || {}).beta;
+  s5Set("ol-surf-t", `VOL SURFACE · <b>${esc(olLabel())}</b>${S ? ` · ${s5dmy(S.date).toUpperCase()}` : ""}${s5ok(beta) ? ` · SABR β ${beta}` : ""}`);
+  if (S) {
+    const tip = sv.fitted.map((e) => `${e.expiry} (${e.dte}d): ${e.fit.quality} fit, ${e.fit.n_used} of ${e.points} quotes, RMSE ${s5f(e.fit.rmse_vol_pts, 2)} vol pts`).join("\n")
+      + (sv.refused.length ? "\nnot fitted: " + sv.refused.map((x) => `${x.expiry}: ${x.why}`).join("; ") : "")
+      + (sv.beyond ? `\n${sv.beyond} fitted expiries beyond 100 days are left off the mesh` : "")
+      + "\neach mesh row stops where its expiry's quotes stop: no extrapolated surface";
+    s5Set("ol-surf-m", `<span data-tip="${esc(tip)}">${sv.fitted.length} EXPIRIES · ${sv.refused.length} REFUSED</span>`);
+  } else s5Set("ol-surf-m", W.S ? "" : "NO SURFACE");
+  s5Set("ol-figs", s5FigsHtml(figs, String(OPTL.Herr || "").replace(/^[^\s:]+(:[^\s:]+)?:\s+/, ""), W.H));
+  const v = W.H ? "" : s5SurfVerdict(figs);
+  const sub = S && S.verified === false ? `<span class="sub">${esc(S.source || "")}</span>` : "";
+  const res = I && I.resolved ? `<span class="sub">${esc(I.resolved)}</span>` : "";
+  s5Set("ol-surf-v", W.S ? `<span class="s5-wait in">reading the ${esc(olLabel())} option surface</span>`
+    : !S ? `<b class="no">No surface for ${esc(olLabel())}.</b> ${esc(s5cap(OPTL.Serr))}${!W.H && OPTL.Herr && OPTL.Herr !== OPTL.Serr ? `<span class="sub">History: ${esc(OPTL.Herr)}</span>` : ""}${res}`
+    : W.H ? `<span class="s5-wait in">reading a year of surface history to rank today's figures</span>${sub}`
+    : v ? v + sub : `<b class="am">${esc(s5cap(noHist ? (S.history !== "stored" ? S.history : OPTL.Herr) : OPTL.Herr || "no history"))}</b> Nothing stored to say whether this surface is high or low for the year.${sub}`);
+}
+
+function olSurface() {
+  document.querySelectorAll("#ol-dim button").forEach((b) => b.classList.toggle("on", b.dataset.d === OPTL.dim));
+  const S = OPTL.S, d3 = OPTL.dim === "3d";
+  $("#ol-v3").hidden = !d3; $("#ol-v3key").hidden = $("#ol-v3hint").hidden = !d3 || !S; $("#ol-v2").hidden = d3;
+  if (OPTL.v3) { OPTL.v3.dispose(); OPTL.v3 = null; }
+  if (!S) { $("#ol-v3").innerHTML = OPTL.wait.S ? "" : `<div class="nd-note">No surface to draw for ${esc(olLabel())}.</div>`; $("#ol-v2").innerHTML = ""; return; }
+  if (d3) olDraw3d(); else olDraw2d();
+}
+
+function olDraw3d(tries = 0) {
+  const host = $("#ol-v3");
+  if (!host || OPTL.dim !== "3d" || !OPTL.S) return;
+  if (!window.Viz3D || !Viz3D.mountVolSurface) { if (tries < 25) setTimeout(() => olDraw3d(tries + 1), 300); return; }
+  const sv = s5Surface(OPTL.S);
+  if (!sv.mesh.length) { host.innerHTML = `<div class="nd-note">No expiry has two fitted strikes inside the grid: nothing to draw.</div>`; return; }
+  if (OPTL.v3) OPTL.v3.dispose();
+  OPTL.v3 = Viz3D.mountVolSurface(host, { xs: sv.xs, zs: sv.zs, mesh: sv.mesh, raw: sv.raw });
+  s5Set("ol-v3key", `<i style="background:#ffa62b"></i>SABR FIT · ONE ROW PER EXPIRY · QUOTED STRIKES ONLY<br><i style="background:#e6e1d6"></i>MARKET IV · OTM SIDE`);
+}
+
+function olDraw2d() {
+  const host = $("#ol-v2"), S = OPTL.S;
+  if (!host || !S) return;
+  const sv = s5Surface(S, Infinity), { W, H } = s5Box(host), m = { l: 40, r: 14, t: 26, b: 22 }, xs = sv.xs;
+  if (!sv.rows.length) { host.innerHTML = `<div class="nd-note">No fitted smile.</div>`; return; }
+  const inX = (k) => k >= xs[0] && k <= xs[xs.length - 1];
+  const model = sv.rows.flatMap((r) => r.iv.filter(s5ok));
+  const lo0 = Math.min(...model), hi0 = Math.max(...model), pad = (hi0 - lo0) * 0.25;
+  const dots = sv.raw.flatMap((r) => r.iv.filter((v, i) => inX(r.k[i]) && v >= lo0 - pad && v <= hi0 + pad));
+  const lo = Math.floor(Math.min(lo0, ...dots)), hi = Math.ceil(Math.max(hi0, ...dots));
+  const X = s5scale(xs[0], xs[xs.length - 1], m.l, W - m.r), Y = s5scale(lo, hi, H - m.b, m.t);
+  let g = "";
+  s5ticks(lo, hi, 4).forEach((v) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 6}" y="${Y(v) + 3}" text-anchor="end">${v}%</text>`; });
+  s5ticks(xs[0], xs[xs.length - 1], 6).forEach((v) => { g += `<text x="${X(v)}" y="${H - 6}" text-anchor="middle">${(v * 100).toFixed(0)}%</text>`; });
+  if (xs[0] <= 0 && xs[xs.length - 1] >= 0) g += `<line class="ax" x1="${X(0)}" x2="${X(0)}" y1="${m.t}" y2="${H - m.b}" stroke-dasharray="3 3"/>`;
+  sv.rows.forEach((r, j) => {
+    const op = j === 0 ? 1 : Math.max(0.28, 0.85 - j * 0.08), c = j === 0 ? "#ffa62b" : "#9b968c";
+    let pen = false;
+    const d = xs.map((x, i) => { const v = r.iv[i]; if (!s5ok(v)) { pen = false; return ""; } const s = `${pen ? "L" : "M"}${X(x).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; return s; }).join("");
+    const rw = sv.raw[j];
+    const dt = rw.k.map((k, i) => (inX(k) && rw.iv[i] >= lo && rw.iv[i] <= hi ? `<circle cx="${X(k).toFixed(1)}" cy="${Y(rw.iv[i]).toFixed(1)}" r="1.6" fill="${c}" opacity="${(op * 0.8).toFixed(2)}"/>` : "")).join("");
+    const f = r.e.fit;
+    const tip = `${r.e.expiry} · ${r.e.dte} days\nfit ${f.quality} · RMSE ${s5f(f.rmse_vol_pts, 2)} vol pts · ${f.n_used}/${r.e.points} quotes\nρ ${s5f(f.rho, 2)} · ν ${s5f(f.nu, 2)}${(f.warnings || []).length ? "\n" + f.warnings.join("; ") : ""}`;
+    g += `<g data-tip="${esc(tip)}" style="cursor:pointer"><path d="${d}" fill="none" stroke="${c}" stroke-width="${j === 0 ? 1.6 : 1}" opacity="${op.toFixed(2)}"/>${dt}<path d="${d}" fill="none" stroke="transparent" stroke-width="9"/></g>`;
+  });
+  host.innerHTML = `<div class="lg"><span class="a"><i></i>NEAREST EXPIRY</span><span class="d"><i></i>LATER EXPIRIES</span><span>DOTS = MARKET IV · LINES = SABR, DRAWN ONLY WHERE THE EXPIRY HAS QUOTES</span></div><svg>${g}</svg>`;
+}
+
+function olStrategy() {
+  const r = OPTL.run, ccy = olCcy(), m = OPTL.models.find((x) => x.name === OPTL.model) || {};
+  const runBtn = $("#ol-run");
+  if (runBtn) runBtn.disabled = OPTL.busy || !OPTL.model;
+  const sel = $("#ol-model");
+  if (sel) sel.disabled = !!OPTL.busy;
+  if (OPTL.busy) { s5Set("ol-st-v", `<span class="s5-wait in">testing ${esc(s5name(OPTL.model))} on ${esc(olLabel())}: a counted trial</span>`); return; }
+  if (OPTL.wait && (OPTL.wait.M || OPTL.wait.run)) {
+    s5Set("ol-st-v", `<span class="s5-wait in">${OPTL.wait.M ? "reading the option models" : `reading the last ${esc(s5name(OPTL.model))} run on ${esc(olLabel())}`}</span>`);
+    ["ol-st-k", "ol-st-s", "ol-eq"].forEach((id) => s5Set(id, ""));
+    return;
+  }
+  if (!OPTL.models.length) { s5Set("ol-st-v", `<b class="no">No option models.</b> ${esc(s5cap(OPTL.Merr || "the API listed none"))}`); return; }
+  if (!r) {
+    s5Set("ol-st-v", OPTL.runErr ? `<b class="no">Refused.</b> ${esc(s5cap(OPTL.runErr))}`
+      : `<b class="am">Not run on ${esc(olLabel())}.</b> ${esc(m.describe || "")}. RUN tests it on the stored option closes; every run is a counted trial.`);
+    s5Set("ol-st-k", ""); s5Set("ol-st-s", m.spec ? `<div class="hyp"><b>HYPOTHESIS</b>${esc(m.spec.hypothesis || "")}</div>` : "");
+    s5Set("ol-eq", `<div class="nd-note">No run, no equity curve.</div>`);
+    return;
+  }
+  const p = s5StratParts(r, ccy, true);
+  s5Set("ol-st-v", p.verdict + (OPTL.runErr ? `<span class="sub">${esc(OPTL.runErr)}</span>` : ""));
+  s5Set("ol-st-k", p.kl);
+  s5Set("ol-st-s", p.spec);
+  const h = $("#ol-rules-h");
+  if (h) h.onclick = () => { const b = $("#ol-rules-b"); b.hidden = !b.hidden; h.querySelector("b").textContent = b.hidden ? "RULES ▸" : "RULES ▾"; olEq(); };
+  olEq();
+}
+
+function olEq() {
+  const host = $("#ol-eq"), r = OPTL.run;
+  if (!host || !r) return;
+  const p = s5StratParts(r, olCcy()), e = p.curve, ccy = olCcy();
+  if (!e.length) { host.innerHTML = `<div class="nd-note">No closed trades in the run.</div>`; return; }
+  const { W, H } = s5Box(host), m = { l: 48, r: 10, t: 20, b: 18 };
+  const ts = e.map((x) => Date.parse(x[0])), a = e.map((x) => x[1]), b = e.map((x) => x[2]);
+  const lo = Math.min(0, ...a, ...b), hi = Math.max(0, ...a, ...b);
+  const X = s5scale(ts[0], ts[ts.length - 1], m.l, W - m.r), Y = s5scale(lo, hi, H - m.b, m.t);
+  let g = "";
+  s5ticks(lo, hi, 3).forEach((v) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/><text x="${m.l - 5}" y="${Y(v) + 3}" text-anchor="end">${v ? s5k(v, ccy) : "0"}</text>`; });
+  const y0 = new Date(ts[0]).getUTCFullYear(), y1 = new Date(ts[ts.length - 1]).getUTCFullYear();
+  for (let y = y0 + 1; y <= y1; y++) g += `<text x="${X(Date.UTC(y, 0, 1))}" y="${H - 5}" text-anchor="middle">${y}</text>`;
+  const path = (v) => v.map((q, i) => `${i ? "L" : "M"}${X(ts[i]).toFixed(1)},${Y(q).toFixed(1)}`).join("");
+  g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+  g += `<path d="${path(b)}" fill="none" stroke="#9b968c" stroke-width="1" stroke-dasharray="3 2"/><path d="${path(a)}" fill="none" stroke="#ffa62b" stroke-width="1.4"/>`;
+  host.innerHTML = `<div class="lg"><span class="a"><i></i>AT CLOSE</span><span class="d"><i class="dash"></i>${p.spreadWord}</span><span>${esc(s5glyph(ccy).trim() || ccy)} · 1 LOT · ${s5ok(p.trades) && p.trades > e.length ? `LAST ${fmt.i(e.length)} OF ${fmt.i(p.trades)}` : "CUMULATIVE"}</span></div><svg>${g}</svg>`;
+}
+
+async function olRun() {
+  if (OPTL.busy || !OPTL.model || !$("#ol-root")) return;
+  const my = OPTL.seq, model = OPTL.model, tok = OPTL.runTok = (OPTL.runTok || 0) + 1;
+  OPTL.busy = true; OPTL.runErr = null;
+  olStrategy();
+  try {
+    const r = await postJSON("/api/options/run", { symbol: OPTL.sym, model });
+    if (my !== OPTL.seq) return;
+    OPTL.runs = [...OPTL.runs, { id: r.id, ts: r.ts, model: r.model, instrument: r.instrument }];
+    toast(`${s5name(r.model)} on ${r.label}: counted in the ledger (N=${(r.trials || {}).n ?? "—"})`);
+    if (r.model === OPTL.model) OPTL.run = r;
+  } catch (e) {
+    if (my !== OPTL.seq || model !== OPTL.model) return;
+    OPTL.run = null; OPTL.runErr = e.message;
+  } finally {
+    if (tok === OPTL.runTok) OPTL.busy = false;
+    if (my === OPTL.seq && $("#ol-root")) olStrategy();
+  }
+}
+
+async function olScenario() {
+  const S = OPTL.S, m = OPTL.models.find((x) => x.name === OPTL.model);
+  OPTL.scen = null; OPTL.scenErr = null; OPTL.pos = null;
+  const say = (t) => { s5Set("ol-sc-t", "SCENARIO"); s5Set("ol-sc-m", "—"); s5Set("ol-sc-c", `<div class="nd-note" style="padding:0">${t}</div>`); s5Set("ol-hm", ""); };
+  if (!S) { say(`No surface for ${esc(olLabel())}, so no position to reprice.`); return; }
+  if (!m) { say("No option model selected."); return; }
+  const pos = s5Legs(m.spec, S);
+  if (pos.error) { say(esc(pos.error)); return; }
+  const my = OPTL.seq, lot = s5ok(S.lot) ? +S.lot : null;
+  const grid = { spot_pct: [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5], iv_pts: [5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5], days: s5Days(pos.dte), multiplier: lot || 1 };
+  const body = S.history === "stored"
+    ? { ...grid, symbol: OPTL.sym, date: S.date, legs: pos.legs.map((l) => ({ expiry: l.expiry, strike: l.strike, right: l.right, qty: l.qty })) }
+    : { ...grid, forward: pos.forward, legs: pos.legs.map((l) => ({ days: l.dte, strike: l.strike, right: l.right, qty: l.qty, iv: l.iv, forward: l.forward })) };
+  const tok = OPTL.scSeq = (OPTL.scSeq || 0) + 1;
+  s5Set("ol-sc-c", `<span class="s5-wait in">repricing ${esc(pos.desc.toLowerCase())}</span>`); s5Set("ol-hm", "");
+  try { OPTL.scen = await postJSON("/api/options/scenario", body); } catch (e) { OPTL.scenErr = e.message; }
+  if (my !== OPTL.seq || tok !== OPTL.scSeq || !$("#ol-root")) return;
+  OPTL.pos = { ...pos, lot };
+  if (!OPTL.scen) { say(`<b class="neg">Refused.</b> ${esc(OPTL.scenErr)}`); return; }
+  OPTL.day = Math.min(OPTL.day, OPTL.scen.matrices.length - 1);
+  olScenCtl(); olHeat();
+}
+
+function olScenCtl() {
+  const sc = OPTL.scen, p = OPTL.pos, S = OPTL.S, ccy = olCcy();
+  s5Set("ol-sc-t", `SCENARIO · <b>${esc(p.desc)}</b> · EXP ${s5dmy(p.expiry).toUpperCase()} · ${p.lot ? `1 LOT (${fmt.i(p.lot)})` : "PER UNIT"}`);
+  s5Set("ol-sc-m", `BLACK-76 · P&amp;L IN ${esc(ccy)}`);
+  const legs = p.legs.map((l) => `${l.qty > 0 ? "buy" : "sell"} ${Math.abs(l.qty)} × ${l.strike} ${l.right} ${l.expiry}`).join("; ");
+  const g = sc.greeks_at_centre || {};
+  const tip = `${legs}; forward ${s5f(sc.forward, 2)}; ${S.history === "stored" ? `closes and IVs of ${S.date} from the stored panel` : "IV of each strike's quoted side"}; `
+    + `${p.lot ? `lot ${p.lot} (${S.lot_source || "source not named"})` : "no lot size in the response: per unit"}. Greeks at the centre: Δ ${s5f(g.delta, 2)} · Γ ${s5f(g.gamma, 4)} · vega ${s5f(g.vega, 2)} · θ ${s5f(g.theta, 2)}. ${sc.method || ""}`;
+  const n = sc.matrices.length - 1;
+  s5Set("ol-sc-c", `<div class="pos-line" data-tip="${esc(tip)}">${p.legs.some((l) => l.qty < 0) && p.legs.every((l) => l.qty < 0) ? "Sold" : p.legs.every((l) => l.qty > 0) ? "Bought" : "Opened"} at ${esc(s5dmy(S.date))} prices; each leg repriced at its own IV, shifted. ⓘ</div>
+    <div><label>DAYS FORWARD <span id="ol-df-l" style="color:var(--amber)"></span></label><input type="range" id="ol-df" min="0" max="${n}" step="1" value="${OPTL.day}"></div>
+    <div><label>AT CURSOR</label><span class="rd" id="ol-rd">—</span><div class="faint" id="ol-rd-s" style="font-size:9.5px">hover a cell</div></div>
+    <div class="faint" style="font-size:9.5px;margin-top:auto" data-tip="${esc(`mark ${s5money(sc.mark, ccy)}; entry ${s5money(sc.entry_value, ccy)}; P&L against today's mark`)}">Outlined cell: spot and IV unchanged at day 0 = today's mark (P&amp;L 0). ⓘ</div>`);
+  $("#ol-df").oninput = (e) => { OPTL.day = +e.target.value; olHeat(); };
+}
+
+function olHeat() {
+  const sc = OPTL.scen, hm = $("#ol-hm");
+  if (!sc || !hm) return;
+  const mx = sc.matrices[OPTL.day], gr = mx.pnl, ivs = sc.iv_pts, sps = sc.spot_pct, nR = ivs.length, nC = sps.length, ccy = olCcy();
+  const lastD = sc.matrices[sc.matrices.length - 1].days_forward;
+  const l = $("#ol-df-l");
+  if (l) l.textContent = `+${mx.days_forward}${mx.days_forward === lastD && OPTL.pos && mx.days_forward >= OPTL.pos.dte ? " · EXPIRY" : ""}`;
+  const lim = Math.max(...gr.flat().filter(s5ok).map(Math.abs), 1e-9);
+  const { W, H } = s5Box(hm);
+  let cells = "";
+  gr.forEach((row, i) => row.forEach((v, j) => {
+    const c0 = mx.days_forward === 0 && ivs[i] === 0 && sps[j] === 0;
+    cells += `<div class="${c0 ? "c0" : ""}" data-i="${i}" data-j="${j}" style="background:${s5ok(v) ? s5heat(v, lim) : "var(--bg-panel-2)"}"></div>`;
+  }));
+  const sg = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v);
+  const yl = ivs.map((v, i) => `<span class="yl" style="top:${6 + ((i + 0.5) / nR) * (H - 24)}px">${sg(v)}</span>`).join("");
+  const xl = sps.map((v, j) => `<span class="xl" style="left:${46 + ((j + 0.5) / nC) * (W - 58)}px">${sg(v)}%</span>`).join("");
+  hm.innerHTML = `<div class="grid" style="grid-template-columns:repeat(${nC},1fr);grid-template-rows:repeat(${nR},1fr)">${cells}</div>${yl}${xl}<span class="ax-t" style="left:2px;top:-2px">IV PTS</span>`;
+  hm.querySelectorAll(".grid div").forEach((el) => {
+    el.addEventListener("mouseenter", () => {
+      const i = +el.dataset.i, j = +el.dataset.j, v = gr[i][j], rd = $("#ol-rd");
+      rd.className = "rd " + s5cls(v);
+      rd.textContent = s5money(v, ccy, true);
+      $("#ol-rd-s").textContent = `spot ${sg(sps[j])}% · IV ${sg(ivs[i])} pts · day +${mx.days_forward}`;
+    });
+  });
+}
+
+function olLayout() {
+  if (!$("#ol-root")) return;
+  if (OPTL.dim === "2d") olDraw2d();
+  olEq(); olHeat();
+}
+
+/* ---------- LAB on minute bars ---------- */
+
+const LI = { models: [], ex: [], bars: [], sel: null, sym: null, inst: null, run: null, busy: false, close: null, seq: 0 };
+
+const liBars = () => LAB.bars || "1d";
+
+async function renderLabBars(view, params = {}) {
+  view.classList.add("lab-view");
+  const my = ++LI.seq, b = liBars();
+  LI.sym = String(params.symbol || state.symbol || LAB.defaults[0] || "").toUpperCase();
+  LI.run = null; LI.inst = null; LI.close = null; LI.open = null; LI.busy = false;
+  if (params.model) LI.sel = String(params.model);
+  view.innerHTML = `<div class="lab s5" id="li-root"><div class="s5-row fill">
+    <section class="s5-col l" id="li-cl">
+      <div class="panel grow" data-p="models">
+        <div class="panel-head"><span class="panel-title">MODELS · ${esc(b.toUpperCase())}</span><span class="panel-meta" id="li-mcount">—</span></div>
+        <div class="newm" id="li-new" title="Models are written in the Lab editor: this opens it with a new model whose header says # bars: ${esc(b)}">+ NEW MODEL</div>
+        <div class="mlist" id="li-mlist">${loading("reading the lab")}</div>
+      </div>
+      <div class="hs" data-k="lg" data-s="-1" data-min="120" data-t="#li-ledger-p"></div>
+      <div class="panel" data-p="ledger" id="li-ledger-p" style="flex:0 0 var(--lg, 300px)">
+        <div class="panel-head"><span class="panel-title">TRIAL LEDGER</span><span class="panel-meta" id="li-lg-m">—</span></div>
+        <div class="ledger" id="li-ledger"></div>
+      </div>
+    </section>
+    <div class="vs" data-k="cl" data-s="1" data-min="180" data-max="360" data-t="#li-cl"></div>
+    <section class="s5-col grow">
+      <div class="panel" data-p="spec">
+        <div class="panel-head"><span class="panel-title" id="li-fname">—</span>
+          <span class="ph-r"><span class="seg" id="li-bars" title="Bar frequency: 1D is the daily Lab; the rest run on minute bars"></span><button class="tb pri" id="li-run" title="Run this model on the symbol's minute bars: a counted trial (⌘↵)">RUN ⌘↵</button></span></div>
+        <div class="spec" id="li-spec"></div>
+        <div class="chips" id="li-chips"></div>
+        <div class="s5msg" id="li-msg" hidden></div>
+      </div>
+      <div class="vd1" id="li-vd" style="background:var(--bg-panel)">—</div>
+      <div class="panel grow" data-p="tod">
+        <div class="panel-head"><span class="panel-title" id="li-tod-t">P&amp;L BY TIME OF DAY</span><span class="panel-meta" id="li-tod-m">—</span></div>
+        <div class="pb" style="overflow:hidden"><div class="ch" id="li-tod"></div></div>
+      </div>
+      <div class="hs" data-k="dist" data-s="-1" data-min="110" data-t="#li-dist-p"></div>
+      <div class="panel" data-p="dist" id="li-dist-p" style="flex:0 0 var(--dist, 220px)">
+        <div class="panel-head"><span class="panel-title">P&amp;L PER SESSION · DISTRIBUTION</span><span class="panel-meta" id="li-dist-m">—</span></div>
+        <div class="pb" style="overflow:hidden"><div class="ch" id="li-dist"></div></div>
+      </div>
+    </section>
+    <div class="vs" data-k="cr" data-s="-1" data-min="300" data-max="560" data-t="#li-cr"></div>
+    <section class="s5-col r" id="li-cr" style="flex-basis:var(--cr, 400px)">
+      <div class="panel" data-p="gate"><div class="panel-head"><span class="panel-title">GATE</span><span class="ph-r"><span class="panel-meta" id="li-gate-m">—</span><button class="tb" id="li-promote" disabled title="Freeze this run as a paper forward run; only a PASS can be promoted">PROMOTE</button></span></div><div class="gate" id="li-gate"></div></div>
+      <div class="panel" data-p="kv"><div class="panel-head"><span class="panel-title" id="li-kv-t">RESULT · TEST PERIOD</span><span class="panel-meta" id="li-kv-m">—</span></div><div class="kl" id="li-kv"></div></div>
+      <div class="panel grow" data-p="costs"><div class="panel-head"><span class="panel-title">COSTS · NAMED</span></div><div class="pb"><div class="spec" id="li-costs" style="border:0"></div></div></div>
+    </section>
+  </div><div class="lab-tip"></div><div class="lab-sz"></div></div>`;
+  s5Chrome(`LAB · ${esc(b.toUpperCase())}`, `LAB <b>SYM</b> model --bars ${esc(b)} · ⌘↵ <b>RUN</b> · CHIPS ARE COUNTED`, "LAB");
+  $("#li-run").onclick = () => liRun();
+  $("#li-new").onclick = () => liNewModel();
+  $("#li-promote").onclick = () => liPromote();
+  $("#li-mlist").onclick = (e) => { const r = e.target.closest(".mrow[data-m]"); if (r) liSelect(r.dataset.m); };
+  $("#li-chips").onclick = (e) => { const c = e.target.closest("button[data-k]"); if (c && !c.classList.contains("on")) liChip(c.dataset.k, c.dataset.v || null); };
+  $("#li-bars").onclick = (e) => { const c = e.target.closest("button[data-b]"); if (c && c.dataset.b !== liBars()) show("lab", { symbol: LI.sym || undefined, bars: c.dataset.b }); };
+  onView(window, "keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); liRun(); } });
+  const [mm, ex, inst] = await Promise.all([getJSON("/api/lab/models").catch((e) => ({ error: e.message, models: [] })),
+    getJSON("/api/intraday/examples").catch(() => ({ examples: [], bars: [] })),
+    LI.sym ? labInstGet(LI.sym).catch((e) => ({ error: e.message })) : Promise.resolve({ error: "no symbol" }),
+    labPanesLoad(state.wsName || "main")]);
+  if (my !== LI.seq || !$("#li-root")) return;
+  s5Panes($("#li-root"), "i" + b, liLayout);
+  LI.models = (mm.models || []).filter((m) => s5Directive(m.code, "bars"));
+  LI.ex = (ex.examples || []).filter((x) => !(mm.models || []).some((m) => m.name === x.name));
+  LI.bars = ex.bars || [];
+  LI.inst = inst.error ? null : inst;
+  if (LI.inst && SYM_RE.test(LI.inst.label)) { state.symbol = LI.inst.label; syncHash(); }
+  if (!LI.sel || ![...LI.models, ...LI.ex].some((m) => m.name === LI.sel)) LI.sel = (LI.models[0] || LI.ex[0] || {}).name || null;
+  if (!LI.inst) liMsg(`${LI.sym} refused: ${inst.error}`, "bad");
+  if (mm.error) liMsg(`the lab did not load: ${mm.error}`, "bad");
+  if (LI.inst) {
+    const day = new Date().toISOString().slice(0, 10);
+    getJSON(`/api/intraday/session/${encodeURIComponent(LI.inst.market)}?date=${day}`).then((s) => { LI.close = s.close || null; LI.open = s.open || null; if (my === LI.seq) liPaint(); }).catch(() => {});
+  }
+  await liLoadRun();
+}
+
+const liModel = () => LI.models.find((m) => m.name === LI.sel) || LI.ex.find((m) => m.name === LI.sel) || null;
+const liSaved = (name) => LI.models.some((m) => m.name === name);
+
+function liSelect(name) {
+  if (LI.busy) { liMsg(`a run is in progress: ${LI.sel} stays selected until it lands`, "busy"); return; }
+  LI.sel = name;
+  liLoadRun();
+}
+
+function liMsg(text, kind = "", html = false) {
+  const el = $("#li-msg");
+  if (!el) return;
+  el.hidden = !text;
+  el.className = `s5msg ${kind}`;
+  if (html) el.innerHTML = text || ""; else el.textContent = text || "";
+}
+
+async function liLoadRun() {
+  const my = LI.seq;
+  LI.run = null;
+  liPaint();
+  if (!LI.inst || !LI.sel) return;
+  try {
+    const rs = (await getJSON(`/api/intraday/runs?symbol=${encodeURIComponent(LI.inst.id)}`)).runs || [];
+    const hit = rs.find((r) => r.model === LI.sel && r.bars === liBars());
+    if (hit) LI.run = s5Rejudge(await getJSON(`/api/intraday/runs/${encodeURIComponent(hit.id)}`), hit);
+  } catch (e) { liMsg(`runs did not load: ${e.message}`, "bad"); }
+  if (my !== LI.seq || !$("#li-root")) return;
+  liPaint();
+}
+
+function liPaint() {
+  if (!$("#li-root")) return;
+  const m = liModel(), r = LI.run, I = LI.inst, b = liBars();
+  s5Set("li-bars", ["1d", ...LI.bars].map((x) => `<button data-b="${esc(x)}" class="${x === b ? "on" : ""}">${esc(x.toUpperCase())}</button>`).join(""));
+  s5Set("li-mcount", `${LI.models.length} FILE${LI.models.length === 1 ? "" : "S"}`);
+  s5Set("li-mlist", [...LI.models, ...LI.ex].map((x) => {
+    const st = r && r.model === x.name ? (r.passes ? "pass" : "fail") : "";
+    return `<div class="mrow ${x.name === LI.sel ? "on" : ""}" data-m="${esc(x.name)}" title="${esc(x.hypothesis || "")}"><span class="st ${st}"></span><span class="nm">${esc(s5name(x.name))}</span><span class="ex">${liSaved(x.name) ? "" : "EXAMPLE"}</span><span></span></div>`;
+  }).join("") || `<div class="empty">No model writes a <b>#&nbsp;bars:</b> line yet.</div>`);
+  s5Set("li-fname", m ? `MODELS/${esc(m.name.toUpperCase())}.SHN${liSaved(m.name) ? "" : " <b>· EXAMPLE, SAVED ON RUN</b>"}` : "—");
+  const hdr = m ? String(m.code).split("\n") : [];
+  const dirs = hdr.filter((l) => /^\s*#\s*(bars|window|skip_first|skip_last|weekdays|expiry|overnight|short|stop|target|trail|time_stop|flat_after|setting)\s*:/i.test(l));
+  const body = hdr.filter((l) => l.trim() && !/^\s*#/.test(l));
+  s5Set("li-spec", m ? `<div class="hyp"><b>HYPOTHESIS</b>${esc(m.hypothesis || s5Directive(m.code, "hypothesis") || "none written: RUN refuses a model without one")}</div>`
+    + dirs.map((l) => `<li>${esc(l.replace(/^\s*#\s*/, ""))}</li>`).join("") + body.map((l) => `<li class="faint">${esc(l.trim())}</li>`).join("") : `<div class="nd-note">No minute-bar model. Write one with a <b>#&nbsp;bars: 1m</b> line in the daily Lab.</div>`);
+  s5Set("li-chips", m ? s5ChipsHtml(s5Chips(m.code, m.settings, LI.close)) : "");
+  document.querySelectorAll("#li-chips button[data-k]").forEach((x) => { x.disabled = LI.busy; });
+  const rb = $("#li-run"); if (rb) rb.disabled = LI.busy || !m || !I;
+  const night = !!(r && r.spec && r.spec.overnight);
+  const pb = $("#li-promote");
+  if (pb) {
+    pb.disabled = LI.busy || !(r && r.passes) || night;
+    pb.title = night ? "This model holds positions overnight: paper forward runs refuse overnight intraday models"
+      : r && r.passes ? "Freeze this run as a paper forward run (FWD)" : "Only a run whose gate reads PASS can be promoted";
+  }
+  const ccy = (r && r.currency) || (I && I.currency) || "";
+  const t = (r && r.trials) || {};
+  s5Set("li-lg-m", esc((I && I.id) || LI.sym || "—"));
+  s5Set("li-ledger", r ? `<div class="big">${s5ok(t.n) ? fmt.i(t.n) : "—"}</div>${esc(t.source || "")} judge this run on ${esc(r.symbol)}; daily, option and minute-bar trials share one count.<div class="lg-add">Changing a chip is not free. <small>Each click edits the written model and runs it: one more trial, and the deflated Sharpe uses the full count.</small></div>`
+    : `<div class="faint">Not run on ${esc((I && I.label) || LI.sym)} at ${esc(b)} yet. RUN scores it after the split; the run is counted either way.</div><div class="lg-add">Changing a chip is not free. <small>Each click edits the written model and runs it: one more trial, and the deflated Sharpe uses the full count.</small></div>`);
+  if (I) {
+    const kind = LAB_KIND[I.kind] || String(I.kind || "").toUpperCase();
+    s5Set("s5-chip", `${esc(I.label)} · ${esc(I.market)} · ${esc(kind)} · ${esc(I.currency)}${r ? ` · ${s5dmy(r.data.first).toUpperCase()} → ${s5dmy(r.data.last).toUpperCase()}` : ""}`);
+  }
+  s5Sb(r ? `STORE · ${String(r.data.note || "").replace(/^store:\s*/i, "").split(/[;(]/)[0].trim()}` : "LAB · MINUTE BARS", r ? r.data.note || "" : "");
+  if (!r) {
+    s5Set("li-vd", LI.busy ? loading("running on minute bars") : m ? `<b class="am">Not run yet.</b> RUN builds it before the split and tests it after, on ${esc(b)} bars; the run is a counted trial.` : "—");
+    ["li-tod", "li-dist", "li-gate", "li-kv", "li-costs"].forEach((id) => s5Set(id, ""));
+    s5Set("li-gate-m", "—"); s5Set("li-kv-m", "—"); s5Set("li-tod-m", "—"); s5Set("li-dist-m", "—");
+    return;
+  }
+  const why = s5WhyNow(r);
+  const net = (r.test || {}).total_return, M = liMoney(r);
+  const lost = M ? (s5ok(M.net) ? `${M.net >= 0 ? "made" : "lost"} ${s5money(Math.abs(M.net), M.ccy)} a ${M.unit} after costs` : "")
+    : s5ok(net) ? `${net >= 0 ? "made" : "lost"} ${s5pct(Math.abs(net), 1)} of capital after costs` : "";
+  s5Set("li-vd", LI.busy ? `<span class="s5-wait in">running on ${esc(b)} bars: a counted trial</span>` : `<b class="${r.passes ? "ok" : "no"}">${r.passes ? "Passes the gate." : "Not tradable yet."}</b> `
+    + `${fmt.i(r.trades_n)} trades over ${fmt.i((r.data || {}).test_sessions)} test sessions ${lost}${r.passes ? "." : `; ${esc(why)}.`}`);
+  const rows = s5GateRows(r);
+  s5Set("li-gate", s5GateHtml(rows));
+  s5Set("li-gate-m", `${rows.filter((g) => g.pass).length} OF ${rows.length} · ${r.passes ? "PASS" : "FAIL"}`);
+  const row = (k, v, tip = "") => `<div class="r"${tip ? ` data-tip="${esc(tip)}"` : ""}><span>${k}</span><span>${v}</span></div>`;
+  const T = r.test || {}, sp = String(r.split || "").slice(0, 4);
+  s5Set("li-kv-t", M ? `RESULT · 1 ${esc(M.unit.toUpperCase())} · ${esc(M.ccy || "")}` : "RESULT · TEST PERIOD");
+  s5Set("li-kv-m", `${fmt.i((r.data || {}).test_sessions)} SESSIONS · ${esc(sp)}→`);
+  const mon = (v) => `<span class="${s5cls(v)}">${s5money(v, M.ccy, true)}</span>`;
+  s5Set("li-kv", row("TRADES", s5ok(r.trades_n) ? fmt.i(r.trades_n) : "—")
+    + (M ? row("NET P&amp;L AFTER COSTS", mon(M.net), M.basis)
+      : row("NET RETURN AFTER COSTS", `<span class="${s5cls(T.total_return)}">${s5pct(T.total_return, 2, true)}</span>`)
+        + row("GROSS RETURN BEFORE COSTS", `<span class="${s5cls(r.gross_test_return)}">${s5pct(r.gross_test_return, 2, true)}</span>`))
+    + row("SHARPE · BUILD, ANNUALISED", `<span class="${s5cls(r.build_sharpe)}">${s5f(r.build_sharpe, 2)}</span>`, `${r.periods_note || ""}; built before ${r.split}. Session open-to-close hold, test: ${s5f(r.hold_sharpe, 2)}`)
+    + row(`DEFLATED SHARPE · ${esc(t.n ?? "—")} TRIAL${t.n === 1 ? "" : "S"}${r.at_run && r.at_run.only ? " AT RUN" : ""}`, `<span class="${s5ok(r.dsr) && r.dsr > 0.95 ? "pos" : "neg"}">${s5f(r.dsr, 2)}</span>`,
+      [t.source || "", r.at_run ? (r.at_run.only ? "no saved returns to re-judge: the figure as judged when the run was made"
+        : `today's count; when run: ${(r.at_run.trials || {}).n ?? "—"} trials, DSR ${s5f(r.at_run.dsr, 2)}, ${r.at_run.passes ? "PASS" : "FAIL"}`) : ""].filter(Boolean).join("\n"))
+    + row("TIMING p · SESSION BLOCKS", `<span class="${r.timing_significant ? "pos" : ""}">${s5f(r.p_timing, 3)}</span>`, `null: ${r.timing_method || ""}; ${r.n_permutations ?? "—"} random placements`)
+    + row(`TEST SHARPE · ${esc(sp)}→`, `<span class="${s5cls(r.test_sharpe)}">${s5f(r.test_sharpe, 2)}</span>`)
+    + (M ? row("MAX DRAWDOWN", `<span class="neg">${s5money(M.dd, M.ccy)}</span>`)
+        + `<div class="r"><span>COST A TRADE</span><span data-tip="${esc(`total costs ${s5money(M.costs, M.ccy)}; gross before costs ${s5money(M.gross, M.ccy, true)}; ${M.basis}`)}">${s5money(M.cpt, M.ccy)} ⓘ</span></div>`
+      : row("MAX DRAWDOWN", `<span class="neg">${s5pct(T.max_drawdown, 1)}</span>`)));
+  const c = r.costs || {}, se = c.settings || {}, per = (c.periods || [])[c.periods ? c.periods.length - 1 : 0];
+  const TB = r.time_of_day_basis || {};
+  s5Set("li-costs", `<div class="hyp">${esc(c.name || "")}</div>` + (c.notes || []).map((x) => `<li>${esc(x)}</li>`).join("")
+    + (s5ok(se.slippage_bps) ? `<li><span class="lbl-assumed">ASSUMED</span>slippage ${s5f(se.slippage_bps, 1)} bps a side${s5ok(se.brokerage) ? `, brokerage ${s5money(se.brokerage, ccy)} an order` : ""}${s5ok(se.capital) ? ` at ${s5money(se.capital, ccy)} capital` : ""} (the cost model's settings)</li>` : "")
+    + (per ? `<li>${esc(per.from)} → ${esc(per.to)}: buy ${s5f(per.buy_bps, 2)} bps, sell ${s5f(per.sell_bps, 2)} bps a side, rows ${esc((per.rows || []).join(", "))}</li>` : "")
+    + (TB.pnl_unit === "lot" && (TB.lots || []).length ? `<li data-tip="${esc((TB.lot_rules || []).join(", "))}">lot size by date from the rules registry (${esc(TB.lots.join(", "))} units) ⓘ</li>` : TB.why ? `<li>money per unit: ${esc(TB.why)}</li>` : "")
+    + (TB.notes || []).map((x) => `<li>${esc(x)}</li>`).join("")
+    + `<li class="faint">${esc(r.fills || "")}</li>`);
+  liTod(); liDist();
+}
+
+/* The run's money basis (one lot in force each session, else one unit) when the record has
+   it; older runs carry only fractions of capital and get null. */
+function liMoney(r) {
+  const P = r && r.test_pnl;
+  if (!P || !s5ok(P.net)) return null;
+  return { net: P.net, gross: P.gross, costs: P.costs, cpt: P.cost_per_trade, dd: P.max_drawdown, ccy: P.currency || r.currency || "",
+           unit: P.unit || "unit", basis: P.basis || "" };
+}
+
+/* First minute the model may enter, from its own header and the market's session: the
+   generic form of the prototype's "range set" marker. */
+function liEntryFrom(m) {
+  if (!m) return null;
+  const w = s5Directive(m.code, "window"), f = s5Directive(m.code, "skip_first"), op = s5min(LI.open);
+  if (w && s5min(w) !== null) return { min: s5min(w), l: `ENTRY WINDOW ${w.replace("-", "–")}` };
+  if (f && s5ok(f) && op !== null && +f > 0) return { min: op + +f, l: `ENTRIES FROM ${s5hm(op + +f)}` };
+  return null;
+}
+
+function liTod() {
+  const host = $("#li-tod"), r = LI.run;
+  if (!host || !r) return;
+  const B = r.time_of_day_basis || {}, all = r.time_of_day || [];
+  const money = all.some((x) => s5ok(x.pnl));
+  const b = all.filter((x) => s5ok(money ? x.pnl : x.total_return));
+  if (!b.length) { host.innerHTML = `<div class="nd-note">No time-of-day table in the run.</div>`; return; }
+  const mins = B.minutes || s5min(b[0].to) - s5min(b[0].from), ccy = B.currency || r.currency || "";
+  s5Set("li-tod-t", `P&amp;L BY TIME OF DAY · ${mins}-MINUTE BUCKETS`);
+  s5Set("li-tod-m", `<span data-tip="${esc([money ? B.pnl : B.total_return, B.clock, ...(B.notes || [])].filter(Boolean).join("\n"))}">TEST ${s5dmy(r.split).toUpperCase()} → ${s5dmy((r.data || {}).last).toUpperCase()} ⓘ</span>`);
+  const v = b.map((x) => (money ? x.pnl : x.total_return * 100)), { W, H } = s5Box(host), m = { l: 54, r: 12, t: 22, b: 20 };
+  const lo = Math.min(0, ...v), hi = Math.max(0, ...v), n = v.length, bw = (W - m.l - m.r) / n, Y = s5scale(lo, hi, H - m.b, m.t);
+  const yl = (t) => (!t ? "0" : money ? s5k(t, ccy) : s5f(t, Math.abs(t) < 1 ? 1 : 0, true) + "%");
+  let g = "";
+  s5ticks(lo, hi, 4).forEach((t) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${m.l - 6}" y="${Y(t) + 3}" text-anchor="end">${yl(t)}</text>`; });
+  let every = Math.max(1, Math.round(60 / mins));
+  while (n / every > 9) every *= 2;
+  v.forEach((x, i) => {
+    const y0 = Y(0), y1 = Y(x), X = m.l + i * bw, q = b[i];
+    const what = money ? `${s5money(x, ccy, true)} summed · ${s5money(q.pnl_per_session, ccy, true)} a session` : `${s5f(x, 2, true)}% of capital summed`;
+    g += `<rect data-tip="${esc(`${q.from}–${q.to} · ${what} · in the market ${s5pct(q.in_market, 0)} of bars · ${s5pct(q.positive_sessions, 0)} of sessions positive`)}" x="${X + 1}" y="${Math.min(y0, y1)}" width="${Math.max(1, bw - 2)}" height="${Math.max(1, Math.abs(y1 - y0))}" fill="${x >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".78"/>`;
+    if (i % every === 0) g += `<text x="${X + 1}" y="${H - 6}">${esc(q.from)}</text>`;
+  });
+  g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+  const ef = liEntryFrom(liModel()), f0 = s5min(b[0].from);
+  if (ef && f0 !== null && ef.min > f0) {
+    const ex = m.l + ((ef.min - f0) / mins) * bw;
+    if (ex < W - m.r) g += `<line x1="${ex}" x2="${ex}" y1="${m.t}" y2="${H - m.b}" stroke="#5fa8dc" stroke-dasharray="2 3" opacity=".6"/><text x="${ex + 4}" y="${m.t + 8}" style="fill:#5fa8dc">${esc(ef.l)}</text>`;
+  }
+  const unit = B.pnl_unit === "lot" ? "1 LOT" : "1 UNIT";
+  host.innerHTML = `<div class="lg"><span>${money ? `${esc(ccy)} · ${unit}${B.pnl_unit === "lot" ? " IN FORCE EACH SESSION" : ""}` : "% OF CAPITAL"} · SUMMED OVER ${fmt.i((r.data || {}).test_sessions)} TEST SESSIONS · AFTER COSTS · ${esc(String(B.clock || "exchange time").toUpperCase())}</span></div><svg>${g}</svg>`;
+}
+
+function liDist() {
+  const host = $("#li-dist"), r = LI.run;
+  if (!host || !r) return;
+  const ps = r.per_session || {}, PM = ps.pnl && (ps.pnl.histogram || {}).counts ? ps.pnl : null, src = PM || ps;
+  const h = src.histogram || {}, e = (h.edges || []).map((x) => (PM ? x : x * 100)), c = h.counts || [];
+  const ccy = (r.time_of_day_basis || {}).currency || r.currency || "", unit = (r.test_pnl || {}).unit || "unit";
+  s5Set("li-dist-m", `<span data-tip="${esc(PM ? `per session in ${ccy}, 1 ${unit}: p5 ${s5money(PM.p5, ccy, true)} · median ${s5money(PM.p50, ccy, true)} · p95 ${s5money(PM.p95, ccy, true)}; best ${(PM.best || {}).date} ${s5money((PM.best || {}).pnl, ccy, true)}; worst ${(PM.worst || {}).date} ${s5money((PM.worst || {}).pnl, ccy, true)}` : "")}">${fmt.i(ps.traded_sessions)} TRADED OF ${fmt.i(ps.sessions)} · WIN ${s5pct(ps.share_positive, 0)}${PM ? " ⓘ" : ""}</span>`);
+  if (c.length < 1 || e.length !== c.length + 1) { host.innerHTML = `<div class="nd-note">No per-session distribution in the run.</div>`; return; }
+  const { W, H } = s5Box(host), m = { l: 54, r: 12, t: 22, b: 20 };
+  const X = s5scale(e[0], e[e.length - 1], m.l, W - m.r), Y = s5scale(0, Math.max(...c, 1), H - m.b, m.t);
+  const xl = (t) => (!t ? "0" : PM ? s5k(t, ccy) : s5f(t, 1, true) + "%");
+  let g = "";
+  c.forEach((n, i) => {
+    const mid = (e[i] + e[i + 1]) / 2;
+    const rng = PM ? `${s5money(e[i], ccy, true)} to ${s5money(e[i + 1], ccy, true)}` : `${s5f(e[i], 2, true)}% to ${s5f(e[i + 1], 2, true)}%`;
+    const fold = h.clipped && i === 0 && h.clipped.below ? ` (incl. ${h.clipped.below} further out)` : h.clipped && i === c.length - 1 && h.clipped.above ? ` (incl. ${h.clipped.above} further out)` : "";
+    g += `<rect data-tip="${esc(`${rng} · ${n} sessions${fold}`)}" x="${X(e[i]) + 0.5}" y="${Y(n)}" width="${Math.max(1, X(e[i + 1]) - X(e[i]) - 1)}" height="${H - m.b - Y(n)}" fill="${mid >= 0 ? "#23d18b" : "#ff5c5c"}" opacity=".7"/>`;
+  });
+  s5ticks(e[0], e[e.length - 1], 6).forEach((t) => { g += `<text x="${X(t)}" y="${H - 6}" text-anchor="middle">${xl(t)}</text>`; });
+  if (e[0] <= 0 && e[e.length - 1] >= 0) g += `<line x1="${X(0)}" x2="${X(0)}" y1="${m.t}" y2="${H - m.b}" stroke="#e6e1d6" opacity=".5"/>`;
+  const traded = h.of === "traded sessions", cl = h.clipped || {};
+  const tails = traded && (cl.below || cl.above) ? ` · TAILS BEYOND ${s5f((cl.tail || 0) * 100, 1)}% CLIPPED TO THE END BINS` : "";
+  host.innerHTML = `<div class="lg"><span>${traded ? "TRADED SESSIONS" : "TEST SESSIONS"} · NET ${PM ? `${esc(ccy)} A SESSION · 1 ${esc(unit.toUpperCase())}` : "% OF CAPITAL A SESSION"}${traded ? tails : ` · ${c.length} BINS · SESSIONS WITHOUT A TRADE SIT IN THE 0 BIN`}</span></div><svg>${g}</svg>`;
+}
+
+function liLayout() { if ($("#li-root")) { liTod(); liDist(); } }
+
+/* Minute-bar models are written in the daily Lab's editor; a new one starts from a header
+   that already names this bar frequency. */
+function liNewModel() {
+  const tpl = `# hypothesis: \n# bars: ${liBars()}\nlong_when(change(close, 20) > 0)\n`, t0 = Date.now();
+  show("lab", { symbol: LI.sym || undefined });
+  const tick = () => { if ($("#lab-new") && LAB.models.length) labNewModel(tpl); else if (Date.now() - t0 < 8000) setTimeout(tick, 150); };
+  setTimeout(tick, 150);
+}
+
+async function liSaveIfNeeded(m) {
+  if (liSaved(m.name)) return;
+  const r = await postJSON(`/api/lab/models/${encodeURIComponent(m.name)}`, { code: m.code }, "PUT");
+  LI.ex = LI.ex.filter((x) => x.name !== m.name);
+  LI.models.push(r.model);
+}
+
+async function liRun(code) {
+  const m = liModel();
+  if (LI.busy || !m || !LI.inst || !$("#li-root")) return;
+  const my = LI.seq, tok = LI.runTok = (LI.runTok || 0) + 1;
+  LI.busy = true;
+  liMsg(code ? `editing models/${m.name}.shn and running it: a new trial` : `running ${m.name} on ${LI.inst.label} at ${liBars()}`, "busy");
+  liPaint();
+  try {
+    await liSaveIfNeeded(m);
+    if (code !== undefined) {
+      const s = await postJSON(`/api/lab/models/${encodeURIComponent(m.name)}`, { code }, "PUT");
+      const i = LI.models.findIndex((x) => x.name === m.name);
+      if (i >= 0) LI.models[i] = s.model;
+    }
+    const res = await postJSON("/api/lab/run", { model: m.name, symbols: [LI.inst.id], bars: liBars(), costs: LAB.costs || "market" }, "POST");
+    if (my !== LI.seq) return;
+    const got = (res.runs || [])[0] || null, n = ((got || {}).trials || {}).n;
+    if (m.name === LI.sel) LI.run = got;
+    liMsg(`ran ${m.name} on ${LI.inst.label} at ${liBars()} · counted in the ledger (N=${n ?? "—"})`);
+  } catch (e) {
+    if (my !== LI.seq) return;
+    liMsg(`not run: ${e.message}`, "bad");
+  } finally {
+    if (tok === LI.runTok) LI.busy = false;
+    if (my === LI.seq) liPaint();
+  }
+}
+
+function liChip(k, v) {
+  const m = liModel();
+  if (!m || LI.busy) return;
+  liRun(s5SetDirective(m.code, k, v === "" ? null : v));
+}
+
+async function liPromote() {
+  const r = LI.run;
+  if (!r || !r.passes || LI.busy) return;
+  try {
+    const f = await postJSON("/api/forward/promote", { run_id: r.id });
+    toast(`promoted: forward run ${f.id}`, "ok");
+    show("forward");
+  } catch (e) { liMsg(e.message, "bad"); }
+}
+
+/* Daily Lab: the PROMOTE button beside PATH TO LIVE, enabled only on a PASS. */
+async function labPromote() {
+  const r = labRow(LAB.board, LAB.sel.model, LAB.sel.sym);
+  if (!r || !r.passes) return;
+  try {
+    const f = await postJSON("/api/forward/promote", { run_id: r.id });
+    toast(`promoted: forward run ${f.id}`, "ok");
+    show("forward");
+  } catch (e) { labMsg(e.message, "bad"); }
+}
+
+/* ---------- FWD: paper forward runs ---------- */
+
+const FW = { runs: [], sel: null, d: null, cands: [], busy: false, seq: 0 };
+
+async function renderForward(view) {
+  view.classList.add("lab-view");
+  const my = ++FW.seq;
+  view.innerHTML = `<div class="lab s5" id="fw-root">
+  <div class="s5-row top" id="fw-top" style="--top-d:168px">
+    <section class="s5-col grow">
+      <div class="panel grow" data-p="list">
+        <div class="panel-head"><span class="panel-title">FORWARD RUNS · PAPER</span>
+          <span class="ph-r"><span class="panel-meta" id="fw-list-m">—</span><select class="s5-sel" id="fw-pick" style="max-width:280px" title="Lab runs: only one whose gate reads PASS can be promoted"></select><button class="tb" id="fw-promote" disabled>PROMOTE</button><button class="tb" id="fw-due" title="Advance every forward run to the last bar its source has (what your own cron or launchd would call)">RUN DUE</button></span></div>
+        <div class="s5msg" id="fw-msg" hidden></div>
+        <div class="pb" id="fw-list">${loading("reading forward runs")}</div>
+      </div>
+    </section>
+  </div>
+  <div class="hs" data-k="top" data-s="1" data-min="110" data-max="420" data-t="#fw-top"></div>
+  <div class="s5-row fill" id="fw-detail">
+    <section class="s5-col grow">
+      <div class="panel grow" data-p="chart">
+        <div class="panel-head"><span class="panel-title" id="fw-d-t">—</span><span class="panel-meta" id="fw-d-m">—</span></div>
+        <div class="vd1" id="fw-vd">—</div>
+        <div class="pb" style="overflow:hidden"><div class="ch" id="fw-chart"></div></div>
+      </div>
+    </section>
+    <div class="vs" data-k="cr" data-s="-1" data-min="320" data-max="640" data-t="#fw-cr"></div>
+    <section class="s5-col r" id="fw-cr" style="flex-basis:var(--cr, 440px)">
+      <div class="panel" data-p="kv">
+        <div class="panel-head"><span class="panel-title" id="fw-kv-t">SINCE PROMOTION · PAPER</span></div>
+        <div class="refused" id="fw-status" hidden></div>
+        <div class="kl" id="fw-kv"></div>
+      </div>
+      <div class="panel grow" data-p="ledger">
+        <div class="panel-head"><span class="panel-title">LEDGER · APPEND-ONLY</span><span class="panel-meta" id="fw-lg-m">—</span></div>
+        <div class="pb"><table class="lt" id="fw-lt"></table></div>
+      </div>
+    </section>
+  </div>
+  <div class="lab-tip"></div><div class="lab-sz"></div></div>`;
+  s5Chrome("FORWARD · PAPER", "FWD · FWD PROMOTE <b>RUN</b> · FWD RUN-DUE · NO ORDERS ARE EVER SENT", "PAPER ONLY · NO BROKER ORDER PATH");
+  $("#fw-due").onclick = () => fwRunDue();
+  $("#fw-promote").onclick = () => fwPromote($("#fw-pick").value);
+  $("#fw-pick").onchange = () => fwPickState();
+  $("#fw-list").onclick = (e) => { const tr = e.target.closest("tr[data-id]"); if (tr) { FW.sel = tr.dataset.id; fwList(); fwDetail(); } };
+  await labPanesLoad(state.wsName || "main");
+  if (my !== FW.seq || !$("#fw-root")) return;
+  s5Panes($("#fw-root"), "fwd", () => fwChart());
+  await fwLoad();
+}
+
+async function fwLoad() {
+  const my = FW.seq;
+  const [L, B, I] = await Promise.all([getJSON("/api/forward").catch((e) => ({ error: e.message, runs: [] })),
+    getJSON("/api/lab/board").catch(() => ({ board: { rows: [] } })), getJSON("/api/intraday/runs").catch(() => ({ runs: [] }))]);
+  if (my !== FW.seq || !$("#fw-root")) return;
+  if (L.error) fwMsg(`forward runs did not load: ${L.error}`, "bad");
+  FW.runs = L.runs || [];
+  if (!FW.runs.some((r) => r.id === FW.sel)) FW.sel = (FW.runs[0] || {}).id || null;
+  const daily = ((B.board || {}).rows || []).map((r) => ({ id: r.id, model: r.model, symbol: r.symbol, bars: r.bars || "1d", pass: !!r.passes }));
+  const minute = (I.runs || []).map((r) => ({ id: r.id, model: r.model, symbol: r.symbol, bars: r.bars, pass: !!r.passes }));
+  FW.cands = [...daily, ...minute];
+  $("#fw-pick").innerHTML = FW.cands.length
+    ? FW.cands.map((c) => `<option value="${esc(c.id)}">${esc(`${s5name(c.model)} · ${c.symbol} · ${c.bars} · ${c.pass ? "PASS" : "FAIL"}`.toUpperCase())}</option>`).join("")
+    : `<option value="">NO LAB RUNS</option>`;
+  $("#fw-pick").disabled = !FW.cands.length;
+  fwPickState(); fwList(); await fwDetail();
+}
+
+function fwPickState() {
+  const c = FW.cands.find((x) => x.id === $("#fw-pick").value), b = $("#fw-promote");
+  b.disabled = FW.busy || !(c && c.pass);
+  b.title = c && c.pass ? "Freeze this run: code, settings, costs and bar frequency" : "Only a Lab run whose gate reads PASS can be promoted";
+}
+
+function fwMsg(text, kind = "") { const el = $("#fw-msg"); if (!el) return; el.hidden = !text; el.className = `s5msg ${kind}`; el.textContent = text || ""; }
+
+function fwList() {
+  const empty = !FW.runs.length, top = $("#fw-top");
+  if (!top) return;
+  $("#fw-detail").hidden = empty;
+  $(".hs[data-k=top]", $("#fw-root")).hidden = empty;
+  top.classList.toggle("fill", empty);
+  const looks = (FW.d && FW.d.looks || []).map((l) => l.look);
+  s5Set("fw-list-m", `${FW.runs.length} RUN${FW.runs.length === 1 ? "" : "S"}${looks.length ? ` · LOOKS AT ${looks.join(" / ")} SESSIONS` : ""}`);
+  s5Set("s5-chip", `${FW.runs.length} RUN${FW.runs.length === 1 ? "" : "S"} · PAPER`);
+  s5Set("fw-list", empty ? s5FwdEmptyHtml() : s5FwdListHtml(FW.runs, FW.sel));
+}
+
+async function fwDetail() {
+  const my = FW.seq;
+  FW.d = null;
+  if (!FW.sel) return;
+  try { FW.d = await getJSON(`/api/forward/${encodeURIComponent(FW.sel)}?tail=5000`); } catch (e) { fwMsg(`run ${FW.sel} did not load: ${e.message}`, "bad"); return; }
+  if (my !== FW.seq || !$("#fw-root")) return;
+  const d = FW.d, s = d.stats || {}, ccy = d.currency;
+  fwList();
+  s5Set("fw-d-t", `<b>${esc(s5name(d.model).toUpperCase())}</b> · ${esc(d.symbol)} · ${esc(d.bars)}`);
+  s5Set("fw-d-m", `PROMOTED ${s5dmy(d.promoted_at).toUpperCase()}${s.last ? ` → ${s5dmy(s.last).toUpperCase()}` : ""}`);
+  const word = d.alarm === true ? (/decay|below/i.test(d.verdict || "") ? `<b class="no">Decay alarm.</b>` : `<b class="am">Outside the band.</b>`)
+    : d.alarm === false ? `<b class="ok">On track.</b>` : `<b class="am">No verdict yet.</b>`;
+  s5Set("fw-vd", `${word} ${esc(d.verdict || "")}`);
+  const odd = d.status !== "active" || d.model_edited_since;
+  const st = $("#fw-status");
+  st.hidden = !odd;
+  const halted = /^halted/i.test(d.status || "");
+  st.innerHTML = odd ? `<b>${esc(String(d.status || "").toUpperCase().split(":")[0])}</b><br>${esc(d.status)}`
+    + (halted ? "<br>A tripped risk governor stays tripped: only promoting the model again (a new forward run) re-arms it." : "")
+    + (d.model_edited_note ? `<br>${esc(d.model_edited_note)}` : "") : "";
+  s5Set("fw-kv-t", `SINCE PROMOTION · PAPER · ${esc(ccy || "")}`);
+  const row = (k, v) => `<div class="r"><span>${k}</span><span>${v}</span></div>`;
+  const rk = d.risk || {};
+  s5Set("fw-kv", row("SESSIONS", s5ok(s.sessions) ? fmt.i(s.sessions) : "—")
+    + row("TRADES CLOSED", `${s5ok(s.trades) ? fmt.i(s.trades) : "—"}${s5ok(s.expected_trades) ? ` <small>BACKTEST PACE ${s5f(s.expected_trades, 1)}</small>` : ""}`)
+    + row("P&amp;L", `<span class="${s5cls(s.pnl)}">${s5money(s.pnl, ccy, true)}</span> <small>${s5pct(s.pnl_pct, 2, true)}</small>`)
+    + row("SHARPE · ANNUALISED", s5f(s.sharpe, 2))
+    + row("MAX DRAWDOWN", `<span class="neg">${s5pct(s.max_drawdown, 1)}</span>`)
+    + row("CAPITAL · PAPER", s5money(d.capital, ccy))
+    + row("ORDERS CHECKED · REFUSED", `${s5ok(rk.orders_checked) ? fmt.i(rk.orders_checked) : "—"} · ${s5ok(rk.refused) ? fmt.i(rk.refused) : "—"}`));
+  const L = d.ledger || [];
+  s5Set("fw-lg-m", `LAST ${Math.min(8, L.length)} OF ${fmt.i(d.ledger_rows)} ROWS`);
+  s5Set("fw-lt", s5LedgerRows(L, ccy));
+  fwChart();
+}
+
+/* Forward closed-trade return (compounded, the looks' basis) against the backtest's trade
+   Monte Carlo band drawn per session; verdict dots only where a look has been written. */
+function fwChart() {
+  const host = $("#fw-chart"), d = FW.d;
+  if (!host || !d) return;
+  const BS = d.band_series || {}, pts = ((d.forward_series || {}).points || []).filter((p) => s5ok(p.closed_return));
+  const looks = d.looks || [], hasBand = (BS.sessions || []).length > 1 && !BS.reason;
+  const pc = (v) => (s5ok(v) ? v * 100 : null);
+  const f = pts.map((p) => ({ n: p.n, v: pc(p.closed_return), s: p.session, mtm: pc(p.pnl_pct), k: p.closed_trades }));
+  const band = hasBand ? BS.sessions.map((n, i) => ({ n, p5: pc(BS.p5[i]), p50: pc(BS.p50[i]), p95: pc(BS.p95[i]), k: BS.expected_trades[i] })) : [];
+  const written = looks.filter((l) => l.status === "written" && l.band && s5ok(l.band.forward));
+  const n = Math.max(f.length ? f[f.length - 1].n : 0, band.length ? band[band.length - 1].n : 0, ...looks.map((l) => l.look), 1);
+  const all = [0, ...f.map((x) => x.v), ...band.flatMap((x) => [x.p5, x.p95]), ...written.map((l) => pc(l.band.forward))].filter(Number.isFinite);
+  const lo = Math.min(...all), hi = Math.max(...all, lo + 1e-6);
+  const { W, H } = s5Box(host), m = { l: 56, r: 16, t: 40, b: 30 };
+  const X = s5scale(0, n, m.l, W - m.r), Y = s5scale(lo, hi, H - m.b, m.t);
+  let g = "";
+  s5ticks(lo, hi, 5).forEach((t) => { g += `<line class="gr" x1="${m.l}" x2="${W - m.r}" y1="${Y(t)}" y2="${Y(t)}"/><text x="${m.l - 6}" y="${Y(t) + 3}" text-anchor="end">${t ? s5f(t, Math.abs(t) < 1 ? 2 : 1, true) + "%" : "0"}</text>`; });
+  if (band.length) {
+    const P = (k) => band.map((x) => `${X(x.n).toFixed(1)},${Y(x[k]).toFixed(1)}`);
+    g += `<path d="M${P("p95").join(" L")} L${P("p5").reverse().join(" L")}Z" fill="rgba(95,168,220,.13)" stroke="rgba(95,168,220,.35)" stroke-width="1"/>`;
+    g += `<path d="M${P("p50").join(" L")}" fill="none" stroke="#5fa8dc" stroke-dasharray="3 3" opacity=".7"/>`;
+  }
+  g += `<line class="ax" x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}"/>`;
+  if (f.length) g += `<path d="M${X(0)},${Y(0)} ${f.map((x) => `L${X(x.n).toFixed(1)},${Y(x.v).toFixed(1)}`).join(" ")}" fill="none" stroke="#ffa62b" stroke-width="1.6"/>`;
+  looks.forEach((l) => {
+    const x = X(l.look), done = l.status === "written";
+    const an = x > W - m.r - 30 ? "end" : "middle";
+    g += `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${H - m.b}" stroke="${done ? "#e6e1d6" : "#63605a"}" stroke-dasharray="2 3" opacity="${done ? 0.55 : 0.4}"/><text x="${an === "end" ? x + 4 : x}" y="${m.t - 6}" text-anchor="${an}" style="fill:${done ? "#e6e1d6" : "#63605a"};letter-spacing:.1em">LOOK ${l.look}</text>`;
+  });
+  written.forEach((l) => {
+    const b = l.band, tip = `look ${l.look}: forward ${s5pct(b.forward, 2, true)} · band ${s5pct(b.p5, 2, true)} to ${s5pct(b.p95, 2, true)} · ${b.side || ""}\n${l.verdict || ""}`;
+    g += `<circle data-tip="${esc(tip)}" cx="${X(l.look)}" cy="${Y(pc(b.forward))}" r="4" fill="${b.side === "inside" ? "#23d18b" : b.side === "below" ? "#ff5c5c" : "#ffa62b"}" stroke="#000"/>`;
+  });
+  const promo = String(d.promoted_at || "").slice(0, 10);
+  g += `<text x="${X(0)}" y="${H - 8}" text-anchor="start">${s5dmy(promo)}</text>`;
+  written.forEach((l) => { const p = f.find((x) => x.n === l.look); if (p) g += `<text x="${X(l.look)}" y="${H - 8}" text-anchor="middle">S${l.look} · ${s5dmy(p.s)}</text>`; });
+  if (f.length && !written.some((l) => Math.abs(X(l.look) - X(f[f.length - 1].n)) < 130)) g += `<text x="${X(f[f.length - 1].n)}" y="${H - 8}" text-anchor="${f[f.length - 1].n > n * 0.85 ? "end" : "middle"}">S${f[f.length - 1].n} · ${s5dmy(f[f.length - 1].s)}</text>`;
+  const bTip = BS.basis ? `${BS.basis}; ${fmt.i(BS.paths)} paths, seed ${BS.seed}; ${s5f(BS.trades_per_session, 2)} trades a session in the backtest. Drawn, never judged: verdicts come only at the looks.` : "";
+  const lg = `<div class="lg"><span class="a"><i></i>FORWARD · CLOSED TRADES COMPOUNDED</span>`
+    + (band.length ? `<span class="b"><i class="band"></i>BACKTEST 5–95% · ${fmt.i(BS.paths)} PATHS</span><span class="b"><i class="dash"></i>MEDIAN</span>` : `<span>NO BAND: ${esc(String(BS.reason || "none in the response").toUpperCase())}</span>`)
+    + `<span>% · X = SESSIONS SINCE PROMOTION</span></div>`;
+  host.innerHTML = lg + (f.length ? "" : `<div class="nd-note" style="position:absolute;top:22px;left:0">No session marked yet: RUN DUE appends the bars that arrived after ${esc(d.forward_after || "promotion")}.</div>`) + `<svg>${g}</svg>`;
+  const vd = $("#fw-vd");
+  if (vd) vd.dataset.tip = bTip;
+}
+
+async function fwPromote(id) {
+  const c = FW.cands.find((x) => x.id === id);
+  if (!c || !c.pass || FW.busy) return;
+  FW.busy = true; fwPickState();
+  try {
+    const f = await postJSON("/api/forward/promote", { run_id: id });
+    FW.sel = f.id;
+    fwMsg(`promoted ${s5name(f.model)} on ${f.symbol} as ${f.id}; first forward bar: ${f.first_forward_bar}`);
+  } catch (e) { fwMsg(e.message, "bad"); }
+  FW.busy = false;
+  await fwLoad();
+}
+
+async function fwRunDue() {
+  if (FW.busy) return;
+  FW.busy = true; $("#fw-due").disabled = true; fwMsg("advancing every forward run…", "busy");
+  try {
+    const r = await postJSON("/api/forward/run-due", {});
+    const rs = r.runs || [];
+    fwMsg(rs.length ? rs.map((x) => `${x.id}: ${x.error ? x.error : `${x.added} rows added${(x.looks_written || []).length ? `, look ${x.looks_written.join(", ")} written` : ""}${x.note ? ` (${x.note})` : ""}`}`).join(" · ") : "no forward runs to advance", rs.some((x) => x.error) ? "bad" : "");
+  } catch (e) { fwMsg(e.message, "bad"); }
+  FW.busy = false; if ($("#fw-due")) $("#fw-due").disabled = false;
+  await fwLoad();
+}
+
+function fwdCommand(args) {
+  const a = (args || []).map(String), verb = (a[0] || "").toLowerCase();
+  if (verb === "promote" && a[1]) {
+    if (state.view !== "forward") show("forward");
+    postJSON("/api/forward/promote", { run_id: a[1] }).then((f) => { toast(`promoted: forward run ${f.id}`, "ok"); show("forward"); })
+      .catch((e) => toast(e.message, "err"));
+    return;
+  }
+  if (verb === "run-due" || verb === "due") {
+    if (state.view !== "forward") { show("forward"); setTimeout(() => $("#fw-due") && fwRunDue(), 600); } else fwRunDue();
+    return;
+  }
+  show("forward");
+}
+/* ---------- end STAGE 5 ---------- */
+
 const RENDER = {
   pulse: renderPulse, chart: renderChart, chain: renderChain, payoff: renderPayoff,
   iv: renderIV, volume: renderVolume, news: renderNews, backtest: renderBacktest,
   tape: renderTape, screener: renderScreener, signals: renderSignals,
-  fiidii: renderFiiDii, oicharts: renderOICharts, heatmap: renderHeatmap,
-  calendar: renderCalendar, analyse: renderAnalyse, company: renderCompany,
-  funds: renderFunds, msci: renderMSCI, graph: renderGraph,
+  fiidii: renderFiiDii, oicharts: renderOICharts, oieod: renderOIEOD, heatmap: renderHeatmap,
+  calendar: renderCalendar, analyse: renderAnalyse,
   portfolio: renderPortfolio, alerts: renderAlerts,
   datastore: renderDatastore, workspace: renderWorkspace, viz: renderViz,
-
-  mlstudio: renderMLStudio, brief: renderBrief, admin: renderAdmin,
-  network: renderNetwork, macro: renderMacro,
+  mlstudio: renderMLStudio, brief: renderBrief, macro: renderMacro, lab: renderLab,
+  optlab: renderOptLab, forward: renderForward,
 };
 
 /* ---------- websocket ---------- */
 
 let ws = null;
 /* THE BACKSTOP. Views are written by hand and some forget to catch; this one
-   caught GPH, whose openNode() awaited three fetches with no error path at
-   all, so a single failed request left "walking the graph" on screen forever
-   with nothing to click and nothing to read.
+   caught a view that awaited three fetches with no error path at all, so a
+   single failed request left its spinner on screen forever with nothing to
+   click and nothing to read.
 
    Any unhandled rejection replaces every visible spinner with the actual
    error. It is deliberately blunt: a wrong-looking error beats a spinner that
@@ -8066,6 +9943,7 @@ function bootChrome() {
   paintPnlChip(); paintCommodities();
   setInterval(paintPnlChip, 30000);
   setInterval(paintCommodities, 60000);
+  setInterval(paintEodChip, 600000);
 }
 
 function connectWS() {
@@ -8075,12 +9953,14 @@ function connectWS() {
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "hello") {
-      state.feedClaim = msg.live ? "kite" : "demo";
+      state.feedClaim = msg.live ? "kite" : msg.feed === "none" ? "none" : "demo";
+      state.feedReason = msg.reason || "";
       state.wsDown = false;
       state.autoSubs = new Set(msg.symbols || []);
       syncViewSub(true);   // reconnect: the new connection knows nothing
       paintFeed();
       updateStatusbar();
+      paintEodChip();
     } else if (msg.type === "subs") {
       if (msg.unknown && msg.unknown.length) {
         // The feed cannot stream these (not on NSE, or no resolver). Saying
@@ -8130,6 +10010,7 @@ const STALE_AFTER_MS = 120_000;
 
 function feedState() {
   if (state.feedClaim === null) return "CONNECTING";
+  if (state.feedClaim === "none") return "NONE";
   if (state.feedClaim !== "kite") return "DEMO";
   if (!state.lastTickAt) return "WAITING";
   return (Date.now() - state.lastTickAt) > STALE_AFTER_MS ? "STALE" : "LIVE";
@@ -8141,19 +10022,45 @@ const FEED_UI = {
   LIVE:       { dot: "live",  label: "LIVE TICKS",  cls: "ok" },
   STALE:      { dot: "stale", label: "STALE",       cls: "warn" },
   DEMO:       { dot: "demo",  label: "DEMO FEED",   cls: "warn" },
+  NONE:       { dot: "wait",  label: "EOD",         cls: "warn" },
   DOWN:       { dot: "down",  label: "RECONNECTING", cls: "warn" },
 };
+
+function noTicks() {
+  return state.feedClaim === "none" ? `no live ticks — ${state.feedReason}` : "waiting for ticks…";
+}
+
+function dayMove(px, prev) {
+  const chg = px / prev - 1;
+  return { chg, text: `${px >= prev ? "+" : ""}${fmt.n(px - prev)} ${fmt.pct(chg)}` };
+}
+
+function feedLabel(ui) {
+  return ui === FEED_UI.NONE && state.eod && state.eod.date
+    ? `EOD · ${state.eod.source} · ${state.eod.date}` : ui.label;
+}
+
+async function paintEodChip() {
+  if (state.feedClaim !== "none") return;
+  try {
+    const d = await getJSON(`/api/eod/${encodeURIComponent(TICK_TO_PULSE.NIFTY)}`);
+    state.eod = { source: d.source, date: d.date };
+  } catch (e) { state.eod = { why: e.message }; }
+  paintFeed();
+}
 
 function paintFeed() {
   const ui = FEED_UI[state.wsDown ? "DOWN" : feedState()];
   const dot = $("#stream-dot"), lab = $("#stream-label");
   if (dot) dot.className = `dot ${ui.dot}`;
   if (lab) {
-    lab.textContent = ui.label + (state.tickCount ? ` · ${fmt.compact(state.tickCount)}` : "");
+    lab.textContent = feedLabel(ui) + (state.tickCount ? ` · ${fmt.compact(state.tickCount)}` : "");
     lab.className = ui.cls;
     lab.title = state.lastTickAt
       ? `last tick ${fmt.ist(new Date(state.lastTickAt))}`
-      : "no tick has arrived on this connection";
+      : state.feedClaim === "none"
+        ? (state.eod && state.eod.why ? `${noTicks()} · no end-of-day close: ${state.eod.why}` : noTicks())
+        : "no tick has arrived on this connection";
   }
   updateStatusbar();
 }
@@ -8264,7 +10171,7 @@ function updateStatusbar() {
   const wsEl = $("#sb-ws");
   if (wsEl) {
     const u = FEED_UI[state.wsDown ? "DOWN" : feedState()];
-    wsEl.innerHTML = `WS ${u.cls ? `<span class="${u.cls}">${u.label}</span>` : u.label}`;
+    wsEl.innerHTML = `WS ${u.cls ? `<span class="${u.cls}">${esc(feedLabel(u))}</span>` : u.label}`;
   }
   const ticksEl = $("#sb-ticks");
   if (ticksEl) ticksEl.textContent =
@@ -8277,8 +10184,8 @@ function updateStatusbar() {
 /* ---------- command palette ---------- */
 
 const PALETTE_HINTS = ["oc NIFTY", "pay NIFTY iron_condor", "iv BANKNIFTY",
-  "qnt NIFTY", "swarm NIFTY", "c RELIANCE 1y", "news RELIANCE", "vol SBIN",
-  "bt NIFTY momentum", "scr banks rsi<40", "tape", "alert NIFTY > 24000"];
+  "qnt NIFTY", "lab AAPL vs QQQ", "c RELIANCE 1y", "news RELIANCE", "vol SBIN",
+  "lab NIFTY golden_cross", "scr banks rsi<40", "tape", "alert NIFTY > 24000"];
 
 function openPalette() {
   $("#palette-backdrop").hidden = false;
@@ -8297,83 +10204,36 @@ window.closePalette = closePalette;
 const CODE_ALIAS = { OPT: "oc", PRT: "portfolio", PLS: "pulse", ANL: "analyse",
                      CHT: "c", TPE: "tape", ALR: "alerts", DTA: "datastore",
                      ANA: "brief", BRF: "brief", QNT: "qnt", SCR: "screener",
-                     SIG: "signals", FII: "fiidii", OIC: "oicharts",
+                     SIG: "signals", FII: "fiidii", OIC: "oicharts", OIE: "oieod",
                      MAP: "heatmap", CAL: "calendar", WSP: "workspace",
-                     CMP: "company", MFD: "funds", MF: "funds", MSC: "msci", GPH: "graph",
-                     VOL: "iv", FLW: "volume", NWS: "news", BTL: "backtest",
-                     MLS: "mlstudio", PAY: "payoff",
-                     // Added with their views and forgotten here, which made
-                     // both reachable only by clicking through ANL. A screen
-                     // listed in the hub but not typeable is a screen the
-                     // muscle memory cannot find.
-                     NET: "network", ADM: "admin", MAC: "macro" };
+                     VOL: "iv", FLW: "volume", NWS: "news", BTL: "btl", BLD: "backtest",
+                     MLS: "mlstudio", PAY: "payoff", MAC: "macro", LAB: "lab",
+                     OPTL: "optl", FWD: "fwd" };
 
-/* ---------- ticker suggestions ----------
-   NSE tickers are not guessable from the company name: ICICI Bank is
-   ICICIBANK, Bajaj Finance is BAJFINANCE, State Bank is SBIN. A plain text
-   box therefore asks the reader to already know the answer, and typing
-   "icici" simply failed.
+/* ---------- plugins ----------
+   A local edition adds screens through /api/plugins. Each module calls
+   registerView; the router, command bar and ANL hub then treat it like a
+   core view. */
+window.shunkan = {
+  registerView({ id, code, label, render, symbol = false, group = "CONTEXT", blurb = "" }) {
+    RENDER[id] = render;
+    if (code) CODE_ALIAS[code] = id;
+    if (symbol) SYMBOL_VIEWS.add(id);
+    const g = ANL_GROUPS.find(([t]) => t === group) || ANL_GROUPS[ANL_GROUPS.length - 1];
+    if (!g[1].some(([v]) => v === id)) g[1].push([id, code, label, blurb]);
+    ANL_VIEWS.add(id);
+  },
+};
 
-   Attaches to any input: debounced, keyboard-navigable, and it never
-   silently rewrites what was typed - picking a suggestion is an explicit act.
-*/
-function attachSuggest(input, onPick) {
-  if (!input || input.dataset.suggestBound) return;
-  input.dataset.suggestBound = "1";
-  input.setAttribute("autocomplete", "off");
-  const box = elv("div", "sug-box");
-  box.style.display = "none";
-  (input.parentNode || document.body).appendChild(box);
-  let items = [], active = -1, timer = null, seq = 0;
-
-  const close = () => { box.style.display = "none"; active = -1; };
-  const paint = () => {
-    if (!items.length) { close(); return; }
-    box.innerHTML = items.map((m, i) => `
-      <div class="sug-row${i === active ? " on" : ""}" data-i="${i}">
-        <span class="sug-sym">${esc(m.symbol)}</span>
-        <span class="sug-name">${esc(m.name || "")}</span>
-      </div>`).join("");
-    const r = input.getBoundingClientRect();
-    box.style.width = `${r.width}px`;
-    box.style.display = "block";
-    box.querySelectorAll(".sug-row").forEach((row) => {
-      row.onmousedown = (e) => { e.preventDefault(); pick(+row.dataset.i); };
-    });
-  };
-  const pick = (i) => {
-    const m = items[i];
-    if (!m) return;
-    input.value = m.symbol;
-    close();
-    if (onPick) onPick(m.symbol);
-  };
-  const query = async (q) => {
-    const mine = ++seq;
-    try {
-      const d = await getJSON(`/api/symbols/search?q=${encodeURIComponent(q)}&limit=8`);
-      if (mine !== seq) return;          // a later keystroke already won
-      items = d.matches || [];
-      active = items.length ? 0 : -1;
-      paint();
-    } catch { close(); }                 // a failed lookup must not block typing
-  };
-
-  input.addEventListener("input", () => {
-    const q = input.value.trim();
-    clearTimeout(timer);
-    if (q.length < 2) { items = []; close(); return; }
-    timer = setTimeout(() => query(q), 120);
-  });
-  input.addEventListener("keydown", (e) => {
-    if (box.style.display === "none" || !items.length) return;
-    if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % items.length; paint(); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); active = (active - 1 + items.length) % items.length; paint(); }
-    else if (e.key === "Enter" && active >= 0) { e.preventDefault(); pick(active); }
-    else if (e.key === "Escape") { close(); }
-  });
-  input.addEventListener("blur", () => setTimeout(close, 120));
+async function loadPlugins() {
+  let views = [];
+  try { views = await getJSON("/api/plugins"); } catch { return; }
+  window.__deskViews = Object.fromEntries(views.map((v) => [v.id, v]));
+  for (const m of new Set(views.map((v) => v.module))) {
+    try { await import(m); } catch (e) { console.error("plugin module failed", m, e); }
+  }
 }
+/* ---------- end plugins ---------- */
 
 function wireCmdline() {
   const inp = $("#cl-input");
@@ -8401,6 +10261,7 @@ function runCommand(line) {
   if (!tok[0]) return;
   const cmd = tok[0].toLowerCase();
   const sym = tok[1] ? tok[1].toUpperCase() : undefined;
+  const replay = /^@\d{4}-\d{2}-\d{2}$/.test(tok[2] || "") ? tok[2].slice(1) : undefined;
   const route = {
     cmp: () => show("company", { symbol: sym }), des: () => show("company", { symbol: sym }),
     mf: () => show("funds", { q: tok.slice(1).join(" ") }),
@@ -8408,20 +10269,26 @@ function runCommand(line) {
     pulse: () => show("pulse"), p: () => show("pulse"),
     c: () => { if (tok[2]) state.chartPeriod = tok[2]; show("chart", { symbol: sym }); },
     chart: () => show("chart", { symbol: sym }), q: () => show("chart", { symbol: sym }),
-    oc: () => show("chain", { symbol: sym }), chain: () => show("chain", { symbol: sym }),
+    oc: () => (/^lab$/i.test(tok[1] || "") ? show("optlab", { symbol: tok[2] ? tok[2].toUpperCase() : undefined }) : show("chain", { symbol: sym, on: replay })),
+    chain: () => show("chain", { symbol: sym, on: replay }),
+    optl: () => show("optlab", { symbol: sym }), optlab: () => show("optlab", { symbol: sym }),
+    fwd: () => fwdCommand(tok.slice(1)), forward: () => fwdCommand(tok.slice(1)),
     pay: () => show("payoff", { symbol: sym, strategy: tok[2] }),
     payoff: () => show("payoff", { symbol: sym, strategy: tok[2] }),
     iv: () => show("iv", { symbol: sym }),
     vol: () => show("volume", { symbol: sym }), volume: () => show("volume", { symbol: sym }),
     n: () => show("news", { symbol: sym }), news: () => show("news", { symbol: sym }),
-    bt: () => show("backtest", { symbol: sym }), wf: () => show("backtest", { symbol: sym }),
-    mc: () => show("backtest", { symbol: sym }),
+    lab: () => labCommand(tok.slice(1)), robust: () => labCommand(tok.slice(1), { robust: true }),
+    run: () => labRunCmd(tok.slice(1)),
+    bt: () => labMoved("bt", tok.slice(1)), wf: () => labMoved("wf", tok.slice(1)),
+    mc: () => labMoved("mc", tok.slice(1)), btl: () => labMoved("btl", tok.slice(1)),
+    bld: () => show("backtest", { symbol: sym }),
     qnt: () => show("viz", { symbol: sym }), viz: () => show("viz", { symbol: sym }),
     ml: () => show("mlstudio", { symbol: sym }), mls: () => show("mlstudio", { symbol: sym }),
     brf: () => show("brief", { symbol: sym }), brief: () => show("brief", { symbol: sym }),
     surface: () => show("viz", { symbol: sym, tab: "surface" }),
     greeks: () => show("viz", { symbol: sym, tab: "greeks" }),
-    swarm: () => show("viz", { symbol: sym, tab: "swarm" }),
+    swarm: () => labMoved("swarm", tok.slice(1)),
     tape: () => show("tape"), live: () => show("tape"),
     wsp: () => show("workspace"), work: () => show("workspace"), workspace: () => show("workspace"),
     scr: () => show("screener"), screen: () => show("screener"),
@@ -8434,8 +10301,9 @@ function runCommand(line) {
       } catch (e) { toast(e.message, "err"); }
     },
   };
-  if (route[cmd]) route[cmd]();
-  else toast(`Unknown command "${cmd}" — try oc, pay, iv, c, news, bt, tape`, "err");
+  if (Object.hasOwn(route, cmd)) route[cmd]();
+  else if (Object.hasOwn(RENDER, cmd)) show(cmd, sym && SYMBOL_VIEWS.has(cmd) ? { symbol: sym } : {});
+  else toast(`Unknown command "${cmd}" — try oc, pay, iv, c, news, lab, tape`, "err");
 }
 window.runCommand = runCommand;
 
@@ -8594,7 +10462,8 @@ $("#palette-backdrop").addEventListener("click", (e) => {
 // Deep link on cold start. No hash still means Pulse: restoring a "last view"
 // from storage would change cold-start behaviour in a way that reads as a bug
 // the first time it surprises you.
-(() => {
+(async () => {
+  await loadPlugins();
   const r = parseHash();
   if (r) {
     _routing = true;

@@ -172,9 +172,9 @@ class OptionChainPanel(Panel):
                 _num_text(chain.call_oi_change[i], "{:+,.0f}"),
                 _fmt_compact(chain.call_volume[i]),
                 iv_str(chain.call_iv[i]),
-                f"{chain.call_ltp[i]:,.2f}",
+                f"{chain.call_ltp[i]:,.2f}" if not np.isnan(chain.call_ltp[i]) else "—",
                 Text(strike_label, style=strike_style),
-                f"{chain.put_ltp[i]:,.2f}",
+                f"{chain.put_ltp[i]:,.2f}" if not np.isnan(chain.put_ltp[i]) else "—",
                 iv_str(chain.put_iv[i]),
                 _fmt_compact(chain.put_volume[i]),
                 _num_text(chain.put_oi_change[i], "{:+,.0f}"),
@@ -185,10 +185,10 @@ class OptionChainPanel(Panel):
 
         atm_call_bias = classify_buildup(
             float(chain.call_ltp[atm_i]), float(chain.call_oi_change[atm_i])
-        )
+        ) if not np.isnan(chain.call_ltp[atm_i]) else "untraded"
         atm_put_bias = classify_buildup(
             float(chain.put_ltp[atm_i]), float(chain.put_oi_change[atm_i])
-        )
+        ) if not np.isnan(chain.put_ltp[atm_i]) else "untraded"
         unusual_lines = "".join(
             f"\n  · {u['side']} {u['strike']:g} — vol {_fmt_compact(u['volume'])} is "
             f"{u['ratio']:.1f}× OI (fresh positioning)"
@@ -353,6 +353,8 @@ class IVPanel(Panel):
         plot.refresh()
 
         lines = [f"[bold {GOLD}]{r.symbol} volatility[/]"]
+        lines.append(f"[#8b949e]{chain.source}"
+                     f"{' · end of day, not live' if chain.session else ''}[/]")
         lines.append("")
         lines.append(f"[#8b949e]{'ATM IV':<18}[/] {r.atm_iv:.1%}")
         lines.append(f"[#8b949e]{'Realized 21d (CC)':<18}[/] {r.rv_cc_21:.1%}")
@@ -380,7 +382,7 @@ class IVPanel(Panel):
 
 
 class TapePanel(Panel):
-    TITLE = "LIVE TAPE — streaming ticks · `tape` (Kite WebSocket when connected, demo feed otherwise)"
+    TITLE = "TAPE — streaming ticks · `tape` (Kite WebSocket when connected, demo feed only offline)"
 
     def __init__(self, watchlist: list[str], **kwargs) -> None:
         super().__init__(**kwargs)
@@ -418,6 +420,8 @@ class TapePanel(Panel):
         feed.ticker.start(feed.tokens, self._on_ticks, mode="quote")
         if feed.live:
             self.set_status(f"Streaming {len(feed.tokens)} instruments from Kite WebSocket…")
+        elif feed.kind == "none":
+            self.set_status(f"No live ticks — {feed.reason}.")
         else:
             self.set_status(
                 "Demo feed (synthetic random-walk ticks) — connect Zerodha for the real tape."

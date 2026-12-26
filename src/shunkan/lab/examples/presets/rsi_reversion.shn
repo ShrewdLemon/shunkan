@@ -1,0 +1,7 @@
+# hypothesis: Buying when RSI falls below its oversold line and selling when it recovers past 50 catches bounces and earns more per unit of risk than buy-and-hold
+# preset: rsi_reversion from the BTL Preset tab, ported 26-Nov-2026; the Lab is long/flat, so the preset's short side is dropped
+# setting: window = 14 range 7..28 step 7
+# setting: oversold = 30 range 15..40 step 5
+r = rsi(close, window)
+long_when(r < oversold)
+exit_when(r > 50)

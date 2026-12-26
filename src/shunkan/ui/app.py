@@ -17,7 +17,7 @@ from shunkan import __version__
 from shunkan.alerts import AlertBook, desktop_notify, parse_alert
 from shunkan.backtest import STRATEGIES
 from shunkan.config import load_watchlist, save_watchlist
-from shunkan.data.provider import DataError, get_provider
+from shunkan.data.provider import BrokerFirstProvider, DataError, get_provider
 from shunkan.markets import session_phase
 from shunkan.portfolio import Portfolio
 from shunkan.ui.panels import (
@@ -68,9 +68,10 @@ class ShunkanApp(App):
         self.portfolio = portfolio or Portfolio.load()
         self.alert_book = AlertBook()
         offline = os.environ.get("SHUNKAN_OFFLINE", "").strip() in {"1", "true", "yes"}
+        broker = isinstance(self.provider, BrokerFirstProvider)
         phase = session_phase()
         self.sub_title = (
-            f"v{__version__} · {'OFFLINE' if offline else 'LIVE'} · "
+            f"v{__version__} · {'OFFLINE' if offline else 'LIVE' if broker else 'EOD'} · "
             f"NSE {phase.phase.replace('_', ' ')}"
         )
 

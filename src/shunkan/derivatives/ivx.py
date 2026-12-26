@@ -56,6 +56,12 @@ class VolReport:
 
 
 def analyze_vol(chain: OptionChain, history: pd.DataFrame) -> VolReport:
+    if chain.session is not None:
+        history = history[history.index.date <= chain.session]
+        last = history.index[-1].date() if len(history) else None
+        if last != chain.session:
+            raise ValueError(f"price history ends {f'{last:%d-%b-%Y}' if last else 'empty'}, "
+                             f"before the {chain.session:%d-%b-%Y} session of {chain.source}")
     chain.ensure_iv()
     close = history["close"]
     rv_cc = realized_vol_cc(close)
