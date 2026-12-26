@@ -1,6 +1,7 @@
 # Shunkan 瞬間
 
 [![tests](https://github.com/ShrewdLemon/shunkan/actions/workflows/tests.yml/badge.svg)](https://github.com/ShrewdLemon/shunkan/actions/workflows/tests.yml)
+[![pypi](https://img.shields.io/pypi/v/shunkan)](https://pypi.org/project/shunkan/)
 [![python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
 [![licence](https://img.shields.io/badge/licence-MIT-green)](https://github.com/ShrewdLemon/shunkan/blob/main/LICENSE)
 
@@ -71,9 +72,8 @@ URL is printed rather than opened, so copy it into a browser:
 docker compose exec shunkan shunkan connect zerodha
 ```
 
-*Shunkan (瞬間) means "the instant". Hot paths are pure numpy vector code with
-latency budget tests enforcing it: full chain Greeks in microseconds, 10 year
-backtests in single digit milliseconds.*
+*Shunkan (瞬間) means "the instant". Hot paths are pure numpy vector code, and
+latency budget tests hold them to it (see [How it's tested](#how-its-tested)).*
 
 ## The one rule that shapes everything
 
@@ -218,9 +218,16 @@ closes. It books at the premium you clicked, never a market order.
 
 **PRT, the book.** Net delta, gamma, theta and vega across every position, plus
 a per-underlying breakdown. A short straddle shows up as delta flat, short gamma,
-earning theta, short vega, which is what you actually need to see. Exchange
-priced margin via Kite's SPAN calculator, because an iron condor's real margin is
-about a third of a naked short's and no local approximation gets close.
+earning theta, short vega, which is what you actually need to see. A
+position with no chain to mark against is named and left out of the totals,
+never counted as zero.
+
+**Exchange priced margin.** The whole basket goes to Kite's SPAN calculator
+(`POST /margins/basket`), so hedges get netted the way the exchange nets them.
+Verified live in [docs/STATUS.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/STATUS.md):
+a naked short call at 1,76,265, a short straddle at 2,00,583 and an iron condor
+at 71,387. If any leg can't be priced, margin shows as unknown rather than a
+total that quietly skips it.
 
 **Vol surface calibration.** SABR fitted to the smile a live chain is actually
 quoting, via Hagan's closed form, about 2.5ms per expiry. Fits alpha, rho and
@@ -397,17 +404,25 @@ The chain store refuses to persist a modelled chain. That's enforced on an
 `is_model` flag rather than by string matching a source name, because
 relabelling a synthetic chain used to walk straight past the old check.
 
-## Tests
+## How it's tested
 
 ```
+pip install -e ".[dev]"
 pytest tests -q
 ```
 
-561 tests. Worth reading if you want the invariants: a good chunk of them exist
-specifically to pin down honesty properties, like
+About 1,700 tests. CI runs them on Linux, macOS and Windows with Python 3.12,
+3.13 and 3.14, against the synthetic chain, so they need no broker credentials.
+It also syntax-checks the web terminal's JavaScript.
+
+A good share of them pin down honesty properties rather than features, like
 `test_store_refuses_model_chain_with_real_source`,
 `test_margin_goes_unknown_when_only_the_SIZE_changes`, or
 `test_an_unreadable_file_is_quarantined_never_overwritten`.
+
+Speed is tested too. `tests/test_perf.py` sets latency budgets with wide
+headroom so CI noise doesn't flake them: full chain Greeks under 5ms, a full
+chain IV solve under 25ms, a 10 year daily backtest under 25ms.
 
 There is also a research log, `research/DECISIONS.md`, where every trade and
 no-trade call gets written down with the numbers that made it. So far it
@@ -436,12 +451,19 @@ Each document covers one source and the specific ways it goes wrong:
 |---|---|
 | [docs/MACRO.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/MACRO.md) | RBI policy corridor and World Bank series — scraping discipline, why a refusal is never cached |
 
-## Status
+## Status and limitations
 
-Actively being built. The option chain and the position book are the parts that
-have had the most work and the most tests. Known rough edges are tracked in
-[docs/STATUS.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/STATUS.md), which is kept honest on purpose. What's
+Alpha, and actively being built. The option chain and the position book are the
+parts that have had the most work and the most tests. Known rough edges are
+tracked in [docs/STATUS.md](https://github.com/ShrewdLemon/shunkan/blob/main/docs/STATUS.md), which is kept honest on purpose. What's
 next is in [ROADMAP.md](https://github.com/ShrewdLemon/shunkan/blob/main/ROADMAP.md).
+
+- **Paper trading only.** There is no code path that places a real order.
+- **The live broker path is India only**, and needs Zerodha's paid Kite Connect
+  app. Everything else runs on public end-of-day and delayed data.
+- **The Kite token expires every morning** and has to be renewed by hand in a
+  browser. Zerodha's terms don't allow automating that login.
+- **Single user, localhost.** No accounts, by design. See the terms above.
 
 ## Disclaimers
 
@@ -455,3 +477,10 @@ sceptical of your own results, not less.
 ## Licence
 
 MIT. See [LICENSE](https://github.com/ShrewdLemon/shunkan/blob/main/LICENSE).
+
+## Contact
+
+Built by [ShrewdLemon](https://github.com/ShrewdLemon). Bugs and questions go
+in [issues](https://github.com/ShrewdLemon/shunkan/issues). If you find a place
+where a made-up number renders as real, that's the bug I most want to hear
+about.
